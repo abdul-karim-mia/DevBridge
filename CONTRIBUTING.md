@@ -24,3 +24,7 @@ Run `npm run test:ui -- /path/to/chrome` for browser fixture tests and `npm run 
 Keep changes focused, include regression tests and explain any permission, credential or network behavior changes. Preserve the nine-tool architecture and the fail-closed permission boundaries. Document new user-visible behavior. Do not commit generated VSIX packages, local settings, credentials or dependency folders.
 
 Report security concerns privately as described in SECURITY.md. By contributing you agree that your contributions are licensed under the MIT license, subject to applicable third-party licenses.
+
+## Releases
+
+See [the release process](docs/RELEASING.md) for CI verification, version tagging, package checksums and optional Marketplace Trusted Publishing.

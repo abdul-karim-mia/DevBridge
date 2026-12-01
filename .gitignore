@@ -35,3 +35,6 @@ credentials.json
 secrets.json
 *.local.json
 .npmrc
+
+# Generated release checksum
+SHA256SUMS.txt

@@ -1,0 +1,39 @@
+"""Verify VSIX layout, manifest identity and archive integrity before upload."""
+import hashlib
+import json
+from pathlib import Path
+from zipfile import ZipFile
+
+manifest = json.loads(Path("package.json").read_text(encoding="utf-8"))
+filename = f'{manifest["name"]}-{manifest["version"]}.vsix'
+asset = Path(filename)
+assert list(Path(".").glob("*.vsix")) == [asset], "Expected exactly one versioned VSIX"
+
+# VSCE normalizes the README, changelog and license filenames in the archive.
+# An explicit allowlist prevents accidental publication of local files.
+required = {
+    "[Content_Types].xml", "extension.vsixmanifest",
+    "extension/package.json", "extension/readme.md", "extension/LICENSE.txt",
+    "extension/changelog.md", "extension/SECURITY.md",
+    "extension/dist/extension.cjs", "extension/dist/sidebar.js",
+    "extension/media/sidebar.css", "extension/media/bridge.svg",
+    "extension/THIRD_PARTY_NOTICES.md",
+    "extension/THIRD_PARTY_LICENSES/Apache-2.0.txt",
+    "extension/THIRD_PARTY_LICENSES/CC0-1.0.txt",
+}
+allowed = required | {
+    "extension/SUPPORT.md", "extension/dist/extension.cjs.LEGAL.txt",
+    "extension/docs/ARCHITECTURE.md", "extension/docs/RELEASING.md",
+}
+with ZipFile(asset) as archive:
+    names = archive.namelist()
+    assert len(names) == len({name.casefold() for name in names}), "Duplicate archive paths"
+    assert archive.testzip() is None, "Corrupt archive"
+    assert required.issubset(names), f"Missing package files: {required - set(names)}"
+    assert set(names) <= allowed, f"Unexpected package files: {set(names) - allowed}"
+    embedded = json.loads(archive.read("extension/package.json"))
+    for field in ("version", "name", "publisher", "main", "engines"):
+        assert embedded[field] == manifest[field], f"Packaged {field} differs"
+digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+Path("SHA256SUMS.txt").write_text(f"{digest}  {filename}\n", encoding="ascii")
+print(f"Verified {filename}: {len(names)} archive entries, SHA-256 {digest}")

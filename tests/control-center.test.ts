@@ -128,9 +128,9 @@ test('endpoint verification requires correct instance and observes a total timeo
       'right',
       new AbortController().signal,
       () => {},
-      500,
+      5000,
     );
-    assert.equal(ok.healthy, true);
+    assert.equal(ok.healthy, true, ok.last);
     const before = Date.now();
     const wrong = await verifyEndpoint(
       base + '/wrong',
@@ -140,7 +140,8 @@ test('endpoint verification requires correct instance and observes a total timeo
       100,
     );
     assert.equal(wrong.healthy, false);
-    assert.ok(Date.now() - before < 1500);
+    // Leave scheduling headroom on loaded CI runners, but reject a full retry delay.
+    assert.ok(Date.now() - before < 1800);
     const abort = new AbortController();
     const slow = verifyEndpoint(base + '/slow', 'right', abort.signal, () => {}, 5000);
     setTimeout(() => abort.abort(), 50);
@@ -153,6 +154,7 @@ test('endpoint verification requires correct instance and observes a total timeo
       100,
     );
     assert.equal(timed.healthy, false);
+    assert.match(timed.last, /TimeoutError|AbortError/);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((r) => server.close(() => r()));

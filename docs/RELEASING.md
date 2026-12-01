@@ -1,0 +1,30 @@
+# Release process
+
+CI runs on branch pushes, pull requests and manual dispatch. The reusable verification workflow runs tests on Windows, Linux and macOS with Node 22 and 24, checks formatting and dependency advisories (high or critical fail), checks generated icons and tracked-file hygiene, and runs browser and isolated VS Code host tests. Only successful verification produces the inspected VSIX artifact.
+
+## Publish a GitHub release
+
+1. Update the version in package.json, package-lock.json and the gateway version in src/server.ts. Update CHANGELOG.md.
+2. Run npm run format, npm run check and npm test. Commit and push to main.
+3. Create and push a stable version tag that matches the manifest, for example:
+
+```sh
+git tag -a v0.9.3 -m "DevBridge v0.9.3"
+git push origin v0.9.3
+```
+
+The release workflow requires the tagged commit to be in main's history. It repeats all verification gates, downloads the verified package, checks its SHA-256, creates a draft GitHub release with generated notes and both assets, then publishes it. The tag must not already have a release. If publication fails after draft creation, inspect the draft before retrying; the workflow does not silently overwrite existing releases. To retry, rerun failed jobs or dispatch Release with the existing version tag selected. Do not move an already-published version tag.
+
+Users can verify the download with sha256sum -c SHA256SUMS.txt (Linux), shasum -a 256 -c SHA256SUMS.txt (macOS), or Get-FileHash -Algorithm SHA256 on Windows. Compare the reported digest to SHA256SUMS.txt from the same release.
+
+## Optional Visual Studio Marketplace publication
+
+GitHub Releases work without Marketplace setup. The Marketplace job is disabled unless the repository variable ENABLE_MARKETPLACE_PUBLISH is true.
+
+Follow Microsoft's [publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing). Register or confirm ownership of the publisher ID in package.json (currently devbridge; do not assume it is available). If changing that ID, note that VS Code treats the new publisher/extension pair as a different extension.
+
+Create a GitHub environment named marketplace and restrict deployment to trusted version tags. Configure required reviewers where supported. In Marketplace publisher management, configure a Trusted Publishing policy with owner abdul-karim-mia, repository DevBridge, workflow release.yml and environment marketplace. Then set the repository variable ENABLE_MARKETPLACE_PUBLISH to true. The job requests an OIDC identity and publishes the exact verified VSIX; it does not need a stored PAT. GitHub release publication precedes Marketplace publication. A Marketplace failure does not retract the GitHub release.
+
+## Security and limitations
+
+The workflow uses pinned action commits, read-only build permissions, a separate release write job and no credentials on pull request builds. The path hygiene check is not a complete secret scanner; review changes before pushing. The dependency audit includes dev dependencies and fails at high severity. Public-tunnel tests are deliberately excluded from CI because they need external provider setup.

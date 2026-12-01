@@ -1,29 +1,17 @@
 name: CI
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-      - run: npm audit --omit=dev --audit-level=high
-      - run: npm exec -- vsce package --no-dependencies --no-rewrite-relative-links
-      - uses: actions/upload-artifact@v4
-        with:
-          name: devbridge-${{ matrix.os }}
-          path: '*.vsix'
+    uses: ./.github/workflows/verify.yml

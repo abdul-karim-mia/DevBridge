@@ -12,3 +12,7 @@ package-lock.json
 PLAN.md
 PRODUCT_SPEC.md
 *.vsix
+
+.prettierignore
+.prettierrc.json
+SHA256SUMS.txt

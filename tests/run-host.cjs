@@ -13,7 +13,9 @@ const os = require('node:os');
     await runTests({
       extensionDevelopmentPath: path.resolve(__dirname, '..'),
       extensionTestsPath: path.resolve(__dirname, 'host.cjs'),
-      ...(process.argv[2] ? { vscodeExecutablePath: process.argv[2] } : {}),
+      ...(process.argv[2]
+        ? { vscodeExecutablePath: process.argv[2] }
+        : { version: process.env.VSCODE_TEST_VERSION || 'stable' }),
       launchArgs: [
         workspace,
         '--user-data-dir',
