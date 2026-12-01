@@ -1,0 +1,425 @@
+import { activityView, type ActivityViewState } from './activity-view';
+import type { Summary, AgentCard } from './protocol';
+import { permissionEditor, type PermissionEditor } from './permissions-view';
+import {
+  el,
+  button,
+  section,
+  detail,
+  heading,
+  nav,
+  row,
+  pill,
+  date,
+  duration,
+  empty,
+  keyed,
+  glyph,
+  clientGlyph,
+  type Send,
+  type Target,
+} from './components';
+export type Page = 'Home' | 'Agents' | 'Access' | 'Activity' | 'Settings';
+export const pages: Page[] = ['Home', 'Agents', 'Access', 'Activity', 'Settings'];
+type Context = {
+  state: Summary;
+  send: Send;
+  target: Target;
+  navigate: (page: Page) => void;
+  query: string;
+  filter: (value: string) => void;
+  activity: ActivityViewState;
+  permissions: PermissionEditor;
+  expandedAgents: Set<string>;
+  toggleAgent: (id: string) => void;
+};
+function pageTitle(title: string, subtitle: string, tag?: string) {
+  const h = heading(title, subtitle);
+  h.classList.add('page-title');
+  if (tag) h.prepend(el('span', 'page-kicker', tag));
+  return h;
+}
+function summaryMetric(value: number | string, label: string) {
+  const n = el('div', 'summary-metric');
+  n.append(el('strong', '', String(value)), el('span', 'muted', label));
+  return n;
+}
+function agentCard(a: AgentCard, c: Context, compact = false) {
+  const s = c.state,
+    card = keyed(el('article', 'item-card'), 'agent-' + a.id),
+    name = el('div', 'item-title');
+  const status = a.paused
+    ? 'Paused'
+    : !s.connected
+      ? 'Offline'
+      : !a.available
+        ? 'No root available'
+        : a.lastSeen && Date.now() - a.lastSeen < 60000
+          ? 'Recent activity'
+          : 'Ready';
+  const identity = el('span', 'agent-identity');
+  const avatar = el('span', 'agent-avatar');
+  avatar.append(clientGlyph(a.name));
+  identity.append(avatar, el('strong', '', a.name));
+  name.append(
+    identity,
+    pill(
+      status,
+      a.paused
+        ? 'neutral'
+        : status === 'Recent activity'
+          ? 'good'
+          : status === 'Ready'
+            ? 'neutral'
+            : 'warn',
+    ),
+  );
+  card.append(
+    name,
+    el(
+      'p',
+      'muted',
+      a.mode + ' · ' + a.roots.length + ' workspace' + (a.roots.length === 1 ? '' : 's'),
+    ),
+  );
+  const expanded = !compact && c.expandedAgents.has(a.id);
+  if (expanded) {
+    const info = el('div', 'card-details');
+    info.append(
+      detail('Expires', a.permanent ? 'Until revoked' : date(a.expires)),
+      detail('Last operation', date(a.lastSeen)),
+      detail('Available roots', a.available + ' / ' + a.roots.length),
+    );
+    card.append(info);
+    const roots = el('div', 'root-chips');
+    for (const root of a.roots) roots.append(el('span', 'root-chip', root));
+    card.append(roots);
+  }
+  if (!compact) {
+    const more = button(
+      expanded ? 'Less' : 'More actions',
+      () => c.toggleAgent(a.id),
+      'small',
+      false,
+      a.id + 'more',
+    );
+    more.setAttribute('aria-expanded', String(expanded));
+    card.append(
+      row(
+        button(
+          a.paused ? 'Resume' : 'Pause',
+          () => c.target('agentPause', a.id),
+          'small',
+          s.busy,
+          a.id + 'pause',
+        ),
+        more,
+      ),
+    );
+    if (expanded)
+      card.append(
+        row(
+          button('Manage', () => c.target('agentManage', a.id), 'small', s.busy, a.id + 'manage'),
+          button(
+            'Permissions',
+            () => c.target('agentPermissions', a.id),
+            'small',
+            !s.connected || s.busy,
+            a.id + 'rules',
+          ),
+        ),
+        row(
+          button(
+            'Rotate',
+            () => c.target('agentRotate', a.id),
+            'small',
+            !s.connected || s.busy,
+            a.id + 'rotate',
+          ),
+          button(
+            'Revoke',
+            () => c.target('agentRevoke', a.id),
+            'small destructive',
+            s.busy,
+            a.id + 'revoke',
+          ),
+        ),
+      );
+  }
+  return card;
+}
+function connection(c: Context) {
+  const s = c.state,
+    card = el('section', 'connection-card');
+  const top = el('div', 'item-title');
+  const provider = el('span', 'provider-identity');
+  provider.append(
+    s.joined ? glyph('plug') : clientGlyph(s.provider),
+    el('strong', '', s.joined ? 'Shared gateway' : s.provider),
+  );
+  top.append(
+    provider,
+    pill(
+      s.status,
+      s.status === 'Online'
+        ? 'good'
+        : s.status === 'Degraded' || s.status === 'Failed'
+          ? 'warn'
+          : 'neutral',
+    ),
+  );
+  card.append(top, el('p', 'muted', s.transport));
+  if (s.status === 'Stopping') {
+    card.append(el('p', 'muted', 'Waiting for the previous tunnel to exit.'));
+  } else if (s.busy && s.connection?.phase === 'connecting') {
+    const steps = el('ol', 'steps');
+    s.connection.steps.forEach((step, i) => {
+      const li = el(
+        'li',
+        i < s.connection!.step ? 'complete' : i === s.connection!.step ? 'current' : '',
+        step,
+      );
+      steps.append(li);
+    });
+    card.append(steps);
+    if (s.connection.detail) card.append(el('p', 'muted', s.connection.detail));
+    card.append(
+      button('Cancel connection', () => c.send('disconnect'), 'secondary', false, 'disconnect'),
+    );
+  } else if (s.busy) {
+    card.append(
+      el('p', 'muted', s.connection?.detail || 'Preparing shared gateway'),
+      button('Cancel', () => c.send('disconnect')),
+    );
+  } else if (s.joined) card.append(button('Leave gateway', () => c.send('disconnect')));
+  else if (s.connected) {
+    card.append(el('code', 'endpoint', s.endpoint));
+    if (s.connection?.checkedAt)
+      card.append(
+        el('p', 'muted', 'Checked ' + date(s.connection.checkedAt) + ' · ' + s.connection.detail),
+      );
+    card.append(
+      row(
+        button('Copy endpoint', () => c.send('copyEndpoint'), 'small', false, 'copy'),
+        button('Restart', () => c.send('restart'), 'small', false, 'restart'),
+        button('Disconnect', () => c.send('disconnect'), 'small', false, 'disconnect'),
+      ),
+    );
+  } else {
+    card.append(
+      button('Connect gateway', () => c.send('connect'), 'primary', false, 'connect'),
+      row(
+        button('Configure', () => c.send('provider'), 'small'),
+        button('Join window', () => c.send('join'), 'small'),
+      ),
+    );
+  }
+  return card;
+}
+function metrics(s: Summary) {
+  const m = el('div', 'metrics');
+  for (const [name, value] of [
+    [
+      'Ready credentials',
+      s.connected ? (s.agentCards || []).filter((a) => !a.paused && a.available > 0).length : 0,
+    ],
+    ['Requests', s.activeRequests],
+    ['Queue', s.queuedRequests],
+    ['Jobs', s.jobs],
+  ] as const) {
+    const item = el('div', 'metric');
+    item.append(el('strong', '', String(value)), el('span', 'muted', name));
+    m.append(item);
+  }
+  return m;
+}
+function events(c: Context, limit = 100) {
+  const records = (c.state.records || [])
+    .filter(
+      (e) =>
+        !c.query ||
+        [e.agent, e.workspace, e.operation, e.status].some((v) =>
+          v.toLowerCase().includes(c.query.toLowerCase()),
+        ),
+    )
+    .slice(0, limit);
+  const list = el('div', 'event-list');
+  if (!records.length) {
+    list.append(empty('No matching activity.'));
+    return list;
+  }
+  for (const e of records) {
+    const item = el('div', 'event-row');
+    const top = el('div', 'item-title');
+    top.append(el('strong', '', e.operation), pill(e.status, e.status === 'ok' ? 'good' : 'warn'));
+    item.append(
+      top,
+      el('p', 'muted', e.agent + ' · ' + e.workspace),
+      el('p', 'muted', date(e.time) + ' · ' + duration(e.duration)),
+    );
+    list.append(item);
+  }
+  return list;
+}
+function home(c: Context) {
+  const s = c.state,
+    root = el('div', 'stack');
+  root.append(connection(c));
+  if (s.connected) {
+    root.append(
+      metrics(s),
+      button('+ Connect agent', () => c.send('add'), 'primary', s.busy, 'add'),
+    );
+  }
+  const a = section('Agents');
+  for (const card of (s.agentCards || []).slice(0, 3)) a.append(agentCard(card, c, true));
+  if (!s.agentCards?.length) a.append(empty('No saved agent credentials.'));
+  a.append(button('Manage agents', () => c.navigate('Agents'), 'link'));
+  root.append(a);
+  const w = section('Workspaces');
+  for (const ws of s.workspaces) w.append(detail(ws.name, ws.kind));
+  if (!s.workspaces.length) w.append(empty('Open a trusted local folder.'));
+  w.append(button('Manage access', () => c.navigate('Access'), 'link'));
+  root.append(w);
+  const act = section('Recent activity');
+  act.append(
+    events({ ...c, query: '' }, 3),
+    button('All activity', () => c.navigate('Activity'), 'link'),
+  );
+  root.append(act);
+  return root;
+}
+function agents(c: Context) {
+  const s = c.state,
+    root = el('div', 'stack');
+  root.append(
+    pageTitle('Agents', 'Manage client credentials and workspace access.', 'Client access'),
+  );
+  const summary = el('div', 'activity-totals');
+  summary.append(
+    summaryMetric(s.agentCards?.length || 0, 'Saved'),
+    summaryMetric(
+      s.connected ? (s.agentCards || []).filter((a) => !a.paused && a.available > 0).length : 0,
+      'Ready',
+    ),
+    summaryMetric(s.pausedAgents, 'Paused'),
+  );
+  root.append(summary);
+  if (s.connected)
+    root.append(button('+ Connect agent', () => c.send('add'), 'primary', s.busy, 'add'));
+  for (const a of s.agentCards || []) root.append(agentCard(a, c));
+  if (!s.agentCards?.length) root.append(empty('Create an agent credential after connecting.'));
+  if (s.agentCards?.length)
+    root.append(
+      button('Revoke all credentials', () => c.send('revokeAll'), 'danger', s.busy, 'revokeAll'),
+    );
+  return root;
+}
+function access(c: Context) {
+  const s = c.state,
+    root = el('div', 'stack');
+  root.append(
+    pageTitle('Access', 'Control which folders and operations agents can access.', 'Security'),
+  );
+  const ws = section('Workspaces');
+  for (const w of s.workspaces) {
+    const item = el('div', 'workspace-row');
+    const label = el('span', 'workspace-label');
+    label.append(glyph('folder'), el('strong', '', w.name));
+    item.append(label, pill(w.kind));
+    ws.append(item);
+  }
+  if (!s.workspaces.length) ws.append(empty('No workspace open.'));
+  ws.append(
+    button('Manage workspaces', () => c.send('workspaces'), 'secondary', !s.connected || s.busy),
+    row(
+      button('Project notes', () => c.send('notes'), 'small', !s.connected),
+      button('Share window', () => c.send('share'), 'small', !s.connected),
+    ),
+  );
+  root.append(ws);
+  root.append(permissionEditor(s, c.permissions));
+  const grants = section('Existing agent grants');
+  for (const agent of s.agentCards || [])
+    grants.append(
+      nav(
+        agent.name,
+        'Workspace and operation permissions',
+        () => c.target('agentManage', agent.id),
+        s.busy,
+        agent.id + 'access',
+      ),
+    );
+  if (!s.agentCards?.length) grants.append(empty('No saved agents.'));
+  root.append(grants);
+  return root;
+}
+function settings(c: Context) {
+  const s = c.state,
+    root = el('div', 'stack');
+  root.append(pageTitle('Settings', 'Configure the gateway and local controls.', 'Preferences'));
+  const network = section('Connection');
+  network.append(
+    detail('Provider', s.provider),
+    detail('Transport', s.transport),
+    nav(
+      'Connection setup',
+      'Provider, protocol and executable configuration',
+      () => c.send('provider'),
+      s.connected || s.busy,
+    ),
+  );
+  if (s.connected) network.append(el('p', 'muted', 'Disconnect to change provider settings.'));
+  root.append(network);
+  const runtime = section('Runtime');
+  if (s.runtime) {
+    runtime.append(
+      detail('Performance', s.runtime.performance),
+      detail('Default lifetime', s.runtime.sessionHours + ' h'),
+      detail('Response limit', String(s.runtime.maxOutputChars)),
+      detail('Stable tunnel recovery', s.runtime.autoReconnect ? 'On' : 'Off'),
+    );
+  }
+  runtime.append(
+    nav(
+      'Performance & privacy',
+      'Request limits, recovery and credential lifetime',
+      () => c.send('settings'),
+      s.busy,
+    ),
+  );
+  root.append(runtime);
+  const privacy = section('Diagnostics');
+  privacy.append(
+    detail('Tool detail capture', s.captureDetails === false ? 'Off' : 'On (session only)'),
+    nav(
+      s.captureDetails === false ? 'Enable detail capture' : 'Disable detail capture',
+      'Control retained request and response previews',
+      () => c.send('toggleCapture'),
+    ),
+    nav('Local output', 'Connection diagnostics and audit log', () => c.send('output')),
+  );
+  root.append(
+    privacy,
+    el(
+      'p',
+      'muted',
+      'Remote access is explicit. Disconnect stops the gateway; saved credentials remain valid after reconnect.',
+    ),
+  );
+  return root;
+}
+export function renderView(page: Page, c: Context) {
+  switch (page) {
+    case 'Home':
+      return home(c);
+    case 'Agents':
+      return agents(c);
+    case 'Access':
+      return access(c);
+    case 'Activity':
+      return activityView(c);
+    case 'Settings':
+      return settings(c);
+  }
+}

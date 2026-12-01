@@ -1,0 +1,39 @@
+const vscode = require('vscode');
+const assert = require('node:assert/strict');
+exports.run = async () => {
+  const extension = vscode.extensions.getExtension('devbridge.devbridge');
+  assert.ok(extension);
+  await extension.activate();
+  assert.ok(extension.isActive);
+  const commands = await vscode.commands.getCommands(true);
+  for (const command of [
+    'devbridge.connect',
+    'devbridge.restart',
+    'devbridge.disconnect',
+    'devbridge.permissions',
+    'devbridge.agents',
+    'devbridge.workspaces',
+    'devbridge.shareGateway',
+    'devbridge.joinGateway',
+  ])
+    assert.ok(commands.includes(command));
+  await vscode.commands.executeCommand('workbench.view.extension.devbridge');
+  const clipboard = await vscode.env.clipboard.readText();
+  let endpoint;
+  try {
+    endpoint = await vscode.commands.executeCommand('devbridge.connect');
+    assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    const unauthorized = await fetch(endpoint, { method: 'POST' });
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get('www-authenticate'), 'Bearer');
+    const removed = await fetch(new URL('/.well-known/oauth-protected-resource/mcp', endpoint));
+    assert.equal(removed.status, 404);
+  } finally {
+    await vscode.commands.executeCommand('devbridge.disconnect');
+    await vscode.env.clipboard.writeText(clipboard);
+  }
+  await assert.rejects(fetch(endpoint, { method: 'POST' }));
+  console.log(
+    'DevBridge extension host: activation, sidebar command, localhost transport probe, bearer challenge and disconnect passed',
+  );
+};

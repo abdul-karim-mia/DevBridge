@@ -1,0 +1,122 @@
+# Changelog
+
+## 0.9.2 - Open-source release and nested agent UI
+
+- Replace legacy radio selections with accessible, high-contrast selectable cards; streamline agent management and lifetime selection, and skip unnecessary single-workspace selection.
+- Format the source, document module boundaries and improve the installation and troubleshooting guide displayed on the extension page.
+- Add contributor, architecture, support and community documentation; exclude local configuration, credentials and generated artifacts from Git.
+
+## 0.9.1 - Icons and contrast
+
+- Replace navigation glyphs with locally bundled filled Remix SVG icons; add recognizable SVG Logos client/provider marks, action icons, folder and activity status icons. Enlarge navigation icons to 22-23px and client logos to 26-29px.
+- Give secondary actions distinct theme-derived surfaces and visible borders, stronger active tabs, destructive-action accents and focus outlines, including forced-colors support.
+- Pin icon source collections as development-only dependencies and bundle a generated subset; no network image requests or runtime icon library. Include third-party notices.
+- Add browser assertions for actual SVG sizes, text contrast and button-boundary contrast, including a theme where secondary buttons originally matched the sidebar background.
+
+## 0.9.0 - UI/UX refinement
+
+- Consolidate the stylesheet into one responsive, VS Code-theme-aware component system. Keep the five existing pages; compact Home and navigation, collapse secondary agent actions, and show runtime settings summaries.
+- Reconcile keyed DOM nodes rather than replacing the whole sidebar on live updates. Preserve expanded calls, console nodes, focus and scroll anchors. Add keyboard navigation.
+- Inline default permissions and workspace-wide shell policy with explicit Save/Reset, draft tracking and stale-state checks. Existing credentials and per-agent grant enforcement are unchanged.
+- Remember the selected client, add lifetime shortcuts, required consent, form deadline and submission feedback. Retain existing secure clipboard issuance.
+- Compact Activity rows, Request/Response/Info detail tabs, local copy, pause feed, wrap controls, elapsed times and active process prioritization. Prefer retaining active calls within the existing 100-record bound; clear retained previews when capture/history is cleared.
+- Test actual iframe viewport widths at 180, 260, 480 and 640 px including forced high contrast, and stress-test 100 rows across 20 refreshes. No added runtime dependencies or public MCP tools.
+
+## 0.8.2 - Simplified permissions
+
+- Remove the Approvals tab and its status-bar indicator. Requests that need review use a serial inline sidebar form with full arguments, Allow once and Deny; no native per-operation popups.
+- Move the saved Shell execution Allow / Ask / Deny control from runtime settings into the Access permission matrix. Existing stored rules are preserved. Saving Allow requires no additional confirmation and permitted scripts run without further prompts. Workspace hard blocks and stricter overrides still apply.
+- Redesigned Connect agent with client tabs, contextual help, shared workspace/lifetime controls and explicit custom connection formats. Use Create & copy to issue credentials without showing the raw secret in the sidebar.
+- Update five-tab navigation and Chromium interaction fixtures. Mandatory approvals for other sensitive operations remain enforced.
+
+## 0.8.1 - ngrok domain takeover
+
+- Explicit Connect replaces recorded previous Windows ngrok tunnels in the same workspace, including live former extension hosts after an extension update.
+- Retire the previous lease before termination and suppress automatic recovery for superseded updated gateways.
+- On domain conflicts, inspect exact-hostname local single-endpoint ngrok HTTP processes, confirm untracked takeover locally, revalidate identities, await exit, and retry up to three times. No global process-name kill or pooling.
+- Three additional lifecycle regression tests, including actual Windows synthetic processes with different hostnames.
+
+## 0.8.0 - Tool engine and audit hardening
+
+- Dedicated local Shell execution Allow / Ask / Deny setting; default Ask, explicit Allow confirmation, operation overrides cannot weaken Ask/Deny. Existing hard blocks preserved.
+- Add file.stat, file.editMany (preview and conflict-aware rollback), file.editLines, read/search/inspect batches, multi-schema discovery and structured error hints; nine public tools retained.
+- CRLF editing, invalid UTF-8 rejection, more cache and sensitive-path exclusions, token-pattern additions, permission-override preservation, Git index cleanup, awaited job termination, selective workspace removal, local connection preferences, localhost Host validation, idle health polling backoff and UI state fixes.
+- Six focused regression tests, including an actual 15.5-second SSE approval delay, failed Git hook, shell permission enforcement and multi-file edit rollback. Full unified patches, rename/move, undo checkpoints and optional tool exposure profiles remain future work.
+
+## 0.7.0 - Activity inspector
+
+- Refreshed all six control center views and forms with compact navigation, agent identity cards, permission summaries, grouped settings, and approval status.
+- Tool-call inspector tracks queued/running/terminal status, agent, workspace, timing and bounded expandable request and actual response previews.
+- Separate Processes view with live combined stdout/stderr tail, follow toggle, exit state and stop action. Related command results link to tracked process logs.
+- Local-only session detail retention, redaction, stdin/media omission, capture preference and clear-history control. On-demand validated inspector messages avoid sending all payloads on every refresh.
+- Five dedicated regression tests and expanded Chromium UI fixtures. No new runtime dependencies or public MCP tools.
+
+## 0.6.1 - Safe tunnel restart
+
+- Restart Gateway action and command, awaited and coalesced tunnel shutdown, no overlapping startup in one tunnel manager.
+- Windows ngrok ownership records and exact process identity checks for orphan cleanup, scoped to the same workspace. Live owners and unrelated sessions are untouched.
+- Two bounded retries for domain conflict; retry/dashboard recovery controls; no pooling.
+- Seven lifecycle regression tests, including a real Windows synthetic-process test.
+- Existing credentials preserved; untracked older sessions may require manual cleanup.
+
+## 0.6.0 - Control Center
+
+- Responsive Home, Agents, Access, Activity, Approvals and Settings views with compact theme-aware components, persistent tab selection, permission segments and direct agent/job actions.
+- Connection state stages, live health checks, degraded status and explicitly opt-in bounded stable-endpoint recovery. Persisted credentials are withheld during endpoint verification.
+- Agent credential rotation preserving grants and lifetime; last operation tracking, local structured activity and live job status.
+- Bounded cancellable approval queue with full argument review, expiry, status-bar indicator and explicit deny.
+- No new runtime dependencies; nine public MCP tools retained. Added eight regression tests and a real Chromium sidebar fixture at three widths.
+- Prior v0.5.1 fixes include bounded endpoint deadline, isolated regex, bounded glob matching, media concurrency limit, timed credentials by default, shell risk warnings, and complete approval review.
+
+## 0.5.0 — Credential-only connect
+
+- Removed OAuth end to end: no discovery, registration, authorization or token endpoints. Deleted `src/oauth.ts` and dropped the `express` dependency.
+- Unauthenticated `/mcp` requests now return a plain `WWW-Authenticate: Bearer` challenge instead of resource metadata.
+- Merged the separate connection-URL and bearer-token forms into one **Connect agent** form with connection URL, MCP JSON configuration, bearer token and optional legacy SSE output.
+- Removed the OAuth pairing action and pairing state from the sidebar and status model.
+- Removed `authSource: 'oauth'`, OAuth security metadata and the OAuth route branches from the gateway.
+- Simplified **Connect agent**: name, authorized workspaces, AI client (Claude / ChatGPT / Gemini), lifetime and private-credential consent. Claude gets an MCP JSON config with a Bearer header; ChatGPT and Gemini get a connection URL for No authentication.
+- Renamed sidebar button **Copy credential URL** → **Copy credential** (copies the last created credential, URL or JSON).
+- 32 local automated tests pass. Extension Host smoke now checks the Bearer challenge and that OAuth discovery returns 404. Live hosted client compatibility remains unverified.
+
+## 0.4.1 — Simple Connect
+
+- Explicit opt-in direct token URL credentials for modern Streamable HTTP JSON and SSE clients, without OAuth.
+- Primary Generate & copy connection URL sidebar action, workspace/preset/lifetime form, explicit URL secrecy acknowledgment, and agent authentication-mode labels.
+- Credential channel isolation, strict query parsing, removal of the query before MCP SDK handling, no OAuth metadata on authenticated direct connections, and standard permission/expiry/revocation checks.
+- Added `command.shell` (mandatory approval, single script argument), optional `waitMs` on both command operations, `job.input` stdin with mandatory approval, `file.append`, optional `file.create` parent creation, and `file.readMedia` image/audio/PDF/video content capped at 4 MB.
+- Quick Tunnel endpoint verification now retries DNS propagation for up to one minute, logs each attempt and gives a provider-specific error message.
+- OAuth and bearer modes retained. OAuth pairing is armed only when selected explicitly.
+- Local real SDK integration tests pass (33 total). Hosted client compatibility remains unverified; token-bearing URLs may be logged by external infrastructure.
+
+## 0.4.0 — Provider onboarding and connection recovery
+
+- Integrated ngrok Authtoken password input, official dashboard link, secure save/replace/remove controls and optional connect-after-save.
+- SecretStorage and subprocess-only credential environment; nonsecret ngrok configuration disables the inspection UI and remote management, plus HTTP inspection disabled by CLI flag.
+- Consent-based Windows Store installation option, official installer links, classified safe provider errors, Cloudflare provisioning-limit recovery and disconnect status.
+- Four new regression tests (27 total); existing core tests pass. Windows ngrok configuration syntax checked against the installed agent. Actual remote authentication, automatic installation on a clean machine, cross-platform testing and optional relay remain unverified or outstanding.
+
+## 0.3.0 — Integrated Control Center
+
+- Dedicated theme-aware sidebar forms for connection configuration, presets, agent and workspace management, window pairing, notes, activity and settings.
+- Conditional provider fields, input validation, searchable operation permissions, and direct clipboard-only manual credential creation.
+- In-sidebar approval review with an explicit native security fallback when hidden. Retains OS folder selection; removes routine Quick Pick and Input Box flows.
+- Typed and validated webview messages, request-bound form IDs, content security policy, local UI assets and incremental activity updates.
+- No new runtime dependencies; 23 automated tests and real Windows host smoke passed. Full visual and interactive multi-window UI testing remains pending.
+
+## 0.2.0 — Multi-agent, multi-workspace preview
+
+- Modern request-scoped Streamable HTTP SSE, progress notifications, JSON mode and automatic endpoint verification/fallback.
+- Opt-in authenticated legacy SSE for compatible manual-token clients.
+- Configurable bounded concurrency presets, fair scheduling, cancellation, per-file locks and repository mutation protection.
+- Multiple authorized workspace roots, independent agent grants and scoped jobs/results/project notes.
+- Explicit local folder authorization, root removal and stale-grant protection.
+- Authenticated same-machine window pairing through named pipes/Unix sockets; the owner manages one gateway and tunnel, peers provide their own editor services.
+- Agent pause/resume, serialized approval reviews, machine-scoped tunnel executable preferences and cancellable connection setup.
+- Additional protocol, concurrency, scope and IPC tests; no new runtime dependencies.
+
+Limitations: remote provider/client interoperability, interactive two-window UI, POSIX IPC and OS-level execution isolation remain unverified or outstanding. STDIO and modern resumable/stateful streaming are not implemented.
+
+## 0.1.0 — Local preview
+
+Initial compact MCP gateway, OAuth and manual credentials, permission presets, filesystem/Git/editor/process operations, local connection, tunnel adapters and VSIX packaging.

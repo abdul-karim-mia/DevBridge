@@ -1,0 +1,201 @@
+{
+  "name": "devbridge",
+  "displayName": "DevBridge",
+  "description": "Private, permission-controlled MCP access to your local development workspace.",
+  "version": "0.9.2",
+  "publisher": "devbridge",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/abdul-karim-mia/DevBridge.git"
+  },
+  "homepage": "https://github.com/abdul-karim-mia/DevBridge#readme",
+  "bugs": {
+    "url": "https://github.com/abdul-karim-mia/DevBridge/issues"
+  },
+  "keywords": [
+    "mcp",
+    "ai",
+    "chatgpt",
+    "claude",
+    "gemini",
+    "developer-tools"
+  ],
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.cjs",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "devbridge",
+          "title": "DevBridge",
+          "icon": "media/bridge.svg"
+        }
+      ]
+    },
+    "views": {
+      "devbridge": [
+        {
+          "id": "devbridge.connection",
+          "name": "Control Center",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "devbridge.connect",
+        "title": "DevBridge: Connect"
+      },
+      {
+        "command": "devbridge.disconnect",
+        "title": "DevBridge: Disconnect"
+      },
+      {
+        "command": "devbridge.permissions",
+        "title": "DevBridge: Permissions"
+      },
+      {
+        "command": "devbridge.agents",
+        "title": "DevBridge: Agents"
+      },
+      {
+        "command": "devbridge.workspaces",
+        "title": "DevBridge: Manage Workspaces"
+      },
+      {
+        "command": "devbridge.shareGateway",
+        "title": "DevBridge: Share Gateway with Another Window"
+      },
+      {
+        "command": "devbridge.joinGateway",
+        "title": "DevBridge: Join Existing Gateway"
+      },
+      {
+        "command": "devbridge.restart",
+        "title": "DevBridge: Restart Gateway"
+      }
+    ],
+    "configuration": {
+      "title": "DevBridge",
+      "properties": {
+        "devbridge.cloudflaredPath": {
+          "type": "string",
+          "default": "cloudflared",
+          "description": "Path to the official cloudflared executable.",
+          "scope": "machine"
+        },
+        "devbridge.ngrokPath": {
+          "type": "string",
+          "default": "ngrok",
+          "description": "Path to the official ngrok executable.",
+          "scope": "machine"
+        },
+        "devbridge.maxOutputChars": {
+          "type": "number",
+          "default": 12000,
+          "minimum": 1000,
+          "maximum": 100000,
+          "description": "Maximum returned characters per tool response."
+        },
+        "devbridge.sessionHours": {
+          "type": "number",
+          "default": 8,
+          "minimum": 1,
+          "maximum": 168,
+          "description": "Lifetime of new agent credentials in hours."
+        },
+        "devbridge.localPort": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Local MCP port. Use a fixed port for a preconfigured named tunnel; zero picks a free port."
+        },
+        "devbridge.cloudflareProtocol": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "http2",
+            "quic"
+          ],
+          "default": "auto",
+          "description": "Cloudflare transport protocol. Try HTTP/2 when UDP is blocked."
+        },
+        "devbridge.transport": {
+          "type": "string",
+          "enum": [
+            "Automatic",
+            "JSON",
+            "SSE"
+          ],
+          "default": "Automatic",
+          "description": "MCP response transport. Automatic uses SSE except on Cloudflare Quick Tunnel, which requires JSON."
+        },
+        "devbridge.performance": {
+          "type": "string",
+          "enum": [
+            "Lightweight",
+            "Balanced",
+            "Performance"
+          ],
+          "default": "Balanced",
+          "description": "Bound concurrent MCP requests, per-agent requests, queued requests and command jobs."
+        },
+        "devbridge.legacySse": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable legacy HTTP+SSE for manual bearer credentials on streaming-capable providers. Never enabled on Quick Tunnel."
+        },
+        "devbridge.autoReconnect": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt in to at most three recovery attempts for the same configured stable endpoint and authorized editor folders after unexpected tunnel exit."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "icons": "node scripts/icons.mjs",
+    "format": "prettier --write src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github",
+    "format:check": "prettier --check src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github",
+    "check": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "package": "npm run check && npm run test && npm run build && vsce package --no-dependencies --no-rewrite-relative-links",
+    "vscode:prepublish": "npm run build",
+    "test:host": "npm run build && node tests/run-host.cjs",
+    "test:remote": "tsx tests/remote.ts",
+    "test:ui": "npm run build && node tests/run-ui.cjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@iconify-json/logos": "1.2.21",
+    "@iconify-json/ri": "1.2.10",
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.96.0",
+    "@vscode/test-electron": "^3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "prettier": "3.10.1",
+    "tsx": "^4.20.6",
+    "typescript": "5.9.3"
+  }
+}

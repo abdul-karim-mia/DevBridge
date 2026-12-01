@@ -1,0 +1,637 @@
+/** Local sidebar renderer. Render trusted form schemas and text-only payloads; authorization remains in the extension host. */
+import type { Inspection, ActivityViewState } from './activity-view';
+import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from './components';
+import { mount } from './reconcile';
+import { permissionState, samePermissions } from './permissions-view';
+import type { PermissionState } from './protocol';
+import { pages, renderView, type Page } from './views';
+import type { TargetAction } from './protocol';
+import type { Action, Field, FormRequest, Summary, Values, Value } from './protocol';
+declare function acquireVsCodeApi(): {
+  postMessage: (message: unknown) => void;
+  getState?: () => { page?: Page } | undefined;
+  setState?: (state: { page: Page }) => void;
+};
+const api = acquireVsCodeApi();
+const app = document.getElementById('app')!;
+let state: Summary | undefined,
+  form: FormRequest | null = null,
+  draft: Values = {};
+let currentForm = '',
+  error: HTMLElement | undefined;
+const action = (name: Action) => api.postMessage({ type: 'action', action: name });
+const target = (name: TargetAction, id: string) =>
+  api.postMessage({ type: 'target', action: name, id });
+let selected: Page = pages.includes(api.getState?.()?.page as Page)
+    ? api.getState!()!.page!
+    : 'Home',
+  query = '';
+let activityMode: 'calls' | 'jobs' = 'calls',
+  callStatus = 'all',
+  selectionDetail: ActivityViewState['selected'],
+  inspection: Inspection | undefined,
+  follow = true,
+  wrap = true,
+  detailTab: 'request' | 'response' | 'info' = 'response';
+let frozen: Summary['records'] | undefined,
+  expandedAgents = new Set<string>(),
+  permissionBase: PermissionState | undefined,
+  permissionDraft: PermissionState | undefined,
+  permissionPending = false,
+  localMessage = '',
+  submitButton: HTMLButtonElement | undefined,
+  formDeadline: HTMLElement | undefined;
+function requestInspection() {
+  if (selected !== 'Activity' || form || !selectionDetail || document.hidden) return;
+  const item = selectionDetail;
+  if (item.kind === 'trace' && state?.captureDetails === false) return;
+  if (item.kind === 'trace') api.postMessage({ type: 'inspectDetail', kind: 'trace', id: item.id });
+  else api.postMessage({ type: 'inspectJob', id: item.id });
+}
+function closeInspection() {
+  selectionDetail = undefined;
+  inspection = undefined;
+  overview();
+}
+function inspect(kind: 'trace' | 'job', id: string | number) {
+  selectionDetail = { kind, id };
+  inspection = undefined;
+  follow = true;
+  detailTab = 'response';
+  overview();
+  requestInspection();
+}
+function setActivityMode(mode: 'calls' | 'jobs') {
+  activityMode = mode;
+  query = '';
+  selectionDetail = undefined;
+  inspection = undefined;
+  overview();
+}
+function navigate(page: Page) {
+  selected = page;
+  api.setState?.({ page });
+  query = '';
+  selectionDetail = undefined;
+  inspection = undefined;
+  localMessage = '';
+  overview();
+  window.scrollTo(0, 0);
+}
+function syncPermissions() {
+  if (!state) return;
+  const current = permissionState(state);
+  if (
+    !permissionBase ||
+    !permissionDraft ||
+    (!permissionPending && samePermissions(permissionBase, permissionDraft))
+  ) {
+    permissionBase = structuredClone(current);
+    permissionDraft = structuredClone(current);
+  }
+}
+function resetPermissions() {
+  if (!state) return;
+  permissionBase = permissionState(state);
+  permissionDraft = structuredClone(permissionBase);
+  localMessage = '';
+  overview();
+}
+function savePermissions() {
+  if (!permissionBase || !permissionDraft || permissionPending) return;
+  permissionPending = true;
+  localMessage = '';
+  api.postMessage({ type: 'savePermissions', base: permissionBase, next: permissionDraft });
+  overview();
+}
+function tickDeadline() {
+  if (!formDeadline || !form?.expiresAt) return;
+  const seconds = Math.max(0, Math.ceil((form.expiresAt - Date.now()) / 1000));
+  formDeadline.textContent =
+    'Expires in ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+setInterval(() => {
+  tickDeadline();
+  if (!state || selected !== 'Activity' || form || document.hidden) return;
+  if (!frozen && state.records?.some((r) => r.status === 'running')) overview();
+  if (!selectionDetail || (selectionDetail.kind === 'trace' && state.captureDetails === false))
+    return;
+  const current = selectionDetail;
+  const revision =
+    current.kind === 'trace'
+      ? state.records?.find((r) => r.id === current.id)?.revision
+      : state.jobCards?.find((j) => j.id === current.id)?.revision;
+  if (!inspection || inspection.id !== current.id || inspection.value?.revision !== revision)
+    requestInspection();
+}, 1000);
+function overview() {
+  if (!state) return;
+  syncPermissions();
+  const previous = app.firstElementChild;
+  const samePage = previous instanceof HTMLElement && previous.dataset.page === selected;
+  const scroll = window.scrollY;
+  const anchor =
+    samePage && scroll > 0
+      ? Array.from(app.querySelectorAll<HTMLElement>('.trace-card')).find(
+          (n) => n.getBoundingClientRect().bottom > 40,
+        )
+      : undefined;
+  const anchorTop = anchor?.getBoundingClientRect().top;
+  const page = keyed(el('div', 'page'), 'control-center');
+  page.dataset.page = selected;
+  const header = keyed(el('header', 'top'), 'top');
+  const brand = el('div', 'brand');
+  brand.append(glyph('plug'), el('strong', '', 'DevBridge'));
+  header.append(
+    brand,
+    pill(
+      state.status,
+      state.status === 'Online'
+        ? 'good'
+        : state.status === 'Degraded' || state.status === 'Failed'
+          ? 'warn'
+          : 'neutral',
+    ),
+  );
+  page.append(header);
+  const tabs = keyed(el('nav', 'tabs'), 'navigation');
+  tabs.setAttribute('aria-label', 'Control center views');
+  for (const name of pages) {
+    const tab = button('', () => navigate(name), 'tab', false, 'tab-' + name);
+    tab.append(glyph(name), el('span', 'tab-label', name));
+    tab.setAttribute('aria-label', name);
+    tab.setAttribute('aria-current', selected === name ? 'page' : 'false');
+    tab.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      const index = pages.indexOf(name);
+      const next =
+        e.key === 'Home'
+          ? 0
+          : e.key === 'End'
+            ? pages.length - 1
+            : (index + (e.key === 'ArrowRight' ? 1 : -1) + pages.length) % pages.length;
+      navigate(pages[next]);
+      app.querySelector<HTMLButtonElement>('[data-focus="tab-' + pages[next] + '"]')?.focus();
+    };
+    tabs.append(tab);
+  }
+  page.append(tabs);
+  if (state.error) {
+    const box = keyed(el('div', 'error'), 'connection-error');
+    box.setAttribute('role', 'alert');
+    box.append(el('p', '', state.error));
+    if (state.recovery === 'ngrok-auth')
+      box.append(
+        button('Configure ngrok', () => action('provider'), 'small'),
+        button('Get Authtoken', () => action('ngrokToken'), 'small'),
+      );
+    else if (state.recovery === 'ngrok-conflict')
+      box.append(
+        button('Retry connection', () => action('connect'), 'small', state.busy),
+        button('Open ngrok dashboard', () => action('ngrokDashboard'), 'small'),
+      );
+    else if (state.recovery === 'ngrok-install')
+      box.append(button('Install ngrok', () => action('ngrokDownload'), 'small'));
+    else if (state.recovery === 'cloudflare-install')
+      box.append(button('Install cloudflared', () => action('cloudflareDownload'), 'small'));
+    else if (state.recovery)
+      box.append(button('Connection setup', () => action('provider'), 'small'));
+    page.append(box);
+  }
+  if (state.notice || localMessage) {
+    const notice = keyed(el('p', 'notice', localMessage || state.notice), 'notice');
+    notice.setAttribute('role', 'status');
+    page.append(notice);
+  }
+  const visibleState = {
+    ...state,
+    ...(selected === 'Activity' && frozen ? { records: frozen } : {}),
+  };
+  const view = renderView(selected, {
+    state: visibleState,
+    send: action,
+    target,
+    navigate,
+    query,
+    filter: (value) => {
+      query = value;
+      overview();
+    },
+    permissions: {
+      base: permissionBase!,
+      draft: permissionDraft!,
+      pending: permissionPending,
+      change: (next) => {
+        permissionDraft = next;
+        overview();
+      },
+      save: savePermissions,
+      reset: resetPermissions,
+    },
+    expandedAgents,
+    toggleAgent: (id) => {
+      if (expandedAgents.has(id)) expandedAgents.delete(id);
+      else expandedAgents.add(id);
+      overview();
+    },
+    activity: {
+      mode: activityMode,
+      status: callStatus,
+      selected: selectionDetail,
+      inspection,
+      follow,
+      wrap,
+      toggleWrap: () => {
+        wrap = !wrap;
+        overview();
+      },
+      detailTab,
+      setDetailTab: (value) => {
+        detailTab = value;
+        overview();
+      },
+      paused: !!frozen,
+      togglePause: () => {
+        frozen = frozen ? undefined : structuredClone(state?.records || []);
+        overview();
+      },
+      copy: (kind, id) => api.postMessage({ type: 'copyInspection', kind, id }),
+      setFollow: (value) => {
+        follow = value;
+        overview();
+      },
+      setMode: setActivityMode,
+      setStatus: (value) => {
+        callStatus = value;
+        overview();
+      },
+      inspect,
+      close: closeInspection,
+    },
+  });
+  view.dataset.key = 'view-' + selected;
+  page.append(view);
+  if (state.uiBusy) {
+    for (const b of view.querySelectorAll<HTMLButtonElement>('button'))
+      if (
+        !b.closest('.trace-toggle') &&
+        !b.classList.contains('segment') &&
+        b.dataset.focus !== 'disconnect' &&
+        b.dataset.focus !== 'pause-feed'
+      )
+        b.disabled = true;
+  }
+  page.append(keyed(el('footer', 'muted', 'Local-first | No telemetry'), 'footer'));
+  mount(app, page);
+  if (anchor?.isConnected && anchorTop !== undefined) {
+    const delta = anchor.getBoundingClientRect().top - anchorTop;
+    if (delta) window.scrollBy(0, delta);
+  } else if (samePage) window.scrollTo(0, scroll);
+}
+
+function renderForm(f: FormRequest) {
+  currentForm = f.id;
+  draft = structuredClone(f.initial);
+  const page = keyed(el('div', 'page form-page'), 'form-' + f.id);
+  const back = button(
+    f.cancelLabel || '‹ Back',
+    () => api.postMessage({ type: 'cancel', id: f.id }),
+    f.cancelLabel ? 'small destructive' : 'back',
+  );
+  page.append(back, heading(f.title, f.description));
+  formDeadline = el('p', 'muted form-deadline');
+  if (f.expiresAt) {
+    page.append(formDeadline);
+    tickDeadline();
+  }
+  if (f.detail) page.append(el('pre', 'review', f.detail));
+  if (f.entries) {
+    const entries = section('Recent activity');
+    for (const entry of f.entries) entries.append(el('div', 'event', entry));
+    if (!f.entries.length) entries.append(el('p', 'muted', 'No operations in this session.'));
+    page.append(entries);
+  }
+  const body = el('form', 'form');
+  const controls = new Map<string, { container: HTMLElement; sync: () => void }>();
+  let filter = '';
+  const visible = (field: Field) =>
+    !field.when ||
+    (Array.isArray(field.when) ? field.when : [field.when]).every((condition) =>
+      condition.values.includes(String(draft[condition.key])),
+    );
+  const sync = () => {
+    for (const field of f.fields) {
+      const c = controls.get(field.key);
+      if (c) {
+        c.container.hidden =
+          !visible(field) ||
+          (f.filterFields === true && !!filter && !field.label.toLowerCase().includes(filter));
+        c.sync();
+      }
+    }
+  };
+  const update = (field: Field, value: Value) => {
+    draft[field.key] = value;
+    if (
+      field.key !== 'preset' &&
+      field.key !== 'shellPermission' &&
+      f.fields.some((x) => x.key === 'preset' && x.options?.some((o) => o.value === 'Custom'))
+    )
+      draft.preset = 'Custom';
+    const option = field.options?.find((o) => o.value === value);
+    if (option?.apply) Object.assign(draft, structuredClone(option.apply));
+    sync();
+  };
+  if (f.filterFields) {
+    const search = el('input');
+    search.type = 'search';
+    search.placeholder = 'Filter operations';
+    search.setAttribute('aria-label', 'Filter operations');
+    search.addEventListener('input', () => {
+      filter = search.value.toLowerCase().trim();
+      sync();
+    });
+    body.append(search);
+  }
+  for (const field of f.fields) {
+    const wrap = el('div', 'field');
+    const id = 'field-' + field.key;
+    const label = el('label', 'field-label', field.label);
+    label.htmlFor = id;
+    wrap.append(label);
+    if (field.description) wrap.append(el('p', 'muted field-help', field.description));
+    if (field.link) {
+      const link = field.link;
+      wrap.append(
+        button(
+          link === 'ngrokToken'
+            ? 'Get Authtoken'
+            : link === 'ngrokDownload'
+              ? 'Official ngrok installation'
+              : 'Official Cloudflare installation',
+          () => api.postMessage({ type: 'link', id: f.id, link }),
+          'back',
+        ),
+      );
+    }
+    let refresh = () => {};
+    if (field.kind === 'choice' || field.kind === 'multi') {
+      const group = el('div', 'choices');
+      group.id = id;
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', field.label);
+      const items = (field.options || []).map((option) => {
+        const item = button(
+          '',
+          () => {
+            if (field.kind === 'multi') {
+              const old = draft[field.key] as string[];
+              update(
+                field,
+                old.includes(option.value)
+                  ? old.filter((v) => v !== option.value)
+                  : [...old, option.value],
+              );
+            } else update(field, option.value);
+          },
+          'option choice-card',
+        );
+        const copy = el('span', 'option-copy');
+        copy.append(el('strong', '', option.label));
+        if (option.description) copy.append(el('span', 'muted', option.description));
+        item.append(copy, glyph('success'));
+        group.append(item);
+        return { item, option };
+      });
+      if (items.length > 8) {
+        const search = el('input');
+        search.type = 'search';
+        search.placeholder = 'Filter options';
+        search.setAttribute('aria-label', 'Filter ' + field.label);
+        search.addEventListener('input', () => {
+          const q = search.value.toLowerCase();
+          for (const { item, option } of items)
+            item.hidden = !(option.label + ' ' + (option.description || ''))
+              .toLowerCase()
+              .includes(q);
+        });
+        wrap.append(search);
+      }
+      refresh = () => {
+        for (const { item, option } of items) {
+          const checked =
+            field.kind === 'multi'
+              ? (draft[field.key] as string[]).includes(option.value)
+              : draft[field.key] === option.value;
+          item.setAttribute('aria-pressed', String(checked));
+          item.classList.toggle('selected', checked);
+        }
+      };
+      wrap.append(group);
+    } else if (field.kind === 'tabs') {
+      const group = el('div', 'client-tabs');
+      group.id = id;
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', field.label);
+      const choices = (field.options || []).map((option) => {
+        const b = button(option.label, () => update(field, option.value), 'client-tab');
+        b.prepend(clientGlyph(option.value));
+        group.append(b);
+        return { b, option };
+      });
+      const help = el('div', 'client-help');
+      help.setAttribute('role', 'status');
+      refresh = () => {
+        for (const { b, option } of choices)
+          b.setAttribute('aria-pressed', String(draft[field.key] === option.value));
+        help.textContent =
+          field.options?.find((o) => o.value === draft[field.key])?.description || '';
+      };
+      wrap.append(group, help);
+    } else if (field.kind === 'segments') {
+      const group = el('div', 'segments');
+      group.id = id;
+      group.setAttribute('role', 'group');
+      group.setAttribute('aria-label', field.label);
+      const choices = (field.options || []).map((option) => {
+        const b = button(option.label, () => update(field, option.value), 'segment');
+        b.dataset.value = option.value;
+        group.append(b);
+        return { b, option };
+      });
+      refresh = () => {
+        for (const { b, option } of choices)
+          b.setAttribute('aria-pressed', String(draft[field.key] === option.value));
+      };
+      wrap.append(group);
+    } else if (field.kind === 'select') {
+      const input = el('select');
+      input.id = id;
+      for (const option of field.options || []) {
+        const opt = el('option', '', option.label);
+        opt.value = option.value;
+        input.append(opt);
+      }
+      input.addEventListener('change', () => update(field, input.value));
+      refresh = () => {
+        input.value = String(draft[field.key]);
+      };
+      wrap.append(input);
+    } else if (field.kind === 'checkbox') {
+      const input = el('input');
+      input.id = id;
+      input.type = 'checkbox';
+      input.addEventListener('change', () => update(field, input.checked));
+      refresh = () => {
+        input.checked = !!draft[field.key];
+      };
+      wrap.classList.add('check-field');
+      wrap.prepend(input);
+    } else {
+      const input = field.kind === 'textarea' ? el('textarea') : el('input');
+      input.id = id;
+      input.placeholder = field.placeholder || '';
+      input.autocomplete = 'off';
+      if (input instanceof HTMLInputElement)
+        input.type =
+          field.kind === 'password' ? 'password' : field.kind === 'number' ? 'number' : 'text';
+      if (field.kind === 'number' && input instanceof HTMLInputElement) {
+        input.min = String(field.min ?? 0);
+        input.max = String(field.max ?? 100000);
+        input.step = '1';
+      } else input.maxLength = field.max ?? 4096;
+      input.addEventListener('input', () => {
+        draft[field.key] =
+          field.kind === 'number'
+            ? input.value.trim() === ''
+              ? ''
+              : Number(input.value)
+            : input.value;
+        sync();
+      });
+      refresh = () => {
+        if (document.activeElement !== input) input.value = String(draft[field.key] ?? '');
+      };
+      wrap.append(input);
+    }
+    if (field.key === 'hours') {
+      const shortcuts = el('div', 'row lifetime-shortcuts');
+      for (const h of [8, 24, 168])
+        shortcuts.append(button(h === 168 ? '7 days' : h + ' h', () => update(field, h), 'small'));
+      wrap.append(shortcuts);
+    }
+    controls.set(field.key, { container: wrap, sync: refresh });
+    body.append(wrap);
+  }
+  error = el('p', 'error');
+  error.hidden = true;
+  error.setAttribute('role', 'alert');
+  body.append(error);
+  const submit = el('button', f.danger ? 'danger' : 'primary', f.submit);
+  submitButton = submit;
+  submit.type = 'submit';
+  const actions = el('div', 'form-actions');
+  actions.append(submit);
+  body.append(actions);
+  body.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    submit.textContent = 'Working...';
+    submit.setAttribute('aria-busy', 'true');
+    api.postMessage({ type: 'submit', id: f.id, values: draft });
+  });
+  page.append(body);
+  if (state?.connected || state?.busy)
+    page.append(
+      button(
+        state.busy ? 'Cancel connection' : 'Disconnect',
+        () => action('disconnect'),
+        'secondary',
+      ),
+    );
+  app.replaceChildren(page);
+  sync();
+  back.focus();
+  window.scrollTo(0, 0);
+}
+function checkSelection() {
+  if (frozen) {
+    const ids = new Set(state?.records?.map((r) => r.id) || []);
+    frozen = frozen.filter((r) => ids.has(r.id));
+  }
+  if (!selectionDetail) return;
+  const exists =
+    selectionDetail.kind === 'trace'
+      ? state?.records?.some((r) => r.id === selectionDetail!.id)
+      : state?.jobCards?.some((j) => j.id === selectionDetail!.id);
+  if (!exists) {
+    selectionDetail = undefined;
+    inspection = undefined;
+  } else if (selectionDetail.kind === 'trace' && state?.captureDetails === false)
+    inspection = undefined;
+}
+window.addEventListener('message', (event) => {
+  const message = event.data;
+  if (message.type === 'permissionsSaved') {
+    permissionPending = false;
+    permissionBase = permissionDraft ? structuredClone(permissionDraft) : undefined;
+    localMessage = 'Permissions saved.';
+    return;
+  }
+  if (message.type === 'uiError' || message.type === 'copied') {
+    permissionPending = false;
+    localMessage = message.type === 'copied' ? 'Copied retained content.' : message.message;
+    if (!form) overview();
+    return;
+  }
+  if (message.type === 'formError' && message.id === currentForm && error) {
+    error.textContent = message.message;
+    error.hidden = false;
+    if (submitButton && form) {
+      submitButton.disabled = false;
+      submitButton.textContent = form.submit;
+      submitButton.removeAttribute('aria-busy');
+    }
+    error.tabIndex = -1;
+    error.focus();
+    return;
+  }
+  if (message.type === 'inspection') {
+    if (
+      !form &&
+      selected === 'Activity' &&
+      selectionDetail?.kind === message.kind &&
+      selectionDetail?.id === message.id
+    ) {
+      if (message.kind === 'trace' && state?.captureDetails === false) return;
+      inspection = message;
+      overview();
+    }
+    return;
+  }
+  if (message.type === 'activity') {
+    state = message.state;
+    if (state?.captureDetails === false) frozen = undefined;
+    checkSelection();
+    if (!form) overview();
+    return;
+  }
+  if (message.type !== 'state') return;
+  state = message.state;
+  form = message.form;
+  if (state?.captureDetails === false) frozen = undefined;
+  checkSelection();
+  if (form) {
+    if (currentForm !== form.id) renderForm(form);
+  } else {
+    currentForm = '';
+    draft = {};
+    error = undefined;
+    submitButton = undefined;
+    formDeadline = undefined;
+    overview();
+  }
+});
+api.postMessage({ type: 'ready' });

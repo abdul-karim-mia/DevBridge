@@ -1,0 +1,488 @@
+/** Versioned native file operations constrained to authorized roots. Path and hash checks reduce races but are not an OS sandbox. */
+import * as fs from 'node:fs/promises';
+import * as p from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { sensitive } from './policy';
+import { MEDIA_LIMIT, mediaType } from './media';
+import { globMatcher, RegexSearch } from './safe-search';
+export const hash = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
+const ignored = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  '.gradle',
+  '.idea',
+  '.next',
+  'coverage',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.turbo',
+  '.cache',
+  '.nuxt',
+  '.svelte-kit',
+  '.pytest_cache',
+  '.mypy_cache',
+  '.tox',
+]);
+function decodeText(data: Buffer) {
+  if (data.includes(0)) throw Error('Binary file');
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+  } catch {
+    throw Error('Invalid UTF-8 text');
+  }
+}
+export function applyReplacements(raw: string, edits: { oldText: string; newText: string }[]) {
+  let result = raw;
+  for (const edit of edits) {
+    let { oldText, newText } = edit;
+    let at = result.indexOf(oldText);
+    if (at < 0 && result.includes('\r\n')) {
+      oldText = oldText.replace(/\r?\n/g, '\r\n');
+      at = result.indexOf(oldText);
+    }
+    if (!oldText || at < 0 || result.indexOf(oldText, at + 1) >= 0)
+      throw Error('Each replacement must match exactly once');
+    if (
+      oldText.includes('\r\n') ||
+      (!oldText.includes('\n') && result.includes('\r\n') && !/(?<!\r)\n/.test(result))
+    )
+      newText = newText.replace(/\r?\n/g, '\r\n');
+    result = result.slice(0, at) + newText + result.slice(at + oldText.length);
+  }
+  if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
+  return result;
+}
+function inside(root: string, target: string) {
+  const rel = p.relative(root, target);
+  return !p.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + p.sep);
+}
+export function globToRegex(glob: string): RegExp {
+  const norm = glob.replace(/\\/g, '/').replace(/^\.\//, '');
+  let re = '^';
+  for (let i = 0; i < norm.length; i++) {
+    const c = norm[i];
+    if (c === '*' && norm[i + 1] === '*') {
+      re += norm[i + 2] === '/' ? '(?:.*/)?' : '.*';
+      i += norm[i + 2] === '/' ? 2 : 1;
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (/[.+^${}()|[\]\\]/.test(c)) re += '\\' + c;
+    else re += c;
+  }
+  return new RegExp(re + '$', process.platform === 'win32' ? 'i' : '');
+}
+export class Workspace {
+  private constructor(readonly root: string) {}
+  static async open(root: string) {
+    return new Workspace(await fs.realpath(root));
+  }
+  async resolve(path: string, create = false, parents = false): Promise<string> {
+    if (
+      !path ||
+      p.isAbsolute(path) ||
+      /[:\x00]/.test(path) ||
+      path.split(/[\\/]/).includes('..') ||
+      sensitive(path)
+    )
+      throw Error('Path blocked');
+    const segments = path.split(/[\\/]/).filter((s) => s !== '.' && s !== '');
+    if (
+      segments.some(
+        (s) =>
+          /[. ]$/.test(s) ||
+          /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(s) ||
+          /~\d+(?:\.|$)/.test(s),
+      )
+    )
+      throw Error('Unsafe path alias');
+    const target = p.resolve(this.root, path);
+    if (!inside(this.root, target)) throw Error('Outside workspace');
+    let current = this.root;
+    const parts = p.relative(this.root, target).split(p.sep).filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      current = p.join(current, parts[i]);
+      try {
+        const info = await fs.lstat(current);
+        if (info.isSymbolicLink() || (info.isFile() && info.nlink > 1))
+          throw Error('Linked files are blocked');
+        const real = await fs.realpath(current);
+        if (!inside(this.root, real) || sensitive(p.relative(this.root, real)))
+          throw Error('Path blocked');
+      } catch (e) {
+        if (
+          create &&
+          (e as NodeJS.ErrnoException).code === 'ENOENT' &&
+          (parents || i === parts.length - 1)
+        ) {
+          if (i === parts.length - 1) return current;
+          continue;
+        }
+        throw e;
+      }
+    }
+    return target;
+  }
+  async read(path: string, start = 1, count = 200) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000)
+      throw Error('Not a readable text file or exceeds 2 MB');
+    const data = await fs.readFile(target);
+    if (data.includes(0)) throw Error('Binary file');
+    const raw = decodeText(data);
+    const parts = raw.split(/(\r\n|\n)/);
+    const hasTrailingEol = parts.length > 1 && parts[parts.length - 1] === '';
+    const totalLines = hasTrailingEol ? (parts.length - 1) / 2 : (parts.length + 1) / 2;
+    const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+    const endLine = Math.min(totalLines, start - 1 + count);
+    const sliceEnd = endLine === totalLines && hasTrailingEol ? parts.length : endLine * 2 - 1;
+    const text = start - 1 < endLine ? parts.slice((start - 1) * 2, sliceEnd).join('') : '';
+    return {
+      path,
+      hash: hash(data),
+      start,
+      totalLines,
+      eol,
+      text,
+      nextLine: start - 1 + count < totalLines ? start + count : null,
+    };
+  }
+  async list(path = '.', limit = 100) {
+    const base = await this.resolve(path);
+    const entries = await fs.readdir(base, { withFileTypes: true });
+    const visible = entries
+      .filter((e) => !ignored.has(e.name) && !sensitive(e.name) && !e.isSymbolicLink())
+      .sort(
+        (a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name),
+      );
+    return {
+      entries: visible
+        .slice(0, limit)
+        .map((e) => ({ name: e.name, type: e.isDirectory() ? 'directory' : 'file' })),
+      truncated: visible.length > limit,
+    };
+  }
+  private async verifyEntry(target: string, relative: string, isDir: boolean): Promise<boolean> {
+    if (sensitive(relative)) return false;
+    try {
+      const info = await fs.lstat(target);
+      if (info.isSymbolicLink() || (!isDir && info.isFile() && info.nlink > 1)) return false;
+      const real = await fs.realpath(target);
+      return inside(this.root, real) && !sensitive(p.relative(this.root, real));
+    } catch {
+      return false;
+    }
+  }
+  async find(pattern: string, path = '.', limit = 100) {
+    const base = await this.resolve(path);
+    const files: string[] = [];
+    let scanned = 0,
+      capped = false;
+    const deadline = Date.now() + 3000;
+    const isGlob = /[*?/]/.test(pattern);
+    const matcher = isGlob ? globMatcher(pattern) : undefined;
+    const needle = pattern.toLowerCase();
+    const walk = async (dir: string): Promise<void> => {
+      const entries = (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const e of entries) {
+        if (scanned >= 4000 || files.length >= limit || Date.now() > deadline) {
+          capped = true;
+          return;
+        }
+        if (ignored.has(e.name) || sensitive(e.name) || e.isSymbolicLink()) continue;
+        const target = p.join(dir, e.name);
+        const relative = p.relative(this.root, target).replace(/\\/g, '/');
+        if (e.isDirectory()) {
+          if (await this.verifyEntry(target, relative, true)) await walk(target);
+          continue;
+        }
+        if (!e.isFile()) continue;
+        scanned++;
+        const matched = matcher
+          ? matcher.test(relative) || matcher.test(e.name)
+          : relative.toLowerCase().includes(needle);
+        if (matched && (await this.verifyEntry(target, relative, false))) files.push(relative);
+      }
+    };
+    const baseStat = await fs.stat(base);
+    if (baseStat.isFile()) {
+      const rel = p.relative(this.root, base).replace(/\\/g, '/');
+      if (matcher ? matcher.test(rel) : rel.toLowerCase().includes(needle)) files.push(rel);
+    } else await walk(base);
+    return { files, scanned, truncated: capped || files.length >= limit };
+  }
+  async search(
+    query: string,
+    path = '.',
+    limit = 40,
+    options?: { regex?: boolean; caseSensitive?: boolean; glob?: string },
+    signal?: AbortSignal,
+  ) {
+    const base = await this.resolve(path);
+    const matches: { path: string; line: number; text: string }[] = [];
+    let scanned = 0;
+    let capped = false;
+    const globRe = options?.glob ? globMatcher(options.glob) : undefined;
+    const matcher = options?.regex ? new RegexSearch(query, !!options.caseSensitive) : undefined;
+    const needle = options?.caseSensitive ? query : query.toLowerCase();
+    const deadline = Date.now() + 3000;
+    const scanFile = async (target: string, relative: string) => {
+      const st = await fs.stat(target);
+      if (st.size > 256_000) return;
+      const data = await fs.readFile(target);
+      let raw: string;
+      try {
+        raw = decodeText(data);
+      } catch {
+        return;
+      }
+      scanned++;
+      const lines = raw.split(/\r?\n/);
+      signal?.throwIfAborted();
+      if (matcher) {
+        for (const i of await matcher.scan(lines, limit - matches.length, signal))
+          matches.push({ path: relative, line: i + 1, text: lines[i].slice(0, 500) });
+      } else
+        for (let i = 0; i < lines.length && matches.length < limit; i++) {
+          if (
+            options?.caseSensitive
+              ? lines[i].includes(needle)
+              : lines[i].toLowerCase().includes(needle)
+          )
+            matches.push({ path: relative, line: i + 1, text: lines[i].slice(0, 500) });
+        }
+    };
+    const walk = async (dir: string): Promise<void> => {
+      const entries = (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      for (const e of entries) {
+        if (signal?.aborted) signal.throwIfAborted();
+        if (scanned >= 1500 || matches.length >= limit || Date.now() > deadline) {
+          capped = true;
+          return;
+        }
+        if (ignored.has(e.name) || sensitive(e.name) || e.isSymbolicLink()) continue;
+        const target = p.join(dir, e.name);
+        const relative = p.relative(this.root, target).replace(/\\/g, '/');
+        if (e.isDirectory()) {
+          if (await this.verifyEntry(target, relative, true)) await walk(target);
+          continue;
+        }
+        if (!e.isFile()) continue;
+        if (globRe && !globRe.test(relative) && !globRe.test(e.name)) continue;
+        if (await this.verifyEntry(target, relative, false)) await scanFile(target, relative);
+      }
+    };
+    try {
+      const baseStat = await fs.stat(base);
+      if (baseStat.isFile()) await scanFile(base, p.relative(this.root, base).replace(/\\/g, '/'));
+      else await walk(base);
+      return { matches, scanned, truncated: capped || matches.length >= limit };
+    } finally {
+      await matcher?.close();
+    }
+  }
+  async editLines(path: string, expected: string, start: number, count: number, newText: string) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
+    const data = await fs.readFile(target);
+    if (hash(data) !== expected) throw Error('File changed; read it again');
+    const raw = decodeText(data);
+    const lines = raw.match(/[^\n]*\n|[^\n]+$/g) || [];
+    if (start < 1 || count < 1 || start - 1 + count > lines.length)
+      throw Error('Line range outside file');
+    const old = lines.slice(start - 1, start - 1 + count).join('');
+    const eol = old.includes('\r\n')
+      ? '\r\n'
+      : old.includes('\n')
+        ? '\n'
+        : raw.includes('\r\n')
+          ? '\r\n'
+          : '\n';
+    const normalized = newText.replace(/\r?\n/g, eol);
+    const result =
+      lines.slice(0, start - 1).join('') + normalized + lines.slice(start - 1 + count).join('');
+    if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
+    await this.commit(path, target, expected, result, st.mode);
+    return { path, hash: hash(result), start, count };
+  }
+  async stat(path: string) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    return {
+      path,
+      kind: st.isDirectory() ? 'directory' : 'file',
+      bytes: st.size,
+      modified: st.mtime.toISOString(),
+      ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await fs.readFile(target)) } : {}),
+    };
+  }
+  async prepareEdit(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
+    const original = await fs.readFile(target);
+    if (hash(original) !== expected) throw Error('File changed; read it again');
+    const result = applyReplacements(decodeText(original), edits);
+    return { path, target, expected, original, result, mode: st.mode, hash: hash(result) };
+  }
+  async editMany(
+    files: { path: string; hash: string; edits: { oldText: string; newText: string }[] }[],
+    preview: boolean,
+    check: () => Promise<void>,
+  ) {
+    const prepared = [] as Awaited<ReturnType<Workspace['prepareEdit']>>[];
+    for (const f of files) {
+      await check();
+      prepared.push(await this.prepareEdit(f.path, f.hash, f.edits));
+    }
+    const total = prepared.reduce((n, f) => n + f.original.length + Buffer.byteLength(f.result), 0);
+    if (total > 8_000_000) throw Error('Batch exceeds 8 MB preparation budget');
+    const summary = prepared.map((f) => ({
+      path: f.path,
+      hash: f.hash,
+      bytes: Buffer.byteLength(f.result),
+    }));
+    if (preview) return { preview: true, files: summary };
+    const written: typeof prepared = [];
+    try {
+      for (const f of prepared) {
+        await check();
+        await this.commit(f.path, f.target, f.expected, f.result, f.mode);
+        written.push(f);
+      }
+      return { files: summary };
+    } catch (e) {
+      const rollbackFailed: string[] = [];
+      for (const f of written.reverse()) {
+        try {
+          await this.commit(f.path, f.target, f.hash, decodeText(f.original), f.mode);
+        } catch {
+          rollbackFailed.push(f.path);
+        }
+      }
+      if (rollbackFailed.length)
+        throw Error('Batch failed; rollback conflict: ' + rollbackFailed.join(', '));
+      throw e;
+    }
+  }
+  async replace(path: string, expected: string, oldText: string, newText: string) {
+    return this.replaceMany(path, expected, [{ oldText, newText }]);
+  }
+  async replaceMany(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
+    const data = await fs.readFile(target);
+    if (hash(data) !== expected) throw Error('File changed; read it again');
+    if (data.includes(0)) throw Error('Binary file');
+    const result = applyReplacements(decodeText(data), edits);
+    await this.commit(path, target, expected, result, st.mode);
+    return { path, hash: hash(result), edits: edits.length };
+  }
+  async append(path: string, expected: string, content: string) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
+    const data = await fs.readFile(target);
+    if (hash(data) !== expected) throw Error('File changed; read it again');
+    if (data.includes(0)) throw Error('Binary file');
+    const result = decodeText(data) + content;
+    if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
+    await this.commit(path, target, expected, result, st.mode);
+    return { path, hash: hash(result) };
+  }
+  private async commit(
+    path: string,
+    target: string,
+    expected: string,
+    result: string,
+    mode: number,
+  ) {
+    const temp = p.join(p.dirname(target), '.devbridge-write-' + randomUUID());
+    try {
+      await fs.writeFile(temp, result, { flag: 'wx', mode: mode & 0o777 });
+      await this.resolve(path);
+      if (hash(await fs.readFile(target)) !== expected) throw Error('File changed; read it again');
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await fs.rename(temp, target);
+          break;
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (
+            process.platform === 'win32' &&
+            attempt < 4 &&
+            (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')
+          ) {
+            await new Promise((r) => setTimeout(r, 30 * 2 ** attempt));
+            continue;
+          }
+          throw e;
+        }
+      }
+    } finally {
+      await fs.rm(temp, { force: true });
+    }
+  }
+  async create(path: string, content: string, parents = false) {
+    const target = await this.resolve(path, true, parents);
+    if (parents) {
+      await fs.mkdir(p.dirname(target), { recursive: true });
+      await this.resolve(path, true);
+    }
+    await fs.writeFile(target, content, { flag: 'wx' });
+    return { path, hash: hash(content) };
+  }
+  async mkdir(path: string) {
+    const target = await this.resolve(path, true);
+    await fs.mkdir(target);
+    return { path, created: true };
+  }
+  async media(path: string) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile()) throw Error('Not a file');
+    const mimeType = mediaType(target);
+    if (!mimeType) throw Error('Unsupported media type');
+    if (st.size > MEDIA_LIMIT) throw Error('Media file exceeds 4 MB');
+    const handle = await fs.open(target, 'r');
+    try {
+      const data = Buffer.allocUnsafe(MEDIA_LIMIT + 1);
+      let bytes = 0;
+      while (bytes < data.length) {
+        const part = await handle.read(data, bytes, data.length - bytes, bytes);
+        if (!part.bytesRead) break;
+        bytes += part.bytesRead;
+      }
+      if (bytes > MEDIA_LIMIT) throw Error('Media file exceeds 4 MB');
+      return {
+        kind: 'media' as const,
+        path,
+        file: target,
+        mimeType,
+        base64: data.subarray(0, bytes).toString('base64'),
+        bytes,
+      };
+    } finally {
+      await handle.close();
+    }
+  }
+  async remove(path: string, expected: string) {
+    const target = await this.resolve(path);
+    const st = await fs.stat(target);
+    if (!st.isFile() || st.size > 2_000_000) throw Error('Not a supported file');
+    const data = await fs.readFile(target);
+    if (hash(data) !== expected) throw Error('File changed; read it again');
+    await fs.unlink(target);
+    return { path, deleted: true };
+  }
+}

@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.vsix
+src/ui/icon-assets.ts
+package-lock.json
+THIRD_PARTY_LICENSES/
+.vscode/

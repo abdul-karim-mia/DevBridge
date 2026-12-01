@@ -1,0 +1,462 @@
+import type { ActivityDetail, ActivityRecord, Payload } from '../core/activity';
+import type { Summary, JobCard } from './protocol';
+import {
+  el,
+  button,
+  row,
+  heading,
+  section,
+  pill,
+  date,
+  duration,
+  empty,
+  keyed,
+  segments,
+  glyph,
+  type Send,
+  type Target,
+} from './components';
+export interface JobLog {
+  id: string;
+  state: string;
+  exitCode: number | null;
+  revision: number;
+  text: string;
+  dropped: number;
+  characters: number;
+}
+export type Inspection =
+  | { kind: 'trace'; id: number; value: ActivityDetail | null }
+  | { kind: 'job'; id: string; value: JobLog | null };
+export interface ActivityViewState {
+  mode: 'calls' | 'jobs';
+  status: string;
+  selected?: { kind: 'trace' | 'job'; id: string | number };
+  inspection?: Inspection;
+  detailTab: 'request' | 'response' | 'info';
+  setDetailTab: (value: 'request' | 'response' | 'info') => void;
+  paused: boolean;
+  togglePause: () => void;
+  copy: (kind: 'request' | 'response' | 'job', id: string | number) => void;
+  wrap: boolean;
+  toggleWrap: () => void;
+  follow: boolean;
+  setFollow: (value: boolean) => void;
+  setMode: (mode: 'calls' | 'jobs') => void;
+  setStatus: (value: string) => void;
+  inspect: (kind: 'trace' | 'job', id: string | number) => void;
+  close: () => void;
+}
+export interface ActivityContext {
+  state: Summary;
+  send: Send;
+  target: Target;
+  query: string;
+  filter: (value: string) => void;
+  activity: ActivityViewState;
+}
+function statusTone(status: string) {
+  return status === 'ok' || status === 'done'
+    ? 'good'
+    : status === 'running' || status === 'queued'
+      ? 'live'
+      : status === 'cancelled'
+        ? 'neutral'
+        : 'warn';
+}
+function statusName(status: string) {
+  return (
+    (
+      {
+        ok: 'Success',
+        done: 'Completed',
+        running: 'Running',
+        queued: 'Queued',
+        error: 'Error',
+        denied: 'Denied',
+        blocked: 'Blocked',
+        cancelled: 'Cancelled',
+        timeout: 'Timeout',
+        failed: 'Failed',
+      } as Record<string, string>
+    )[status] || status
+  );
+}
+function time(value: number) {
+  return new Date(value).toLocaleTimeString(undefined, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+function block(
+  label: string,
+  p: Payload | undefined,
+  key: string,
+  copy: () => void,
+  wrap: boolean,
+) {
+  const root = el('section', 'payload-block');
+  const top = el('div', 'item-title');
+  top.append(
+    el('strong', '', label),
+    el('span', 'muted', p ? String(p.characters) + ' chars' : 'Pending'),
+  );
+  if (p) top.append(button('Copy', copy, 'small', false, key + '-copy'));
+  root.append(top);
+  if (!p) {
+    root.append(empty('Waiting for the tool response.'));
+    return root;
+  }
+  const code = el('pre', 'payload-code' + (wrap ? '' : ' nowrap'), p.text);
+  code.tabIndex = 0;
+  code.dataset.scrollKey = key;
+  code.setAttribute('aria-label', label);
+  root.append(code);
+  if (p.truncated)
+    root.append(
+      el('p', 'muted', 'Retained preview limit reached; additional characters were not stored.'),
+    );
+  return root;
+}
+function matches(r: ActivityRecord, q: string, status: string) {
+  return (
+    (status === 'all' ||
+      (status === 'active'
+        ? r.status === 'running' || r.status === 'queued'
+        : status === 'errors'
+          ? !['ok', 'running', 'queued'].includes(r.status)
+          : r.status === status)) &&
+    (!q ||
+      [
+        r.agent,
+        r.workspace,
+        r.operation,
+        r.tool || '',
+        r.status,
+        r.requestPreview || '',
+        r.responsePreview || '',
+      ].some((v) => v.toLowerCase().includes(q.toLowerCase())))
+  );
+}
+function callCard(r: ActivityRecord, c: ActivityContext) {
+  const a = c.activity,
+    open = a.selected?.kind === 'trace' && a.selected.id === r.id;
+  const item = keyed(el('article', 'trace-card ' + (open ? 'expanded' : '')), 'call-' + r.id);
+  const head = button(
+    '',
+    () => (open ? a.close() : a.inspect('trace', r.id)),
+    'trace-toggle',
+    false,
+    'trace-' + r.id,
+  );
+  head.setAttribute('aria-expanded', String(open));
+  const top = el('span', 'trace-top');
+  top.append(
+    glyph(
+      r.status === 'ok'
+        ? 'success'
+        : r.status === 'running' || r.status === 'queued'
+          ? 'clock'
+          : 'failed',
+    ),
+    el('span', 'trace-tool', r.tool || 'tool'),
+    el('strong', 'operation-name', r.operation),
+    pill(statusName(r.status), statusTone(r.status)),
+  );
+  const meta = el('span', 'trace-meta');
+  meta.append(
+    el('span', '', time(r.time)),
+    el('span', '', r.agent + ' / ' + r.workspace),
+    el(
+      'span',
+      '',
+      r.status === 'queued'
+        ? 'Queued'
+        : r.status === 'running'
+          ? duration(Math.max(0, Date.now() - r.time))
+          : duration(r.duration),
+    ),
+  );
+  head.append(top, meta);
+  if (!open && (r.requestPreview || r.responsePreview))
+    head.append(el('span', 'trace-preview', r.requestPreview || r.responsePreview));
+  item.append(head);
+  if (open) {
+    const detail = el('div', 'trace-detail');
+    detail.append(
+      row(
+        el('span', 'muted', 'Call #' + r.id),
+        el(
+          'span',
+          'muted',
+          r.status === 'running' || r.status === 'queued'
+            ? 'Awaiting completion'
+            : duration(r.duration),
+        ),
+      ),
+    );
+    detail.append(
+      segments(
+        'Call detail',
+        ['request', 'response', 'info'] as const,
+        a.detailTab,
+        a.setDetailTab,
+        'call-detail',
+        (v) => (v === 'request' ? 'Request' : v === 'response' ? 'Response' : 'Info'),
+      ),
+    );
+    if (a.detailTab === 'info') {
+      for (const [k, v] of [
+        ['Agent', r.agent],
+        ['Workspace', r.workspace],
+        ['Tool', r.tool || 'tool'],
+        ['Status', statusName(r.status)],
+        ['Started', date(r.time)],
+      ])
+        detail.append(row(el('span', 'muted', k), el('span', '', v)));
+    } else if (!r.hasDetail)
+      detail.append(empty('Detailed capture is disabled or this call has no retained payload.'));
+    else if (a.inspection?.kind === 'trace' && a.inspection.id === r.id) {
+      const v = a.inspection.value;
+      if (v) {
+        detail.append(
+          button(
+            a.wrap ? 'Disable wrap' : 'Enable wrap',
+            a.toggleWrap,
+            'link',
+            false,
+            'payload-wrap',
+          ),
+        );
+        detail.append(
+          block(
+            a.detailTab === 'request' ? 'Request arguments' : 'Tool response',
+            v[a.detailTab],
+            a.detailTab + '-' + r.id,
+            () => a.copy(a.detailTab === 'request' ? 'request' : 'response', r.id),
+            a.wrap,
+          ),
+        );
+      } else detail.append(empty('This detail is no longer retained.'));
+    } else detail.append(el('p', 'loading', 'Loading call details…'));
+    if (r.jobId && c.state.jobCards?.some((j) => j.id === r.jobId))
+      detail.append(
+        button(
+          'Open process log',
+          () => {
+            a.setMode('jobs');
+            a.inspect('job', r.jobId!);
+          },
+          'secondary',
+        ),
+      );
+    item.append(detail);
+  }
+  return item;
+}
+function jobCard(j: JobCard, c: ActivityContext) {
+  const a = c.activity,
+    open = a.selected?.kind === 'job' && a.selected.id === j.id;
+  const item = keyed(
+    el('article', 'trace-card job-card ' + (open ? 'expanded' : '')),
+    'job-' + j.id,
+  );
+  const header = button(
+    '',
+    () => (open ? a.close() : a.inspect('job', j.id)),
+    'trace-toggle',
+    false,
+    'job-' + j.id,
+  );
+  header.setAttribute('aria-expanded', String(open));
+  const top = el('span', 'trace-top');
+  top.append(
+    glyph('terminal'),
+    el('strong', 'operation-name', j.label || 'Command job'),
+    pill(statusName(j.state), statusTone(j.state)),
+  );
+  const meta = el('span', 'trace-meta');
+  meta.append(
+    el('span', '', j.owner),
+    el('span', '', time(j.started)),
+    el(
+      'span',
+      '',
+      j.exitCode === null ? String(j.characters || 0) + ' chars' : 'Exit ' + j.exitCode,
+    ),
+  );
+  header.append(top, meta);
+  item.append(header);
+  if (open) {
+    const details = el('div', 'trace-detail');
+    const controls = el('div', 'console-toolbar');
+    controls.append(
+      el('strong', '', 'Process output'),
+      button(
+        a.follow ? 'Following' : 'Follow output',
+        () => a.setFollow(!a.follow),
+        'small',
+        false,
+        'follow-output',
+      ),
+    );
+    controls.append(
+      button('Copy', () => a.copy('job', j.id), 'small', false, 'copy-job'),
+      button(a.wrap ? 'Disable wrap' : 'Enable wrap', a.toggleWrap, 'small', false, 'job-wrap'),
+    );
+    details.append(controls);
+    if (a.inspection?.kind === 'job' && a.inspection.id === j.id) {
+      const v = a.inspection.value;
+      if (v) {
+        if (v.dropped)
+          details.append(
+            el(
+              'p',
+              'muted',
+              'Showing latest output; ' + v.dropped + ' earlier characters omitted.',
+            ),
+          );
+        const pre = el(
+          'pre',
+          'process-console' + (a.wrap ? '' : ' nowrap'),
+          v.text || 'Waiting for process output…',
+        );
+        pre.dataset.scrollKey = 'job-log-' + j.id;
+        pre.dataset.follow = String(a.follow);
+        pre.tabIndex = 0;
+        pre.setAttribute('aria-label', 'Process output');
+        details.append(pre);
+      } else details.append(empty('Job output is no longer retained.'));
+    } else details.append(el('p', 'loading', 'Loading process output…'));
+    if (j.state === 'running')
+      details.append(
+        button(
+          'Stop process',
+          () => c.target('jobStop', j.id),
+          'small destructive',
+          false,
+          j.id + 'stop',
+        ),
+      );
+    item.append(details);
+  }
+  return item;
+}
+export function activityView(c: ActivityContext) {
+  const root = el('div', 'stack activity-view'),
+    s = c.state,
+    a = c.activity;
+  const calls = s.records || [],
+    jobs = s.jobCards || [],
+    running = calls.filter((r) => r.status === 'running' || r.status === 'queued').length;
+  root.append(
+    row(
+      heading('Activity'),
+      button(a.paused ? 'Resume feed' : 'Pause feed', a.togglePause, 'small', false, 'pause-feed'),
+    ),
+  );
+  const totals = el('div', 'activity-totals');
+  for (const [v, l] of [
+    [calls.length, 'Calls'],
+    [running, 'Active'],
+    [jobs.filter((j) => j.state === 'running').length, 'Processes'],
+  ]) {
+    const n = el('div', 'activity-total');
+    n.append(el('strong', '', String(v)), el('span', 'muted', String(l)));
+    totals.append(n);
+  }
+  root.append(totals);
+  const tabs = el('div', 'activity-tabs');
+  for (const [mode, label] of [
+    ['calls', 'Tool calls'],
+    ['jobs', 'Processes'],
+  ] as const) {
+    const b = button(label, () => a.setMode(mode), 'segment', false, 'activity-mode-' + mode);
+    b.setAttribute('aria-pressed', String(a.mode === mode));
+    tabs.append(b);
+  }
+  root.append(tabs);
+  const search = el('input');
+  search.type = 'search';
+  search.placeholder =
+    a.mode === 'calls' ? 'Filter tool, agent, arguments…' : 'Filter process, agent…';
+  search.setAttribute('aria-label', 'Filter activity');
+  search.dataset.focus = 'activity-search';
+  search.value = c.query;
+  search.oninput = (e) => c.filter((e.currentTarget as HTMLInputElement).value);
+  root.append(search);
+  if (a.mode === 'calls') {
+    const filter = el('select', 'activity-filter');
+    filter.setAttribute('aria-label', 'Call status');
+    filter.dataset.focus = 'call-status';
+    for (const [v, l] of [
+      ['all', 'All statuses'],
+      ['active', 'Queued / running'],
+      ['ok', 'Successful'],
+      ['errors', 'Failed / denied / cancelled'],
+    ]) {
+      const o = el('option', '', l);
+      o.value = v;
+      filter.append(o);
+    }
+    filter.value = a.status;
+    filter.onchange = (e) => a.setStatus((e.currentTarget as HTMLSelectElement).value);
+    root.append(filter);
+    const filtered = calls.filter((r) => matches(r, c.query, a.status));
+    const toolbar = el('div', 'item-title');
+    toolbar.append(
+      el('span', 'muted', filtered.length + ' calls · latest first'),
+      button(
+        s.captureDetails === false ? 'Enable details' : 'Disable details',
+        () => c.send('toggleCapture'),
+        'link',
+        false,
+        'capture-toggle',
+      ),
+    );
+    root.append(toolbar);
+    if (s.captureDetails !== false)
+      root.append(
+        el('p', 'muted privacy-note', 'Session-only payloads · redaction is best effort.'),
+      );
+    const list = el('div', 'event-list');
+    for (const r of filtered) list.append(callCard(r, c));
+    if (!filtered.length) list.append(empty('No matching tool calls.'));
+    root.append(
+      list,
+      row(
+        button(
+          'Clear history',
+          () => c.send('clearActivity'),
+          'small destructive',
+          false,
+          'clear-history',
+        ),
+        button('Output log', () => c.send('output'), 'small'),
+      ),
+    );
+  } else {
+    const filtered = jobs
+      .slice()
+      .reverse()
+      .sort(
+        (a, b) =>
+          Number(b.state === 'running' || b.state === 'stopping') -
+          Number(a.state === 'running' || a.state === 'stopping'),
+      )
+      .filter(
+        (j) =>
+          !c.query ||
+          [j.owner, j.label || '', j.state].some((v) =>
+            v.toLowerCase().includes(c.query.toLowerCase()),
+          ),
+      );
+    root.append(
+      el('p', 'muted', filtered.length + ' tracked processes · stdout and stderr combined'),
+    );
+    for (const j of filtered) root.append(jobCard(j, c));
+    if (!filtered.length) root.append(empty('No tracked command processes.'));
+  }
+  return root;
+}

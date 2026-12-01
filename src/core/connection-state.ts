@@ -1,0 +1,61 @@
+export const connectionSteps = [
+  'Validate configuration',
+  'Start local gateway',
+  'Prepare provider',
+  'Establish tunnel',
+  'Verify endpoint',
+  'Verify MCP protocol',
+] as const;
+export type ConnectionPhase =
+  'offline' | 'connecting' | 'online' | 'degraded' | 'failed' | 'joined';
+export class ConnectionState {
+  phase: ConnectionPhase = 'offline';
+  step = -1;
+  detail = '';
+  checkedAt = 0;
+  latency = 0;
+  begin() {
+    this.phase = 'connecting';
+    this.step = 0;
+    this.detail = '';
+    this.checkedAt = 0;
+  }
+  advance(step: number, detail = '') {
+    this.phase = 'connecting';
+    this.step = step;
+    this.detail = detail;
+  }
+  online() {
+    this.phase = 'online';
+    this.step = connectionSteps.length;
+    this.detail = 'Endpoint and MCP verified';
+    this.checkedAt = Date.now();
+  }
+  health(ok: boolean, detail: string, latency: number) {
+    this.phase = ok ? 'online' : 'degraded';
+    this.detail = detail;
+    this.checkedAt = Date.now();
+    this.latency = latency;
+  }
+  stop() {
+    this.phase = 'offline';
+    this.step = -1;
+    this.detail = '';
+    this.checkedAt = 0;
+    this.latency = 0;
+  }
+  fail(detail: string) {
+    this.phase = 'failed';
+    this.detail = detail;
+  }
+  snapshot() {
+    return {
+      phase: this.phase,
+      step: this.step,
+      detail: this.detail,
+      checkedAt: this.checkedAt,
+      latency: this.latency,
+      steps: [...connectionSteps],
+    };
+  }
+}

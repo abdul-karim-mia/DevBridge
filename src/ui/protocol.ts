@@ -1,0 +1,269 @@
+import type { ActivityRecord } from '../core/activity';
+import type { ConnectionState } from '../core/connection-state';
+import { z } from 'zod';
+import type { Rules, Decision } from '../policy';
+export const permissionSchema = z
+  .object({
+    read: z.enum(['allow', 'ask', 'block']),
+    edit: z.enum(['allow', 'ask', 'block']),
+    delete: z.enum(['allow', 'ask', 'block']),
+    execute: z.enum(['allow', 'ask', 'block']),
+    gitWrite: z.enum(['allow', 'ask', 'block']),
+    external: z.enum(['allow', 'ask', 'block']),
+  })
+  .strict();
+export const permissionStateSchema = z
+  .object({ rules: permissionSchema, shell: z.enum(['allow', 'ask', 'block']) })
+  .strict();
+export type PermissionState = { rules: Rules; shell: Decision };
+export type Value = string | string[] | number | boolean;
+export type Values = Record<string, Value>;
+export interface Option {
+  value: string;
+  label: string;
+  description?: string;
+  apply?: Values;
+}
+export interface Field {
+  key: string;
+  label: string;
+  kind:
+    | 'choice'
+    | 'select'
+    | 'multi'
+    | 'text'
+    | 'password'
+    | 'textarea'
+    | 'number'
+    | 'checkbox'
+    | 'segments'
+    | 'tabs';
+  description?: string;
+  link?: 'ngrokToken' | 'ngrokDownload' | 'cloudflareDownload';
+  placeholder?: string;
+  options?: Option[];
+  required?: boolean;
+  min?: number;
+  max?: number;
+  when?: { key: string; values: string[] } | { key: string; values: string[] }[];
+}
+export interface Form {
+  title: string;
+  description?: string;
+  detail?: string;
+  entries?: string[];
+  filterFields?: boolean;
+  fields: Field[];
+  initial: Values;
+  submit: string;
+  danger?: boolean;
+  cancelLabel?: string;
+}
+export interface FormRequest extends Form {
+  id: string;
+  expiresAt?: number;
+}
+export interface AgentCard {
+  id: string;
+  name: string;
+  mode: string;
+  expires: number;
+  permanent: boolean;
+  paused: boolean;
+  lastSeen: number;
+  roots: string[];
+  available: number;
+}
+export interface JobCard {
+  id: string;
+  owner: string;
+  state: string;
+  started: number;
+  exitCode: number | null;
+  label?: string;
+  revision?: number;
+  characters?: number;
+}
+export interface Summary {
+  status: string;
+  busy: boolean;
+  connected: boolean;
+  joined: boolean;
+  provider: string;
+  transport: string;
+  preset: string;
+  endpoint: string;
+  workspaces: { name: string; kind: string }[];
+  agents: number;
+  pausedAgents: number;
+  activeRequests: number;
+  queuedRequests: number;
+  jobs: number;
+  connection?: ReturnType<ConnectionState['snapshot']>;
+  agentCards?: AgentCard[];
+  records?: ActivityRecord[];
+  captureDetails?: boolean;
+  shellPermission?: 'allow' | 'ask' | 'block';
+  jobCards?: JobCard[];
+  rules?: Record<string, string>;
+  uiBusy?: boolean;
+  presets?: Record<string, Rules>;
+  runtime?: {
+    sessionHours: number;
+    maxOutputChars: number;
+    performance: string;
+    autoReconnect: boolean;
+  };
+  activity: string[];
+  notice: string;
+  error: string;
+  recovery?: 'ngrok-conflict' | 'ngrok-auth' | 'provider' | 'ngrok-install' | 'cloudflare-install';
+}
+export const actions = [
+  'connect',
+  'restart',
+  'ngrokDashboard',
+  'disconnect',
+  'revokeAll',
+  'copyEndpoint',
+  'provider',
+  'ngrokToken',
+  'ngrokDownload',
+  'cloudflareDownload',
+  'permissions',
+  'agents',
+  'add',
+  'activity',
+  'notes',
+  'workspaces',
+  'join',
+  'share',
+  'settings',
+  'output',
+  'clearActivity',
+  'toggleCapture',
+] as const;
+export type Action = (typeof actions)[number];
+export const targetActions = [
+  'agentManage',
+  'agentPause',
+  'agentRevoke',
+  'agentRotate',
+  'agentPermissions',
+  'jobStop',
+] as const;
+export type TargetAction = (typeof targetActions)[number];
+const value = z.union([
+  z.string().max(120000),
+  z.array(z.string().max(4096)).max(100),
+  z.number().finite(),
+  z.boolean(),
+]);
+export const inbound = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('ready') }).strict(),
+  z
+    .object({
+      type: z.literal('savePermissions'),
+      base: permissionStateSchema,
+      next: permissionStateSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('copyInspection'),
+      kind: z.enum(['request', 'response', 'job']),
+      id: z.union([z.number().int().positive(), z.string().uuid()]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('inspectDetail'),
+      kind: z.literal('trace'),
+      id: z.number().int().positive(),
+    })
+    .strict(),
+  z.object({ type: z.literal('inspectJob'), id: z.string().uuid() }).strict(),
+  z
+    .object({
+      type: z.literal('link'),
+      id: z.string().uuid(),
+      link: z.enum(['ngrokToken', 'ngrokDownload', 'cloudflareDownload']),
+    })
+    .strict(),
+  z.object({ type: z.literal('action'), action: z.enum(actions) }).strict(),
+  z
+    .object({
+      type: z.literal('target'),
+      action: z.enum(targetActions),
+      id: z.string().regex(/^(?:[a-f0-9]{16}|[a-f0-9-]{36})$/),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('submit'),
+      id: z.string().uuid(),
+      values: z.record(z.string().max(100), value),
+    })
+    .strict(),
+  z.object({ type: z.literal('cancel'), id: z.string().uuid() }).strict(),
+]);
+export function visible(field: Field, values: Values) {
+  return (
+    !field.when ||
+    (Array.isArray(field.when) ? field.when : [field.when]).every((condition) =>
+      condition.values.includes(String(values[condition.key])),
+    )
+  );
+}
+export function validateForm(form: Form, raw: Values): Values {
+  const keys = new Set(form.fields.map((f) => f.key));
+  if (Object.keys(raw).some((k) => !keys.has(k))) throw Error('Unknown form field');
+  const values: Values = Object.create(null);
+  for (const f of form.fields) {
+    if (!visible(f, raw)) {
+      values[f.key] = form.initial[f.key] ?? '';
+      continue;
+    }
+    const v = raw[f.key];
+    if (v === undefined) throw Error('Missing ' + f.label);
+    if (f.kind === 'checkbox') {
+      if (typeof v !== 'boolean') throw Error('Invalid ' + f.label);
+    } else if (f.kind === 'number') {
+      if (
+        typeof v !== 'number' ||
+        !Number.isInteger(v) ||
+        v < (f.min ?? 0) ||
+        v > (f.max ?? 100000)
+      )
+        throw Error('Invalid ' + f.label);
+    } else if (f.kind === 'multi') {
+      if (
+        !Array.isArray(v) ||
+        new Set(v).size !== v.length ||
+        v.some((x) => !f.options?.some((o) => o.value === x))
+      )
+        throw Error('Invalid ' + f.label);
+    } else {
+      if (typeof v !== 'string' || v.length > (f.max ?? 4096)) throw Error('Invalid ' + f.label);
+      if (
+        (f.kind === 'choice' ||
+          f.kind === 'select' ||
+          f.kind === 'segments' ||
+          f.kind === 'tabs') &&
+        !f.options?.some((o) => o.value === v)
+      )
+        throw Error('Invalid ' + f.label);
+    }
+    values[f.key] = v;
+  }
+  for (const f of form.fields)
+    if (
+      visible(f, values) &&
+      f.required &&
+      ((typeof values[f.key] === 'string' && !(values[f.key] as string).trim()) ||
+        (Array.isArray(values[f.key]) && !(values[f.key] as string[]).length) ||
+        (f.kind === 'checkbox' && values[f.key] !== true))
+    )
+      throw Error('Choose or enter ' + f.label);
+  return values;
+}

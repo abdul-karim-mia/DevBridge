@@ -1,0 +1,389 @@
+/** Validates webview messages and serializes local actions. Form submissions are bound to a specific request ID. */
+import * as vscode from 'vscode';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  Form,
+  FormRequest,
+  Summary,
+  Values,
+  Action,
+  TargetAction,
+  PermissionState,
+  inbound,
+  validateForm,
+} from './protocol';
+type Pending = {
+  form: FormRequest;
+  validate?: (values: Values) => void;
+  resolve: (value: Values | undefined) => void;
+  timer: ReturnType<typeof setTimeout>;
+  cleanup?: () => void;
+};
+type PickItem = string | { label: string; description?: string; detail?: string };
+type PickOptions = { title?: string; placeHolder?: string; canPickMany?: boolean };
+export class Sidebar implements vscode.WebviewViewProvider {
+  private view?: vscode.WebviewView;
+  private viewDisposables: vscode.Disposable[] = [];
+  private pending?: Pending;
+  private disposed = false;
+  private running = false;
+  private pulse?: ReturnType<typeof setInterval>;
+  private lastPulse = '';
+  private lastDetailRequest = 0;
+  private activityTimer?: ReturnType<typeof setTimeout>;
+  constructor(
+    private context: vscode.ExtensionContext,
+    private snapshot: () => Summary,
+    private onAction: (action: Action) => Promise<unknown> | unknown,
+    private report: (message: string) => void,
+    private onTarget: (action: TargetAction, id: string) => Promise<unknown> | unknown = () => {},
+    private inspectDetail: (kind: 'trace' | 'job', id: string | number) => unknown = () =>
+      undefined,
+    private savePermissions: (
+      base: PermissionState,
+      next: PermissionState,
+    ) => Promise<void> = async () => {
+      throw Error('Permission editor unavailable');
+    },
+  ) {}
+  get visible() {
+    return !!this.view?.visible;
+  }
+  get readyForApproval() {
+    return !this.disposed && !this.pending && !this.running;
+  }
+  private clearViewListeners() {
+    for (const d of this.viewDisposables) d.dispose();
+    this.viewDisposables = [];
+  }
+  resolveWebviewView(view: vscode.WebviewView) {
+    this.clearViewListeners();
+    this.view = view;
+    const root = this.context.extensionUri;
+    const dist = vscode.Uri.joinPath(root, 'dist'),
+      media = vscode.Uri.joinPath(root, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [dist, media] };
+    const script = view.webview.asWebviewUri(vscode.Uri.joinPath(dist, 'sidebar.js'));
+    const css = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.css'));
+    const nonce = randomBytes(18).toString('base64');
+    view.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${css}"><title>DevBridge</title></head><body><main id="app"></main><script nonce="${nonce}" src="${script}"></script></body></html>`;
+    this.viewDisposables.push(
+      view.webview.onDidReceiveMessage((raw) => {
+        void this.receive(raw);
+      }),
+      view.onDidDispose(() => {
+        if (this.view === view) {
+          this.clearViewListeners();
+          this.view = undefined;
+          if (this.pulse) clearInterval(this.pulse);
+          if (this.activityTimer) clearTimeout(this.activityTimer);
+          this.cancel();
+        }
+      }),
+    );
+    this.update();
+    if (this.pulse) clearInterval(this.pulse);
+    this.pulse = setInterval(() => this.publishActivity(), 1000);
+  }
+  private async receive(raw: unknown) {
+    const parsed = inbound.safeParse(raw);
+    if (!parsed.success) return;
+    const msg = parsed.data;
+    if (msg.type === 'ready') {
+      this.update();
+      return;
+    }
+    if (msg.type === 'savePermissions' || msg.type === 'copyInspection') {
+      if (!this.visible || this.pending || this.running) {
+        void this.view?.webview.postMessage({
+          type: 'uiError',
+          message: 'Another action is in progress. Try again.',
+        });
+        return;
+      }
+      this.running = true;
+      this.update();
+      try {
+        if (msg.type === 'savePermissions') {
+          await this.savePermissions(msg.base, msg.next);
+          void this.view?.webview.postMessage({ type: 'permissionsSaved' });
+        } else {
+          const value = this.inspectDetail(msg.kind === 'job' ? 'job' : 'trace', msg.id) as
+            { text?: string; request?: { text: string }; response?: { text: string } } | undefined;
+          const content = msg.kind === 'job' ? value?.text : value?.[msg.kind]?.text;
+          if (content === undefined) throw Error('Retained content is unavailable');
+          await vscode.env.clipboard.writeText(content);
+          void this.view?.webview.postMessage({ type: 'copied' });
+        }
+      } catch (e) {
+        void this.view?.webview.postMessage({
+          type: 'uiError',
+          message: e instanceof Error ? e.message : 'Action failed',
+        });
+      } finally {
+        this.running = false;
+        this.update();
+      }
+      return;
+    }
+    if (msg.type === 'inspectDetail' || msg.type === 'inspectJob') {
+      if (!this.visible || this.pending || Date.now() - this.lastDetailRequest < 200) return;
+      this.lastDetailRequest = Date.now();
+      const kind = msg.type === 'inspectDetail' ? 'trace' : 'job';
+      try {
+        const value = this.inspectDetail(kind, msg.id);
+        void this.view?.webview.postMessage({
+          type: 'inspection',
+          kind,
+          id: msg.id,
+          value: value ?? null,
+        });
+      } catch {
+        void this.view?.webview.postMessage({ type: 'inspection', kind, id: msg.id, value: null });
+      }
+      return;
+    }
+    if (msg.type === 'link') {
+      if (
+        this.pending?.form.id === msg.id &&
+        this.pending.form.fields.some((f) => f.link === msg.link)
+      ) {
+        try {
+          await this.onAction(msg.link);
+        } catch {
+          void this.view?.webview.postMessage({
+            type: 'formError',
+            id: msg.id,
+            message: 'Unable to open the provider website.',
+          });
+        }
+      }
+      return;
+    }
+    if (msg.type === 'submit' || msg.type === 'cancel') {
+      const pending = this.pending;
+      if (!pending || pending.form.id !== msg.id) return;
+      if (msg.type === 'cancel') {
+        this.finish();
+        return;
+      }
+      try {
+        const values = validateForm(pending.form, msg.values);
+        pending.validate?.(values);
+        this.finish(values);
+      } catch (e) {
+        void this.view?.webview.postMessage({
+          type: 'formError',
+          id: msg.id,
+          message: (e as Error).message,
+        });
+      }
+      return;
+    }
+    if (msg.type === 'target') {
+      if (this.pending || this.running) return;
+      this.running = true;
+      this.update();
+      try {
+        await this.onTarget(msg.action, msg.id);
+      } catch (e) {
+        this.report(e instanceof Error ? e.message : String(e));
+      } finally {
+        this.running = false;
+        this.update();
+      }
+      return;
+    }
+    if ((this.pending || this.running) && msg.action !== 'disconnect') return;
+    if (msg.action === 'disconnect') {
+      try {
+        await this.onAction(msg.action);
+      } catch (e) {
+        this.report(e instanceof Error ? e.message : String(e));
+      } finally {
+        this.update();
+      }
+      return;
+    }
+    this.running = true;
+    this.update();
+    try {
+      await this.onAction(msg.action);
+    } catch (e) {
+      this.report(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.running = false;
+      this.update();
+    }
+  }
+  activity() {
+    if (this.activityTimer || !this.visible) return;
+    this.activityTimer = setTimeout(() => {
+      this.activityTimer = undefined;
+      this.publishActivity();
+    }, 100);
+  }
+  private publishActivity() {
+    if (!this.visible) return;
+    const state = { ...this.snapshot(), uiBusy: this.running },
+      fingerprint = JSON.stringify(state);
+    if (fingerprint === this.lastPulse) return;
+    this.lastPulse = fingerprint;
+    void this.view?.webview.postMessage({ type: 'activity', state });
+  }
+  update() {
+    const state = { ...this.snapshot(), uiBusy: this.running };
+    this.lastPulse = JSON.stringify(state);
+    void this.view?.webview.postMessage({ type: 'state', state, form: this.pending?.form ?? null });
+  }
+  private finish(value?: Values) {
+    const pending = this.pending;
+    if (!pending) return;
+    this.pending = undefined;
+    clearTimeout(pending.timer);
+    pending.cleanup?.();
+    pending.resolve(value);
+    this.update();
+  }
+  private finishIf(id: string) {
+    if (this.pending?.form.id === id) this.finish();
+  }
+  cancel() {
+    this.finish();
+  }
+  dispose() {
+    if (this.pulse) clearInterval(this.pulse);
+    if (this.activityTimer) clearTimeout(this.activityTimer);
+    this.disposed = true;
+    this.clearViewListeners();
+    this.cancel();
+  }
+  async ask(
+    form: Form,
+    timeout = 120000,
+    validate?: (values: Values) => void,
+    signal?: AbortSignal,
+  ): Promise<Values | undefined> {
+    if (this.disposed || this.pending || signal?.aborted) return undefined;
+    const id = randomUUID();
+    const answer = new Promise<Values | undefined>((resolve) => {
+      const abort = () => this.finishIf(id);
+      this.pending = {
+        form: { ...form, id, expiresAt: Date.now() + timeout },
+        validate,
+        resolve,
+        timer: setTimeout(() => {
+          this.report('Form expired. Open it again to continue.');
+          abort();
+        }, timeout),
+        cleanup: () => signal?.removeEventListener('abort', abort),
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+    this.update();
+    if (!this.visible)
+      try {
+        await vscode.commands.executeCommand('devbridge.connection.focus');
+      } catch {
+        this.finishIf(id);
+      }
+    this.update();
+    return answer;
+  }
+  pick<T extends PickItem>(
+    items: readonly T[],
+    options: PickOptions & { canPickMany: true },
+  ): Promise<T[] | undefined>;
+  pick<T extends PickItem>(items: readonly T[], options?: PickOptions): Promise<T | undefined>;
+  async pick<T extends PickItem>(
+    items: readonly T[],
+    options: PickOptions = {},
+  ): Promise<T | T[] | undefined> {
+    if (!items.length) return;
+    const result = await this.ask({
+      title: options.title || 'Choose an option',
+      description: options.placeHolder,
+      fields: [
+        {
+          key: 'selection',
+          label: options.canPickMany ? 'Select items' : 'Options',
+          kind: options.canPickMany ? 'multi' : 'choice',
+          required: true,
+          options: items.map((item, i) => ({
+            value: String(i),
+            label: typeof item === 'string' ? item : item.label,
+            description:
+              typeof item === 'string'
+                ? undefined
+                : [item.description, item.detail].filter(Boolean).join(' · '),
+          })),
+        },
+      ],
+      initial: { selection: options.canPickMany ? [] : '0' },
+      submit: options.canPickMany ? 'Continue' : 'Select',
+    });
+    if (!result) return;
+    return options.canPickMany
+      ? (result.selection as string[]).map((i) => items[Number(i)])
+      : items[Number(result.selection)];
+  }
+  async input(
+    options: {
+      title?: string;
+      prompt?: string;
+      placeHolder?: string;
+      value?: string;
+      password?: boolean;
+      validateInput?: (value: string) => string | undefined;
+    },
+    multiline = false,
+  ) {
+    const result = await this.ask(
+      {
+        title: options.title || 'Enter value',
+        description: options.prompt,
+        fields: [
+          {
+            key: 'value',
+            label: options.title || 'Value',
+            kind: multiline ? 'textarea' : options.password ? 'password' : 'text',
+            placeholder: options.placeHolder,
+            max: multiline ? 12000 : 4096,
+          },
+        ],
+        initial: { value: options.value || '' },
+        submit: 'Continue',
+      },
+      120000,
+      (values) => {
+        const error = options.validateInput?.(String(values.value));
+        if (error) throw Error(error);
+      },
+    );
+    return result ? String(result.value) : undefined;
+  }
+  async confirm(title: string, detail: string, submit: string, security = false) {
+    // Security-sensitive requests must remain visible even if the sidebar is closed or busy with another form.
+    if (security && (!this.visible || this.pending)) {
+      if (detail.length > 3800) {
+        if (this.pending) return false;
+        return !!(await this.ask({ title, detail, fields: [], initial: {}, submit, danger: true }));
+      }
+      const modalDetail = detail;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          vscode.window
+            .showWarningMessage(title, { modal: true, detail: modalDetail }, submit)
+            .then((choice) => choice === submit),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), 120000);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    return !!(await this.ask({ title, detail, fields: [], initial: {}, submit, danger: security }));
+  }
+}

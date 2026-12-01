@@ -1,0 +1,336 @@
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+const exec = promisify(execFile);
+export interface Identity {
+  pid: number;
+  birth: string;
+}
+export interface NgrokProcess extends Identity {
+  marker: string;
+  domain?: string;
+  port?: number;
+}
+export interface DomainProcess extends Identity {
+  domain: string;
+  port: number;
+  marked: boolean;
+}
+export function normalizeDomain(input: string) {
+  try {
+    const u = new URL(input.includes('://') ? input : 'https://' + input);
+    if (
+      u.protocol !== 'https:' ||
+      u.username ||
+      u.password ||
+      u.port ||
+      u.pathname !== '/' ||
+      u.search ||
+      u.hash
+    )
+      return undefined;
+    return u.hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+export interface Inventory {
+  owner?: Identity;
+  processes: NgrokProcess[];
+}
+export interface Lease {
+  owner: Identity;
+  marker: string;
+  created: number;
+}
+export interface ProcessInspector {
+  inventory(ownerPid: number): Promise<Inventory>;
+  terminate(process: NgrokProcess, owner: Identity, allowCurrentOwner: boolean): Promise<void>;
+  domainProcesses?(domain: string): Promise<DomainProcess[]>;
+  terminateDomain?(process: DomainProcess): Promise<void>;
+}
+const markerPattern = /^devbridge-[a-f0-9]{32}$/;
+const birthPattern = /^\d{1,20}$/;
+const pidValid = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isSafeInteger(n) && n > 0 && n <= 4294967295;
+const same = (a: Identity | undefined, b: Identity) => a?.pid === b.pid && a.birth === b.birth;
+function validLease(value: unknown): value is Lease {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Lease;
+  return (
+    !!v.owner &&
+    pidValid(v.owner.pid) &&
+    birthPattern.test(v.owner.birth) &&
+    markerPattern.test(v.marker) &&
+    Number.isSafeInteger(v.created) &&
+    v.created > 0
+  );
+}
+async function powershell(script: string) {
+  // Fixed local scripts only; never expose process command lines to clients or logs.
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const result = await exec(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { windowsHide: true, timeout: 8000, maxBuffer: 128000 },
+  );
+  return result.stdout.trim();
+}
+export const windowsInspector: ProcessInspector = {
+  async inventory(ownerPid) {
+    if (!pidValid(ownerPid)) throw Error('Invalid process identity');
+    const output = await powershell(`
+$ErrorActionPreference='Stop'
+$owner=Get-CimInstance Win32_Process -Filter "ProcessId = ${ownerPid}"
+$items=@(Get-CimInstance Win32_Process -Filter "Name = 'ngrok.exe'" | ForEach-Object {
+  if($_.CommandLine -match '(?:^|\\s)--metadata(?:=|\\s+)"?(devbridge-[a-f0-9]{32})"?(?:\\s|$)'){
+    @{pid=[int64]$_.ProcessId;birth=$_.CreationDate.ToUniversalTime().Ticks.ToString();marker=$Matches[1]}
+  }
+})
+$o=$null
+if($owner){$o=@{pid=[int64]$owner.ProcessId;birth=$owner.CreationDate.ToUniversalTime().Ticks.ToString()}}
+@{owner=$o;processes=$items}|ConvertTo-Json -Compress -Depth 4
+`);
+    const value = JSON.parse(output) as Inventory;
+    if (!Array.isArray(value.processes)) throw Error('Process ownership inspection unavailable');
+    return value;
+  },
+  async terminate(target, owner, allowCurrentOwner) {
+    if (
+      !pidValid(target.pid) ||
+      !pidValid(owner.pid) ||
+      !birthPattern.test(target.birth) ||
+      !birthPattern.test(owner.birth) ||
+      !markerPattern.test(target.marker)
+    )
+      throw Error('Invalid tunnel ownership record');
+    // Re-check BOTH identities at termination time. A PID alone never authorizes killing.
+    await powershell(`
+$ErrorActionPreference='Stop'
+$owner=Get-CimInstance Win32_Process -Filter "ProcessId = ${owner.pid}"
+if($owner -and $owner.CreationDate.ToUniversalTime().Ticks.ToString() -eq '${owner.birth}' -and ${allowCurrentOwner ? '$false' : '$true'}){throw 'Tunnel owner is still running'}
+$p=Get-CimInstance Win32_Process -Filter "ProcessId = ${target.pid}"
+if(!$p){exit 0}
+if($p.Name -ne 'ngrok.exe' -or $p.CreationDate.ToUniversalTime().Ticks.ToString() -ne '${target.birth}' -or $p.CommandLine -notmatch '(?:^|\\s)--metadata(?:=|\\s+)"?${target.marker}"?(?:\\s|$)'){throw 'Tunnel identity changed'}
+$proc=Get-Process -Id ${target.pid} -ErrorAction Stop
+try{
+  # Acquire and retain the handle, then confirm its creation time matches the inspected process.
+  $null=$proc.Handle
+  if($proc.StartTime.ToUniversalTime().Ticks.ToString() -ne '${target.birth}'){
+    # WMI timestamps have microsecond precision; compare after truncation.
+    if([math]::Abs($proc.StartTime.ToUniversalTime().Ticks - [int64]'${target.birth}') -ge 10){throw 'Tunnel process changed'}
+  }
+  $proc.Kill()
+  if(!$proc.WaitForExit(5000)){throw 'Tunnel did not exit'}
+}finally{$proc.Dispose()}
+`);
+  },
+};
+export class NgrokLeases {
+  constructor(
+    private directory: string,
+    private inspector: ProcessInspector = windowsInspector,
+    private ownerPid = process.pid,
+  ) {}
+  private file(marker: string) {
+    return path.join(this.directory, marker + '.json');
+  }
+  private async read(file: string): Promise<Lease | undefined> {
+    try {
+      const st = await fs.lstat(file);
+      if (!st.isFile() || st.size > 2048) return;
+      const value: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
+      if (validLease(value) && path.basename(file) === value.marker + '.json') return value;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+    }
+  }
+  async owns(lease: Lease) {
+    try {
+      await fs.access(this.file(lease.marker));
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw e;
+    }
+  }
+  async reclaim(signal?: AbortSignal, takeover = false) {
+    await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+    const entries = (await fs.readdir(this.directory)).filter((n) =>
+      /^devbridge-[a-f0-9]{32}\.json$/.test(n),
+    );
+    if (entries.length > 64)
+      throw Error('Too many tunnel ownership records; inspect DevBridge storage');
+    let reclaimed = 0;
+    for (const name of entries) {
+      signal?.throwIfAborted();
+      const file = path.join(this.directory, name),
+        lease = await this.read(file);
+      if (!lease) continue;
+      const snapshot = await this.inspector.inventory(lease.owner.pid);
+      signal?.throwIfAborted();
+      const matches = snapshot.processes.filter((p) => p.marker === lease.marker);
+      const live = same(snapshot.owner, lease.owner);
+      // Explicit Connect may replace the same workspace's recorded tunnel, including a surviving live host after extension replacement. Automatic recovery may not preempt a live owner.
+      if (
+        live &&
+        ((!matches.length && Date.now() - lease.created < 60000) || (matches.length && !takeover))
+      )
+        throw Error(
+          'A DevBridge tunnel is already owned by a running VS Code window. Disconnect that window first.',
+        );
+      if (matches.length) {
+        // Remove the active lease BEFORE killing so newer old hosts cannot automatically restart a superseded tunnel.
+        const retired = file + '.replacing';
+        await fs.rename(file, retired);
+        try {
+          for (const target of matches) {
+            signal?.throwIfAborted();
+            await this.inspector.terminate(target, lease.owner, live && takeover);
+            reclaimed++;
+          }
+          if (
+            (await this.inspector.inventory(lease.owner.pid)).processes.some(
+              (p) => p.marker === lease.marker,
+            )
+          )
+            throw Error('Previous DevBridge tunnel did not stop');
+        } catch (e) {
+          await fs.rename(retired, file).catch(() => {});
+          throw e;
+        }
+        await fs.unlink(retired).catch((e) => {
+          if (e.code !== 'ENOENT') throw e;
+        });
+      } else
+        await fs.unlink(file).catch((e) => {
+          if (e.code !== 'ENOENT') throw e;
+        });
+    }
+    return reclaimed;
+  }
+  async create(): Promise<Lease> {
+    await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+    const { owner } = await this.inspector.inventory(this.ownerPid);
+    if (!owner || owner.pid !== this.ownerPid || !birthPattern.test(owner.birth))
+      throw Error('Cannot establish DevBridge process ownership');
+    const lease = {
+      owner,
+      marker: 'devbridge-' + randomUUID().replace(/-/g, ''),
+      created: Date.now(),
+    };
+    await fs.writeFile(this.file(lease.marker), JSON.stringify(lease), { flag: 'wx', mode: 0o600 });
+    return lease;
+  }
+  async stopMatching(lease: Lease) {
+    const snapshot = await this.inspector.inventory(lease.owner.pid);
+    if (lease.owner.pid !== this.ownerPid || !same(snapshot.owner, lease.owner))
+      throw Error('Tunnel ownership changed; cleanup refused');
+    for (const target of snapshot.processes.filter((p) => p.marker === lease.marker))
+      await this.inspector.terminate(target, lease.owner, true);
+    if (
+      (await this.inspector.inventory(lease.owner.pid)).processes.some(
+        (p) => p.marker === lease.marker,
+      )
+    )
+      throw Error('DevBridge-owned ngrok process did not stop');
+  }
+  async release(lease: Lease) {
+    await this.stopMatching(lease);
+    await fs.unlink(this.file(lease.marker)).catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+    });
+  }
+}
+export async function retryDomainConflict<T>(
+  work: () => Promise<T>,
+  signal?: AbortSignal,
+  report?: (message: string) => void,
+  waits = [1500, 3500, 7000],
+  recover?: (error: unknown) => Promise<void>,
+) {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      return await work();
+    } catch (e) {
+      if ((e as { code?: string })?.code !== 'ERR_NGROK_334' || attempt >= waits.length) throw e;
+      if (attempt === 0) await recover?.(e);
+      signal?.throwIfAborted();
+      report?.('Waiting for ngrok domain release; retry ' + (attempt + 1) + '/' + waits.length);
+      await delay(waits[attempt], undefined, { signal });
+    }
+  }
+}
+
+const domainInventoryScript =
+  'function Get-DomainProcess($p) {\n  if($p.Name -ne \'ngrok.exe\'){return}\n  $c=$p.CommandLine\n  if(!$c){return}\n  if($c -notmatch \'^(?:"[^"]+"|\\S+)\\s+http\\s+"?http://127\\.0\\.0\\.1:(\\d{1,5})"?(?:\\s|$)\'){return}\n  $port=[int]$Matches[1]\n  if($port -lt 1 -or $port -gt 65535){return}\n  if($c -notmatch \'(?:^|\\s)--url(?:=|\\s+)"?https://([a-zA-Z0-9.-]+)/?"?(?:\\s|$)\'){return}\n  $domain=$Matches[1].ToLowerInvariant()\n  if($domain -ne $wanted){return}\n  @{pid=[int64]$p.ProcessId;birth=$p.CreationDate.ToUniversalTime().Ticks.ToString();domain=$domain;port=$port;marked=($c -match \'(?:^|\\s)--metadata(?:=|\\s+)"?devbridge-[a-f0-9]{32}"?(?:\\s|$)\')}\n}';
+export async function findDomainProcesses(domain: string): Promise<DomainProcess[]> {
+  const name = normalizeDomain(domain);
+  if (!name || !/^[a-z0-9.-]+$/.test(name)) return [];
+  const output = await powershell(
+    "$ErrorActionPreference='Stop'\n$wanted='" +
+      name +
+      "'\n" +
+      domainInventoryScript +
+      '\n$items=@(Get-CimInstance Win32_Process -Filter "Name = \'ngrok.exe\'" | ForEach-Object {Get-DomainProcess $_}); ConvertTo-Json -InputObject $items -Compress',
+  );
+  const items: unknown = JSON.parse(output);
+  if (!Array.isArray(items)) throw Error('Domain process inspection unavailable');
+  return items as DomainProcess[];
+}
+export async function stopDomainProcess(target: DomainProcess) {
+  if (
+    !pidValid(target.pid) ||
+    !birthPattern.test(target.birth) ||
+    !Number.isInteger(target.port) ||
+    target.port < 1 ||
+    target.port > 65535 ||
+    normalizeDomain(target.domain) !== target.domain ||
+    !/^[a-z0-9.-]+$/.test(target.domain)
+  )
+    throw Error('Invalid domain process identity');
+  await powershell(
+    "$ErrorActionPreference='Stop'\n$wanted='" +
+      target.domain +
+      "'\n" +
+      domainInventoryScript +
+      `
+$p=Get-CimInstance Win32_Process -Filter "ProcessId = ${target.pid}"
+if(!$p){exit 0}
+$m=Get-DomainProcess $p
+if(!$m -or $m.birth -ne '${target.birth}' -or $m.port -ne ${target.port}){throw 'Conflicting tunnel identity changed'}
+$proc=Get-Process -Id ${target.pid} -ErrorAction Stop
+try{
+  $null=$proc.Handle
+  if([math]::Abs($proc.StartTime.ToUniversalTime().Ticks - [int64]'${target.birth}') -ge 10){throw 'Tunnel process changed'}
+  $proc.Kill()
+  if(!$proc.WaitForExit(5000)){throw 'Conflicting tunnel did not exit'}
+}finally{$proc.Dispose()}
+`,
+  );
+}
+export async function recoverDomainConflict(
+  domain: string,
+  confirm: (targets: DomainProcess[]) => Promise<boolean>,
+  signal?: AbortSignal,
+  inspect = findDomainProcesses,
+  terminate = stopDomainProcess,
+) {
+  signal?.throwIfAborted();
+  const candidates = await inspect(domain);
+  signal?.throwIfAborted();
+  if (!candidates.length) return 0;
+  if (!(await confirm(candidates))) throw Error('Domain takeover cancelled');
+  for (const target of candidates) {
+    signal?.throwIfAborted();
+    await terminate(target);
+  }
+  signal?.throwIfAborted();
+  if ((await inspect(domain)).length)
+    throw Error('Conflicting tunnel is still running; restart blocked');
+  return candidates.length;
+}

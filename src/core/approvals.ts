@@ -1,0 +1,89 @@
+import { randomUUID } from 'node:crypto';
+export interface ApprovalItem {
+  id: string;
+  agentId: string;
+  agent: string;
+  workspace: string;
+  operation: string;
+  created: number;
+  expires: number;
+  reviewing: boolean;
+}
+type Entry = {
+  item: ApprovalItem;
+  detail: string;
+  active: () => boolean;
+  controller: AbortController;
+  finish: (allow: boolean) => void;
+};
+export class ApprovalManager {
+  private entries = new Map<string, Entry>();
+  constructor(
+    private changed: () => void,
+    private max = 16,
+  ) {}
+  list() {
+    return [...this.entries.values()].map((e) => ({ ...e.item }));
+  }
+  request(
+    info: Omit<ApprovalItem, 'id' | 'created' | 'expires' | 'reviewing'>,
+    detail: string,
+    active: () => boolean,
+    signal?: AbortSignal,
+    timeout = 120000,
+  ) {
+    if (this.entries.size >= this.max || signal?.aborted || !active())
+      return Promise.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      const controller = new AbortController();
+      const created = Date.now(),
+        id = randomUUID(),
+        item = { ...info, id, created, expires: created + timeout, reviewing: false };
+      const cancel = () => finish(false);
+      const finish = (allow: boolean) => {
+        if (!this.entries.delete(id)) return;
+        controller.abort();
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        resolve(allow && !signal?.aborted && Date.now() < item.expires && active());
+        this.changed();
+      };
+      const timer = setTimeout(cancel, timeout);
+      this.entries.set(id, { item, detail, active, controller, finish });
+      signal?.addEventListener('abort', cancel, { once: true });
+      this.changed();
+    });
+  }
+  async review(
+    id: string,
+    show: (title: string, detail: string, signal: AbortSignal) => Promise<boolean>,
+  ) {
+    const entry = this.entries.get(id);
+    if (!entry || entry.item.reviewing) return;
+    if (!entry.active() || Date.now() >= entry.item.expires) {
+      entry.finish(false);
+      return;
+    }
+    entry.item.reviewing = true;
+    this.changed();
+    try {
+      const allowed = await show(
+        entry.item.agent + ' requests ' + entry.item.operation + ' in ' + entry.item.workspace,
+        entry.detail,
+        entry.controller.signal,
+      );
+      entry.finish(allowed);
+    } catch {
+      entry.finish(false);
+    }
+  }
+  deny(id: string) {
+    this.entries.get(id)?.finish(false);
+  }
+  cancelAgent(agentId: string) {
+    for (const e of [...this.entries.values()]) if (e.item.agentId === agentId) e.finish(false);
+  }
+  clear() {
+    for (const e of [...this.entries.values()]) e.finish(false);
+  }
+}

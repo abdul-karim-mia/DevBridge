@@ -1,0 +1,14 @@
+src/**
+scripts/**
+tests/**
+.vscode/**
+node_modules/**
+.git/**
+.gitignore
+tsconfig.json
+build.mjs
+package-lock.json
+.github/**
+PLAN.md
+PRODUCT_SPEC.md
+*.vsix

@@ -1,0 +1,857 @@
+/** Operation catalog and permission enforcement. Validate inputs and recheck agent scope before performing side effects. */
+import { z } from 'zod';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { stat } from 'node:fs/promises';
+import { Agent, Decision, Group, redact } from './policy';
+import { Workspace } from './workspace';
+import { Jobs } from './jobs';
+import { Locks } from './locks';
+import { Results } from './results';
+const exec = promisify(execFile);
+const path = z.string().min(1).max(1024);
+const line = z.number().int().min(1).max(1000000);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const empty = z.object({}).strict();
+export interface Host {
+  workspace: Workspace;
+  jobs: Jobs;
+  approve: (agent: Agent, op: string, args: unknown, signal?: AbortSignal) => Promise<boolean>;
+  active: (agent: Agent) => boolean;
+  audit: (agent: Agent, op: string, status: string, ms: number) => void;
+  diagnostics?: () => unknown;
+  symbols?: (path: string) => Promise<unknown>;
+  forceWriteApproval?: boolean;
+  intelligence?: (
+    kind: 'definition' | 'references' | 'hover',
+    path: string,
+    line: number,
+    column: number,
+  ) => Promise<unknown>;
+  beforeWrite?: (path: string) => Promise<void>;
+  outputLimit?: () => number;
+  shellPermission?: () => Decision;
+  projectGet?: () => unknown;
+  projectSet?: (notes: string) => Promise<void>;
+}
+type Category = 'context' | 'read' | 'search' | 'edit' | 'run' | 'process' | 'inspect' | 'action';
+interface Operation {
+  category: Category;
+  description: string;
+  group: Group;
+  schema: z.ZodType;
+  handler: (a: any, agent: Agent, signal?: AbortSignal) => unknown;
+  forceAsk?: boolean;
+}
+export class Registry {
+  private operations = new Map<string, Operation>();
+  private results = new Results();
+  private locks = new Locks();
+  private repoKey: string;
+  clearResults(owner?: string) {
+    this.results.clear(owner);
+  }
+  format(agent: Agent, id: string, value: unknown, max: number) {
+    return id === 'result.read'
+      ? JSON.stringify(value)
+      : this.results.format(agent.id, id, value, max);
+  }
+  constructor(private host: Host) {
+    const w = host.workspace,
+      j = host.jobs;
+    this.repoKey = 'git:' + w.root;
+    const add = <T extends z.ZodType>(
+      id: string,
+      category: Category,
+      description: string,
+      group: Group,
+      schema: T,
+      handler: (a: z.infer<T>, agent: Agent, signal?: AbortSignal) => unknown,
+      forceAsk = false,
+    ) => this.operations.set(id, { category, description, group, schema, handler, forceAsk });
+    for (const category of ['read', 'search', 'inspect'] as const)
+      add(
+        category + '.batch',
+        category,
+        'Run up to eight same-category read-only operations with independent permission checks.',
+        'read',
+        z
+          .object({
+            operations: z
+              .array(
+                z
+                  .object({
+                    operation: z.string().min(1).max(100),
+                    args: z.record(z.string(), z.unknown()).default({}),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(8),
+          })
+          .strict(),
+        async (a, agent, signal) => {
+          const results = [];
+          for (const item of a.operations) {
+            signal?.throwIfAborted();
+            if (!host.active(agent)) throw Error('Session revoked');
+            if (
+              item.operation.endsWith('.batch') ||
+              item.operation === 'file.readMedia' ||
+              item.operation === 'result.read'
+            ) {
+              results.push({
+                operation: item.operation,
+                ok: false,
+                code: 'UNSUPPORTED_BATCH_OPERATION',
+              });
+              continue;
+            }
+            try {
+              const value = await this.invoke(agent, category, item.operation, item.args, signal);
+              results.push({ operation: item.operation, ok: true, result: value });
+            } catch (e) {
+              results.push({
+                operation: item.operation,
+                ok: false,
+                code: errorTag(e).toUpperCase().replace(/-/g, '_'),
+                error: e instanceof Error ? e.message : 'Operation failed',
+              });
+            }
+          }
+          return { results };
+        },
+      );
+    add(
+      'workspace.info',
+      'context',
+      'Current authorized workspace and limits.',
+      'read',
+      empty,
+      () => ({
+        workspace: w.root,
+        limits: { fileBytes: 2000000, concurrentJobs: j.maxRunning },
+        execution: 'Commands run as the local OS user; not sandboxed.',
+      }),
+    );
+    if (host.projectGet && host.projectSet) {
+      add(
+        'project.get',
+        'context',
+        'Read local shared project notes for agent handoffs.',
+        'read',
+        empty,
+        () => host.projectGet!(),
+      );
+      add(
+        'project.update',
+        'edit',
+        'Replace local shared project notes; do not store secrets.',
+        'edit',
+        z.object({ notes: z.string().max(12000) }).strict(),
+        async (a) => {
+          await host.projectSet!(redact(a.notes));
+          return { updated: true };
+        },
+      );
+    }
+    add(
+      'result.read',
+      'read',
+      'Continue a truncated result using its ID and next offset.',
+      'read',
+      z.object({ id: z.string().uuid(), offset: z.number().int().min(0) }).strict(),
+      (a, agent) => {
+        const id = this.results.operation(agent.id, a.id);
+        const op = this.operations.get(id);
+        if (op && this.decision(agent, id, op) === 'block')
+          throw Error('Original operation blocked');
+        return this.results.page(agent.id, a.id, a.offset, host.outputLimit?.() ?? 12000);
+      },
+    );
+    add(
+      'file.list',
+      'read',
+      'List a directory without sensitive paths.',
+      'read',
+      z
+        .object({ path: path.default('.'), limit: z.number().int().min(1).max(200).default(100) })
+        .strict(),
+      (a) => w.list(a.path, a.limit),
+    );
+    add(
+      'file.read',
+      'read',
+      'Read text lines and file version hash.',
+      'read',
+      z
+        .object({
+          path,
+          start: line.default(1),
+          count: z.number().int().min(1).max(500).default(200),
+        })
+        .strict(),
+      (a) => w.read(a.path, a.start, a.count),
+    );
+    add(
+      'file.readMany',
+      'read',
+      'Read up to eight bounded file ranges with individual permission checks.',
+      'read',
+      z
+        .object({
+          files: z
+            .array(
+              z
+                .object({
+                  path,
+                  start: line.default(1),
+                  count: z.number().int().min(1).max(200).default(80),
+                })
+                .strict(),
+            )
+            .min(1)
+            .max(8),
+        })
+        .strict(),
+      async (a, agent, signal) => {
+        const results = [];
+        for (const f of a.files) {
+          signal?.throwIfAborted();
+          try {
+            results.push(await this.invoke(agent, 'read', 'file.read', f, signal));
+          } catch (e) {
+            results.push({ path: f.path, error: String(e) });
+          }
+        }
+        return results;
+      },
+    );
+    add(
+      'file.stat',
+      'read',
+      'Get file metadata and version hash without reading text.',
+      'read',
+      z.object({ path }).strict(),
+      (a) => w.stat(a.path),
+    );
+    add(
+      'file.readMedia',
+      'read',
+      'Read an image, audio, PDF or video file as MCP media content.',
+      'read',
+      z.object({ path }).strict(),
+      (a) => w.media(a.path),
+    );
+    add(
+      'file.find',
+      'search',
+      'Find project files by glob pattern or path substring.',
+      'read',
+      z
+        .object({
+          pattern: z.string().min(1).max(256),
+          path: path.default('.'),
+          limit: z.number().int().min(1).max(200).default(100),
+        })
+        .strict(),
+      (a) => w.find(a.pattern, a.path, a.limit),
+    );
+    add(
+      'file.search',
+      'search',
+      'Find literal text or regex matches in project files.',
+      'read',
+      z
+        .object({
+          query: z.string().min(1).max(256),
+          path: path.default('.'),
+          limit: z.number().int().min(1).max(100).default(40),
+          regex: z.boolean().default(false),
+          caseSensitive: z.boolean().default(false),
+          glob: z.string().min(1).max(256).optional(),
+        })
+        .strict(),
+      (a, _agent, signal) =>
+        w.search(
+          a.query,
+          a.path,
+          a.limit,
+          { regex: a.regex, caseSensitive: a.caseSensitive, glob: a.glob },
+          signal,
+        ),
+    );
+    add(
+      'file.replace',
+      'edit',
+      'Replace one exact match using a version hash.',
+      'edit',
+      z
+        .object({
+          path,
+          hash: digest,
+          oldText: z.string().min(1).max(100000),
+          newText: z.string().max(100000),
+        })
+        .strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.replace(a.path, a.hash, a.oldText, a.newText);
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'file.replaceMany',
+      'edit',
+      'Apply several exact replacements to one versioned file atomically.',
+      'edit',
+      z
+        .object({
+          path,
+          hash: digest,
+          edits: z
+            .array(
+              z
+                .object({ oldText: z.string().min(1).max(100000), newText: z.string().max(100000) })
+                .strict(),
+            )
+            .min(1)
+            .max(20),
+        })
+        .strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.replaceMany(a.path, a.hash, a.edits);
+      },
+      host.forceWriteApproval,
+    );
+    const batchEditSchema = z
+      .object({
+        files: z
+          .array(
+            z
+              .object({
+                path,
+                hash: digest,
+                edits: z
+                  .array(
+                    z
+                      .object({
+                        oldText: z.string().min(1).max(100000),
+                        newText: z.string().max(100000),
+                      })
+                      .strict(),
+                  )
+                  .min(1)
+                  .max(20),
+              })
+              .strict(),
+          )
+          .min(1)
+          .max(8),
+        preview: z.boolean().default(false),
+      })
+      .strict();
+    add(
+      'file.editMany',
+      'edit',
+      'Validate and edit up to eight existing files; preview validates without writing. Best-effort conflict-aware rollback.',
+      'edit',
+      batchEditSchema,
+      async (a, agent, signal) => {
+        const keys = await Promise.all(
+          a.files.map(async (f) => this.lockKey(await w.resolve(f.path))),
+        );
+        if (new Set(keys).size !== keys.length) throw Error('Duplicate file in batch');
+        const replace = this.operations.get('file.replaceMany')!;
+        const permission = this.decision(agent, 'file.replaceMany', replace);
+        if (permission === 'block') throw Error('Blocked by local permission policy');
+        if (
+          permission === 'ask' &&
+          this.decision(agent, 'file.editMany', this.operations.get('file.editMany')!) !== 'ask' &&
+          !(await host.approve(agent, 'file.editMany', a, signal))
+        )
+          throw Error('Permission denied');
+        return this.locks.withMany(keys, async () => {
+          const check = async () => {
+            signal?.throwIfAborted();
+            if (
+              !host.active(agent) ||
+              this.decision(agent, 'file.replaceMany', replace) !== permission
+            )
+              throw Error('Session or permissions changed; retry');
+            for (const f of a.files) await host.beforeWrite?.(await w.resolve(f.path));
+          };
+          return w.editMany(a.files, a.preview, check);
+        });
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'file.editLines',
+      'edit',
+      'Replace a versioned whole-line range; replacement text includes any desired trailing newline.',
+      'edit',
+      z
+        .object({
+          path,
+          hash: digest,
+          start: line,
+          count: z.number().int().min(1).max(5000),
+          newText: z.string().max(200000),
+        })
+        .strict(),
+      async (a, agent, signal) => {
+        const base = this.decision(
+          agent,
+          'file.replaceMany',
+          this.operations.get('file.replaceMany')!,
+        );
+        if (base === 'block') throw Error('Blocked by local permission policy');
+        if (
+          base === 'ask' &&
+          this.decision(agent, 'file.editLines', this.operations.get('file.editLines')!) !==
+            'ask' &&
+          !(await host.approve(agent, 'file.editLines', a, signal))
+        )
+          throw Error('Permission denied');
+        await host.beforeWrite?.(await w.resolve(a.path));
+        signal?.throwIfAborted();
+        if (
+          !host.active(agent) ||
+          this.decision(agent, 'file.replaceMany', this.operations.get('file.replaceMany')!) !==
+            base
+        )
+          throw Error('Session or permissions changed; retry');
+        return w.editLines(a.path, a.hash, a.start, a.count, a.newText);
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'file.create',
+      'edit',
+      'Create a new text file without overwriting.',
+      'edit',
+      z
+        .object({ path, content: z.string().max(200000), parents: z.boolean().default(false) })
+        .strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path, true, a.parents));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.create(a.path, a.content, a.parents);
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'file.append',
+      'edit',
+      'Append text using a version hash.',
+      'edit',
+      z.object({ path, hash: digest, content: z.string().min(1).max(200000) }).strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.append(a.path, a.hash, a.content);
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'directory.create',
+      'edit',
+      'Create a directory under an existing parent.',
+      'edit',
+      z.object({ path }).strict(),
+      (a) => w.mkdir(a.path),
+      host.forceWriteApproval,
+    );
+    add(
+      'file.delete',
+      'action',
+      'Delete a file using a version hash.',
+      'delete',
+      z.object({ path, hash: digest }).strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.remove(a.path, a.hash);
+      },
+      host.forceWriteApproval,
+    );
+    add(
+      'command.run',
+      'run',
+      'Start a command with explicit arguments; local approval required.',
+      'execute',
+      z
+        .object({
+          executable: z.string().min(1).max(1024),
+          args: z.array(z.string().max(10000)).max(100).default([]),
+          cwd: path.default('.'),
+          timeoutMs: z.number().int().min(1000).max(600000).default(120000),
+          waitMs: z.number().int().min(0).max(30000).default(0),
+        })
+        .strict(),
+      async (a, agent, signal) => {
+        const cwd = await w.resolve(a.cwd);
+        if (!(await stat(cwd)).isDirectory()) throw Error('Working directory is not a directory');
+        if (!host.active(agent)) throw Error('Session revoked');
+        const job = j.start(agent.id, a.executable, a.args, cwd, a.timeoutMs);
+        if (!a.waitMs) return job;
+        await j.wait(agent.id, job.id, a.waitMs, signal);
+        if (!host.active(agent)) throw Error('Session revoked');
+        return j.output(agent.id, job.id, 0);
+      },
+      true,
+    );
+    add(
+      'command.shell',
+      'run',
+      'Run a shell script; requires dedicated Shell execution policy.',
+      'execute',
+      z
+        .object({
+          script: z.string().min(1).max(10000),
+          cwd: path.default('.'),
+          timeoutMs: z.number().int().min(1000).max(600000).default(120000),
+          waitMs: z.number().int().min(0).max(30000).default(0),
+        })
+        .strict(),
+      async (a, agent, signal) => {
+        const cwd = await w.resolve(a.cwd);
+        if (!(await stat(cwd)).isDirectory()) throw Error('Working directory is not a directory');
+        if (!host.active(agent)) throw Error('Session revoked');
+        const job = j.startShell(agent.id, a.script, cwd, a.timeoutMs);
+        if (!a.waitMs) return job;
+        await j.wait(agent.id, job.id, a.waitMs, signal);
+        if (!host.active(agent)) throw Error('Session revoked');
+        return j.output(agent.id, job.id, 0);
+      },
+    );
+    add('job.list', 'process', 'List your command jobs.', 'execute', empty, (_, agent) =>
+      j.list(agent.id),
+    );
+    add(
+      'job.output',
+      'process',
+      'Read a bounded output segment from your job.',
+      'execute',
+      z.object({ id: z.string().uuid(), offset: z.number().int().min(0).default(0) }).strict(),
+      (a, agent) => j.output(agent.id, a.id, a.offset),
+    );
+    add(
+      'job.input',
+      'process',
+      'Send stdin to your running job; local approval required.',
+      'execute',
+      z.object({ id: z.string().uuid(), text: z.string().min(1).max(8000) }).strict(),
+      (a, agent) => j.input(agent.id, a.id, a.text),
+      true,
+    );
+    add(
+      'job.stop',
+      'process',
+      'Cancel your job.',
+      'execute',
+      z.object({ id: z.string().uuid() }).strict(),
+      (a, agent) => j.stop(agent.id, a.id),
+    );
+    if (host.diagnostics)
+      add('editor.diagnostics', 'inspect', 'Get current VS Code diagnostics.', 'read', empty, () =>
+        host.diagnostics!(),
+      );
+    if (host.symbols)
+      add(
+        'code.symbols',
+        'inspect',
+        'Get document symbols from VS Code language providers.',
+        'read',
+        z.object({ path }).strict(),
+        async (a) => host.symbols!(await w.resolve(a.path)),
+      );
+    if (host.intelligence)
+      for (const kind of ['definition', 'references', 'hover'] as const)
+        add(
+          'code.' + kind,
+          'inspect',
+          'VS Code ' + kind + ' at a source position.',
+          'read',
+          z.object({ path, line, column: line }).strict(),
+          async (a) => host.intelligence!(kind, await w.resolve(a.path), a.line, a.column),
+        );
+    const gitOptions = { cwd: w.root, timeout: 10000, maxBuffer: 128000, windowsHide: true };
+    const ensureGit = async () => {
+      const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], gitOptions);
+      const resolved = await Workspace.open(stdout.trim());
+      if (
+        process.platform === 'win32'
+          ? resolved.root.toLowerCase() !== w.root.toLowerCase()
+          : resolved.root !== w.root
+      )
+        throw Error('Open the repository root to use Git');
+    };
+    const git = async (args: string[]) => {
+      await ensureGit();
+      const result = await exec(
+        'git',
+        [
+          '--no-optional-locks',
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { cwd: w.root, timeout: 15000, maxBuffer: 2_000_000, windowsHide: true },
+      );
+      return { output: result.stdout };
+    };
+    add('git.status', 'inspect', 'Inspect Git working tree and branch.', 'read', empty, () =>
+      git(['status', '--short', '--branch']),
+    );
+    add(
+      'git.log',
+      'inspect',
+      'Read recent Git commit summaries.',
+      'read',
+      z.object({ count: z.number().int().min(1).max(50).default(10) }).strict(),
+      (a) => git(['log', '--oneline', '-n', String(a.count)]),
+    );
+    add(
+      'git.diff',
+      'inspect',
+      'Read a diff for explicit non-sensitive file paths.',
+      'read',
+      z
+        .object({ paths: z.array(path).min(1).max(20), staged: z.boolean().default(false) })
+        .strict(),
+      async (a) => {
+        for (const f of a.paths) {
+          const target = await w.resolve(f, true, true);
+          try {
+            if (!(await stat(target)).isFile()) throw Error('Use explicit files');
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+          }
+        }
+        return git([
+          '--literal-pathspecs',
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          ...(a.staged ? ['--cached'] : []),
+          '--',
+          ...a.paths,
+        ]);
+      },
+    );
+    add(
+      'git.commit',
+      'action',
+      'Commit explicit paths; may run repository hooks. Preserves pre-existing staged changes on failure.',
+      'gitWrite',
+      z
+        .object({ paths: z.array(path).min(1).max(100), message: z.string().min(1).max(500) })
+        .strict(),
+      async (a, agent) => {
+        await ensureGit();
+        for (const file of a.paths) {
+          const target = await w.resolve(file, true, true);
+          try {
+            if (!(await stat(target)).isFile()) throw Error('Commit requires explicit file paths');
+          } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+          }
+        }
+        if (!host.active(agent)) throw Error('Session revoked');
+        const options = { cwd: w.root, timeout: 20000, maxBuffer: 512000, windowsHide: true };
+        // Existing tracked paths need no git add. New paths need intent-to-add only.
+        const intent = new Map<string, string>();
+        const indexEntry = async (file: string) =>
+          (
+            await exec(
+              'git',
+              ['--literal-pathspecs', 'ls-files', '--stage', '--debug', '--', file],
+              options,
+            )
+          ).stdout;
+        try {
+          for (const file of new Set(a.paths)) {
+            if (!host.active(agent)) throw Error('Session revoked');
+            if (await indexEntry(file)) continue;
+            await exec(
+              'git',
+              ['--literal-pathspecs', 'add', '--intent-to-add', '--', file],
+              options,
+            );
+            intent.set(file, await indexEntry(file));
+          }
+          if (!host.active(agent)) throw Error('Session revoked');
+          const result = await exec(
+            'git',
+            ['--literal-pathspecs', 'commit', '--only', '-m', a.message, '--', ...a.paths],
+            options,
+          );
+          return { output: result.stdout };
+        } catch (e) {
+          const conflicts: string[] = [];
+          for (const [file, entry] of intent) {
+            try {
+              if (!entry || (await indexEntry(file)) !== entry) {
+                conflicts.push(file);
+                continue;
+              }
+              await exec('git', ['--literal-pathspecs', 'reset', '-q', '--', file], options);
+            } catch {
+              conflicts.push(file);
+            }
+          }
+          if (conflicts.length)
+            throw Error(
+              'Commit failed; new-path index cleanup needs review: ' + conflicts.join(', '),
+            );
+          throw e;
+        }
+      },
+      true,
+    );
+    add(
+      'git.push',
+      'action',
+      'Push the current branch to its configured upstream.',
+      'external',
+      empty,
+      async (_, agent) => {
+        await ensureGit();
+        if (!host.active(agent)) throw Error('Session revoked');
+        return j.start(agent.id, 'git', ['push'], w.root, 120000, this.repoKey);
+      },
+      true,
+    );
+  }
+  private lockKey(target: string) {
+    return ['win32', 'darwin'].includes(process.platform) ? target.toLowerCase() : target;
+  }
+  catalog() {
+    return [...this.operations].map(([id, o]) => ({ id, group: o.group, forceAsk: !!o.forceAsk }));
+  }
+  private decision(agent: Agent, id: string, op: Operation): Decision {
+    const base = agent.rules[op.group];
+    const rule = base === 'block' ? 'block' : (agent.overrides?.[id] ?? base);
+    if (rule === 'block') return 'block';
+    if (id === 'command.shell') {
+      const shell = this.host.shellPermission?.() ?? 'ask';
+      if (shell === 'block') return 'block';
+      if (shell !== 'allow' || agent.overrides?.[id] === 'ask') return 'ask';
+      return 'allow';
+    }
+    if (op.forceAsk) return 'ask';
+    if (id.startsWith('job.') && !agent.overrides?.[id]) return 'allow';
+    return rule;
+  }
+  discover(agent: Agent, query = '', operation?: string, offset = 0) {
+    const candidates = [...this.operations].filter(
+      ([id, o]) =>
+        this.decision(agent, id, o) !== 'block' &&
+        (!operation || id === operation) &&
+        (!query || (id + ' ' + o.description).toLowerCase().includes(query.toLowerCase())),
+    );
+    return candidates.slice(offset, offset + 20).map(([id, o]) => ({
+      id,
+      tool: o.category,
+      description: o.description,
+      permission: this.decision(agent, id, o),
+      ...(operation ? { schema: z.toJSONSchema(o.schema) } : {}),
+    }));
+  }
+  async invoke(agent: Agent, category: Category, id: string, args: unknown, signal?: AbortSignal) {
+    const started = Date.now();
+    let status = 'error';
+    try {
+      const op = this.operations.get(id);
+      if (!op || op.category !== category) throw Error('Unknown operation; use discover');
+      if (!this.host.active(agent)) throw Error('Session revoked or expired');
+      signal?.throwIfAborted();
+      const decision = this.decision(agent, id, op);
+      if (decision === 'block') throw Error('Blocked by local permission policy');
+      const parsed = op.schema.parse(args);
+      const jobControl = id.startsWith('job.') && !op.forceAsk && !agent.overrides?.[id];
+      if (
+        !jobControl &&
+        (decision === 'ask' || op.forceAsk) &&
+        !(await this.host.approve(agent, id, parsed, signal))
+      )
+        throw Error('Permission denied');
+      if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)
+        throw Error('Session or permissions changed; retry');
+      const execute = async () => {
+        signal?.throwIfAborted();
+        if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)
+          throw Error('Session or permissions changed; retry');
+        return op.handler(parsed, agent, signal);
+      };
+      let value: unknown;
+      if (id === 'git.commit' || id === 'git.push')
+        value = await this.locks.with(this.repoKey, async () => {
+          if (this.host.jobs.hasResource(this.repoKey))
+            throw Error('Repository operation already running');
+          return execute();
+        });
+      else if (
+        [
+          'file.replace',
+          'file.replaceMany',
+          'file.editLines',
+          'file.append',
+          'file.create',
+          'file.delete',
+          'directory.create',
+        ].includes(id)
+      ) {
+        const target = await this.host.workspace.resolve(
+          (parsed as { path: string }).path,
+          id === 'file.create' || id === 'directory.create',
+          id === 'file.create' && !!(parsed as { parents?: boolean }).parents,
+        );
+        value = await this.locks.with(this.lockKey(target), execute);
+      } else value = await execute();
+      status = 'ok';
+      return value;
+    } catch (e) {
+      status = errorTag(e);
+      throw e;
+    } finally {
+      this.host.audit(agent, id, status, Date.now() - started);
+    }
+  }
+}
+export function errorTag(e: unknown): string {
+  if (e instanceof z.ZodError) return 'invalid-args';
+  const msg = e instanceof Error ? e.message : '';
+  if (/File changed; read it again/i.test(msg)) return 'stale-hash';
+  if (/must match exactly once/i.test(msg)) return 'no-match';
+  if (/Permission denied/i.test(msg)) return 'denied';
+  if (/Blocked|Path blocked|Unsafe path|Linked files|Outside workspace/i.test(msg))
+    return 'blocked';
+  if (/revoked|expired/i.test(msg)) return 'revoked';
+  if (/abort|cancelled/i.test(msg)) return 'cancelled';
+  if (/timed out/i.test(msg)) return 'timeout';
+  return 'error';
+}
+export const descriptions: Record<Category, string> = {
+  context: 'Workspace context.',
+  read: 'Read files, media or list directories.',
+  search: 'Search project text.',
+  edit: 'Create, replace or append file content.',
+  run: 'Start an approved local command or shell script.',
+  process: 'Inspect, feed or cancel command jobs.',
+  inspect: 'Read Git and editor information.',
+  action: 'Perform approved Git or deletion operations.',
+};
+export function bounded(value: unknown, max: number) {
+  const safe = JSON.stringify(value ?? null, (_key, v) => (typeof v === 'string' ? redact(v) : v));
+  return safe.length <= max
+    ? safe
+    : JSON.stringify({ truncated: true, preview: safe.slice(0, max - 100) });
+}
