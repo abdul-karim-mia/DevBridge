@@ -85,6 +85,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     if (this.pulse) clearInterval(this.pulse);
     this.pulse = setInterval(() => this.publishActivity(), 1000);
   }
+  /** Validate inbound webview messages and serialize local administrative actions. */
   private async receive(raw: unknown) {
     const parsed = inbound.safeParse(raw);
     if (!parsed.success) return;
@@ -236,6 +237,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.lastPulse = JSON.stringify(state);
     void this.view?.webview.postMessage({ type: 'state', state, form: this.pending?.form ?? null });
   }
+  /** Resolve the pending form and release its timer and listeners. */
   private finish(value?: Values) {
     const pending = this.pending;
     if (!pending) return;
@@ -258,6 +260,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.clearViewListeners();
     this.cancel();
   }
+  /** Create a request-bound form with cancellation and a bounded lifetime. */
   async ask(
     form: Form,
     timeout = 120000,

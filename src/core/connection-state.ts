@@ -8,6 +8,7 @@ export const connectionSteps = [
 ] as const;
 export type ConnectionPhase =
   'offline' | 'connecting' | 'online' | 'degraded' | 'failed' | 'joined';
+/** Presentation state for startup and health checks; actual access is enforced by the gateway. */
 export class ConnectionState {
   phase: ConnectionPhase = 'offline';
   step = -1;

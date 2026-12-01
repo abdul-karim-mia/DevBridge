@@ -11,6 +11,7 @@ import { providerFailure } from './provider-errors';
 import { ngrokEnvironment } from './credentials';
 export type Provider =
   'Localhost' | 'Cloudflare Quick Tunnel' | 'ngrok' | 'Cloudflare Named Tunnel';
+/** Extract the endpoint from recognized provider startup output. */
 export function extractTunnelUrl(
   provider: Provider,
   buffer: string,
@@ -78,6 +79,7 @@ export class Tunnel {
       this.starting = false;
     }
   }
+  /** Prepare ownership tracking and bounded conflict recovery before launching. */
   private async startOwned(
     provider: Provider,
     port: number,
@@ -240,6 +242,7 @@ export class Tunnel {
     });
     return this.stopping;
   }
+  /** Mark exit intentional and await owned process cleanup before allowing a replacement. */
   private async stopOwned(running: Running) {
     const child = running.child;
     if (!running.done) {
@@ -255,6 +258,7 @@ export class Tunnel {
     if (running.lease) await running.leases!.release(running.lease);
     if (this.running === running) this.running = undefined;
   }
+  /** Wait for the tracked close event within the shutdown budget. */
   private async waitClosed(running: Running, ms: number) {
     if (running.done) return true;
     let timer: ReturnType<typeof setTimeout> | undefined;

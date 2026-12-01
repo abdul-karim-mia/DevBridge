@@ -78,6 +78,7 @@ function navigate(page: Page) {
   overview();
   window.scrollTo(0, 0);
 }
+/** Keep a dirty local draft across snapshots; refresh it automatically only when no unsaved changes remain. */
 function syncPermissions() {
   if (!state) return;
   const current = permissionState(state);
@@ -124,6 +125,7 @@ setInterval(() => {
   if (!inspection || inspection.id !== current.id || inspection.value?.revision !== revision)
     requestInspection();
 }, 1000);
+/** Reconcile keyed nodes and restore the visible scroll anchor during live updates. */
 function overview() {
   if (!state) return;
   syncPermissions();
@@ -290,6 +292,7 @@ function overview() {
   } else if (samePage) window.scrollTo(0, scroll);
 }
 
+/** Build controls from the host schema. The host independently validates submitted values. */
 function renderForm(f: FormRequest) {
   currentForm = f.id;
   draft = structuredClone(f.initial);
@@ -556,6 +559,7 @@ function renderForm(f: FormRequest) {
   back.focus();
   window.scrollTo(0, 0);
 }
+/** Drop selections and frozen previews no longer retained by the host. */
 function checkSelection() {
   if (frozen) {
     const ids = new Set(state?.records?.map((r) => r.id) || []);

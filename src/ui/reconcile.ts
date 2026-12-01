@@ -7,6 +7,7 @@ function key(node: Node): string | undefined {
 function compatible(a: Node, b: Node) {
   return a.nodeType === b.nodeType && a.nodeName === b.nodeName && key(a) === key(b);
 }
+/** Reuse compatible nodes by stable identity, synchronizing handlers and properties while preserving focus and console elements where possible. */
 export function reconcile(current: Node, next: Node): Node {
   if (!compatible(current, next)) {
     current.parentNode?.replaceChild(next, current);

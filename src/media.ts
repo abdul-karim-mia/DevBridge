@@ -25,6 +25,7 @@ const types: Record<string, string> = {
   webm: 'video/webm',
   mov: 'video/quicktime',
 };
+/** Map supported image extensions to permitted media MIME types. */
 export function mediaType(path: string) {
   return types[path.split('.').pop()?.toLowerCase() || ''];
 }

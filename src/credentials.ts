@@ -11,11 +11,13 @@ export function validateAuthtoken(value: string) {
     throw Error('Enter a valid ngrok Authtoken (not the entire terminal command or an API key).');
   return token;
 }
+/** Manage the provider token in VS Code SecretStorage rather than project files. */
 export async function updateNgrokSecret(store: SecretStore, mode: string, value: string) {
   if (mode === 'replace') await store.store(NGROK_SECRET, validateAuthtoken(value));
   else if (mode === 'remove') await store.delete(NGROK_SECRET);
   else if (mode !== 'keep') throw Error('Invalid credential action');
 }
+/** Construct the ngrok subprocess environment without persisting authentication in project configuration. */
 export function ngrokEnvironment(base: NodeJS.ProcessEnv, token?: string): NodeJS.ProcessEnv {
   const env = { ...base };
   if (token) {

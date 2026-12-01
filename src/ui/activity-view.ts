@@ -139,6 +139,7 @@ function matches(r: ActivityRecord, q: string, status: string) {
       ].some((v) => v.toLowerCase().includes(q.toLowerCase())))
   );
 }
+/** Render a keyed trace summary and selected retained payload as text. */
 function callCard(r: ActivityRecord, c: ActivityContext) {
   const a = c.activity,
     open = a.selected?.kind === 'trace' && a.selected.id === r.id;
@@ -255,6 +256,7 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
   }
   return item;
 }
+/** Render bounded process output and follow controls using a stable console identity. */
 function jobCard(j: JobCard, c: ActivityContext) {
   const a = c.activity,
     open = a.selected?.kind === 'job' && a.selected.id === j.id;
@@ -343,6 +345,7 @@ function jobCard(j: JobCard, c: ActivityContext) {
   }
   return item;
 }
+/** Compose the filtered call or process list from local snapshots. */
 export function activityView(c: ActivityContext) {
   const root = el('div', 'stack activity-view'),
     s = c.state,

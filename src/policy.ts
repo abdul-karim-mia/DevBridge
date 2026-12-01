@@ -55,6 +55,7 @@ export function isPermanent(agent: Pick<Agent, 'expires'>): boolean {
   return agent.expires >= NEVER_EXPIRES;
 }
 export const neverExpires = isPermanent;
+/** Generate a high-entropy credential and retain only its digest in the agent record. */
 export function issueAgent(
   name: string,
   rules: Rules,
@@ -88,6 +89,7 @@ function validOverrides(v: unknown): Record<string, Decision> | undefined {
     if (typeof val === 'string' && decisionSet.has(val)) out[k] = val as Decision;
   return Object.keys(out).length ? out : undefined;
 }
+/** Validate persisted records defensively. Reject invalid, expired, duplicated and unscoped credentials. */
 export function parsePersistedAgents(raw: unknown, now = Date.now()): Agent[] {
   if (!Array.isArray(raw)) return [];
   const out: Agent[] = [];
@@ -142,6 +144,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now()): Agent[] {
 function digest(token: string) {
   return createHash('sha256').update(token).digest('hex');
 }
+/** Compare credential digests in constant time and exclude paused or expired agents. */
 export function authenticate(agents: Agent[], token: string): Agent | undefined {
   const hash = Buffer.from(digest(token), 'hex');
   return agents.find(
@@ -149,6 +152,7 @@ export function authenticate(agents: Agent[], token: string): Agent | undefined 
       !a.paused && a.expires > Date.now() && timingSafeEqual(Buffer.from(a.digest, 'hex'), hash),
   );
 }
+/** Reject recognized credential paths and private-key files. This denylist cannot detect every secret. */
 export function sensitive(path: string): boolean {
   const norm = path.replace(/\\/g, '/');
   if (
@@ -211,6 +215,7 @@ export function redact(value: string): string {
       },
     );
 }
+/** Redact slices with surrounding context to reduce leakage across pagination boundaries. */
 export function redactSlice(full: string, start: number, end: number): string {
   if (start <= 0 && end >= full.length) return redact(full);
   const pad = 4096;

@@ -27,6 +27,7 @@ const ignored = new Set([
   '.mypy_cache',
   '.tox',
 ]);
+/** Reject binary data and invalid UTF-8 rather than silently corrupting bytes during editing. */
 function decodeText(data: Buffer) {
   if (data.includes(0)) throw Error('Binary file');
   try {
@@ -35,6 +36,7 @@ function decodeText(data: Buffer) {
     throw Error('Invalid UTF-8 text');
   }
 }
+/** Require each replacement to match exactly once, with CRLF fallback for Windows text files. */
 export function applyReplacements(raw: string, edits: { oldText: string; newText: string }[]) {
   let result = raw;
   for (const edit of edits) {
@@ -80,6 +82,7 @@ export class Workspace {
   static async open(root: string) {
     return new Workspace(await fs.realpath(root));
   }
+  /** Validate relative paths and existing entries against root and sensitive-path restrictions. */
   async resolve(path: string, create = false, parents = false): Promise<string> {
     if (
       !path ||
@@ -325,6 +328,7 @@ export class Workspace {
       ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await fs.readFile(target)) } : {}),
     };
   }
+  /** Validate the expected version and calculate the replacement before writing. */
   async prepareEdit(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
@@ -334,6 +338,7 @@ export class Workspace {
     const result = applyReplacements(decodeText(original), edits);
     return { path, target, expected, original, result, mode: st.mode, hash: hash(result) };
   }
+  /** Preflight every file. Roll back only matching written versions on failure; this is not a cross-file transaction. */
   async editMany(
     files: { path: string; hash: string; edits: { oldText: string; newText: string }[] }[],
     preview: boolean,
@@ -400,6 +405,7 @@ export class Workspace {
     await this.commit(path, target, expected, result, st.mode);
     return { path, hash: hash(result) };
   }
+  /** Write a same-directory temporary file, revalidate the original hash and rename into place. External races remain possible. */
   private async commit(
     path: string,
     target: string,
@@ -433,6 +439,7 @@ export class Workspace {
       await fs.rm(temp, { force: true });
     }
   }
+  /** Use exclusive creation to avoid overwriting an existing file. */
   async create(path: string, content: string, parents = false) {
     const target = await this.resolve(path, true, parents);
     if (parents) {

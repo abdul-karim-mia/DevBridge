@@ -75,6 +75,7 @@ function socketAllowed(socket: string) {
         path.dirname(path.dirname(socket)) === path.resolve(tmpdir());
 }
 
+/** Local IPC message channel for the bounded pairing protocol. */
 class Channel {
   private buffer = Buffer.alloc(0);
   private ended = false;
@@ -197,6 +198,7 @@ export class WindowPeer {
     this.pending.clear();
   }
 }
+/** Own the local pairing endpoint and registered peers. */
 export class WindowCoordinator {
   private server?: net.Server;
   private socketPath = '';
@@ -239,6 +241,7 @@ export class WindowCoordinator {
       throw e;
     }
   }
+  /** Issue a temporary pairing credential for a joining window. */
   issuePairing() {
     if (!this.server || this.closed) throw Error('Coordinator offline');
     const key = randomBytes(32).toString('base64url');
@@ -352,6 +355,7 @@ export interface JoinedWindow {
   readonly alive: boolean;
   peerId: string;
 }
+/** Connect a peer editor through the local pairing protocol; remote agents do not receive the pairing secret. */
 export async function joinWindow(
   code: string,
   roots: RootOffer[],

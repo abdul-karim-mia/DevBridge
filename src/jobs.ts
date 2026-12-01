@@ -56,6 +56,7 @@ export class Jobs {
         )
       : this.spawnJob(owner, '/bin/sh', ['-c', script], cwd, timeout);
   }
+  /** Start an owner-scoped job and retain a bounded tail of combined process output. */
   private spawnJob(
     owner: string,
     executable: string,
@@ -137,6 +138,7 @@ export class Jobs {
     });
     return { id: job.id, state: job.state };
   }
+  /** Check ownership before exposing job state or output. */
   get(owner: string, id: string) {
     const j = this.jobs.get(id);
     if (!j || j.owner !== owner) throw Error('Unknown job');
@@ -154,6 +156,7 @@ export class Jobs {
       characters: j.output.length + j.dropped,
     }));
   }
+  /** Expose the bounded process-log tail to the local control center. */
   localLog(id: string) {
     const j = this.jobs.get(id);
     if (!j) return;
@@ -203,6 +206,7 @@ export class Jobs {
     j.child.stdin.write(text);
     return { id, written: true };
   }
+  /** Wait for observed completion within the budget; timeout does not imply process exit. */
   async wait(owner: string, id: string, ms: number, signal?: AbortSignal) {
     const j = this.get(owner, id);
     if (ms <= 0 || j.settled || signal?.aborted) return;
@@ -224,6 +228,7 @@ export class Jobs {
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
   }
+  /** Request termination and report actual settlement; stopping is distinct from confirmed closure. */
   async stop(owner: string, id: string) {
     const j = this.get(owner, id);
     if (j.state === 'running') {

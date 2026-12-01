@@ -16,6 +16,7 @@ type Entry = {
   controller: AbortController;
   finish: (allow: boolean) => void;
 };
+/** Bounded queue of expiring local reviews, not reusable authorization grants. */
 export class ApprovalManager {
   private entries = new Map<string, Entry>();
   constructor(
@@ -25,6 +26,7 @@ export class ApprovalManager {
   list() {
     return [...this.entries.values()].map((e) => ({ ...e.item }));
   }
+  /** Fail closed on cancellation, expiry, saturation or revoked access. Recheck authorization even after approval. */
   request(
     info: Omit<ApprovalItem, 'id' | 'created' | 'expires' | 'reviewing'>,
     detail: string,
@@ -54,6 +56,7 @@ export class ApprovalManager {
       this.changed();
     });
   }
+  /** Bind the review to the original arguments and identity; prevent concurrent reviews of the same request. */
   async review(
     id: string,
     show: (title: string, detail: string, signal: AbortSignal) => Promise<boolean>,

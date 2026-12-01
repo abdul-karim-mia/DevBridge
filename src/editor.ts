@@ -10,6 +10,7 @@ function inside(root: string, target: string) {
   const rel = p.relative(root, target);
   return !p.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + p.sep);
 }
+/** Prevent native filesystem writes from overwriting unsaved editor buffers. */
 export function rejectDirty(target: string) {
   if (
     vscode.workspace.textDocuments.some(
@@ -47,6 +48,7 @@ const SYMBOL_KINDS = [
   'Operator',
   'TypeParameter',
 ];
+/** Adapt VS Code language services to the workspace-scoped operation interface. */
 export function editorServices(workspace: Workspace) {
   const location = async (uri: vscode.Uri, range: vscode.Range) => {
     if (uri.scheme !== 'file' || !inside(workspace.root, uri.fsPath)) return;

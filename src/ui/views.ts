@@ -44,6 +44,7 @@ function summaryMetric(value: number | string, label: string) {
   n.append(el('strong', '', String(value)), el('span', 'muted', label));
   return n;
 }
+/** Keep secondary credential actions collapsed until requested; retain stable agent identity during updates. */
 function agentCard(a: AgentCard, c: Context, compact = false) {
   const s = c.state,
     card = keyed(el('article', 'item-card'), 'agent-' + a.id),
@@ -409,6 +410,7 @@ function settings(c: Context) {
   );
   return root;
 }
+/** Select one of the five local control-center pages. */
 export function renderView(page: Page, c: Context) {
   switch (page) {
     case 'Home':

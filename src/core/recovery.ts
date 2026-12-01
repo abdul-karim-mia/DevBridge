@@ -5,6 +5,7 @@ export interface RecoveryPlan {
   folders: string[];
   roots: string[];
 }
+/** Bound unattended reconnect attempts and make backoff cancellable. */
 export class RecoveryBudget {
   private used = 0;
   constructor(private delays = [2000, 5000, 10000]) {}
@@ -14,6 +15,7 @@ export class RecoveryBudget {
   get remaining() {
     return Math.max(0, this.delays.length - this.used);
   }
+  /** Consume a retry slot before waiting so cancellations cannot permit unlimited retries. */
   async next(signal: AbortSignal, report: (attempt: number, waitMs: number) => void) {
     if (!this.remaining || signal.aborted) return false;
     const wait = this.delays[this.used++];

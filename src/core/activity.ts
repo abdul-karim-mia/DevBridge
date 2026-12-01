@@ -120,6 +120,7 @@ function jobId(result: unknown): string | undefined {
     } catch {}
   }
 }
+/** Bounded, session-only audit history. Metadata and redacted payloads are retained separately for on-demand inspection. */
 export class ActivityManager {
   private records: ActivityRecord[] = [];
   private sequence = 0;
@@ -130,6 +131,7 @@ export class ActivityManager {
   get capturing() {
     return this.capture;
   }
+  /** Disabling capture discards payloads but preserves operation metadata. */
   setCapture(enabled: boolean) {
     this.capture = enabled;
     if (!enabled) {
@@ -143,6 +145,7 @@ export class ActivityManager {
     }
     this.changed();
   }
+  /** Prefer evicting completed calls so running operations remain inspectable. */
   private insert(r: ActivityRecord) {
     this.records.unshift(r);
     if (this.records.length > 100) {
@@ -180,6 +183,7 @@ export class ActivityManager {
     this.insert(record);
     return record;
   }
+  /** Create a trace handle covering the tool-call lifecycle from dispatch through completion. */
   begin(
     agentId: string,
     agent: string,

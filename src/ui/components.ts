@@ -104,6 +104,7 @@ export function keyed<T extends HTMLElement>(node: T, key: string) {
 }
 let iconSequence = 0;
 const iconTemplates = new Map<string, SVGElement>();
+/** Clone a bundled SVG template and namespace brand definition IDs to avoid collisions. */
 export function glyph(name: string) {
   const asset = assets[name] || assets.custom;
   const n = keyed(el('span', 'glyph' + (asset.brand ? ' brand-glyph' : '')), 'icon-' + name);
@@ -161,6 +162,7 @@ export function clientGlyph(value: string) {
                 : 'custom',
   );
 }
+/** Render keyboard-focusable choices with explicit selected states. */
 export function segments<T extends string>(
   label: string,
   options: readonly T[],

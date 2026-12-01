@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+/** Probe without a credential. HTTP 401 with the expected instance header confirms the route reaches this gateway; the deadline includes retries. */
 export async function verifyEndpoint(
   endpoint: string,
   instance: string,

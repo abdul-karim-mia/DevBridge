@@ -26,6 +26,7 @@ type LegacySession = {
   timer?: ReturnType<typeof setTimeout>;
   keepAlive?: ReturnType<typeof setInterval>;
 };
+/** Own the authenticated loopback HTTP gateway and MCP transports; public tunnels are managed separately. */
 export class Gateway {
   private server?: Server;
   private pending = 0;
@@ -90,6 +91,7 @@ export class Gateway {
     }
     return (server.address() as AddressInfo).port;
   }
+  /** Cancel scheduled and active requests associated with a credential. */
   cancelOwner(owner: string) {
     for (const [controller, id] of this.requests) if (id === owner) controller.abort();
     this.scheduler.cancel(owner);
@@ -125,6 +127,7 @@ export class Gateway {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   }
+  /** Apply transport and credential checks before dispatching modern MCP traffic. */
   private async handle(req: IncomingMessage, res: ServerResponse) {
     if (this.stopped) {
       res.writeHead(503).end();
@@ -254,6 +257,7 @@ export class Gateway {
       await mcp.close().catch(() => {});
     }
   }
+  /** Register the compact public tools and route validated operations through the registry. */
   private makeMcp(
     agent: Agent,
     controller: AbortController,
@@ -497,6 +501,7 @@ export class Gateway {
     session.controller.abort();
     void session.mcp.close().catch(() => {});
   }
+  /** Handle optional legacy SSE with separate stream and message-session authorization. */
   private async handleLegacy(agent: Agent, req: IncomingMessage, res: ServerResponse) {
     if (req.url === '/sse') {
       if (req.method !== 'GET') {

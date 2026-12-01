@@ -17,6 +17,7 @@ type Waiting = {
   cancel: () => void;
   timer: ReturnType<typeof setTimeout>;
 };
+/** Bound total and per-owner concurrency and queue size; rotate eligible owners to reduce monopolization. */
 export class Scheduler {
   private queue: Waiting[] = [];
   private active = new Map<string, number>();
@@ -31,6 +32,7 @@ export class Scheduler {
   get stats() {
     return { active: this.total, queued: this.queue.length };
   }
+  /** Reject excess queued work and release capacity in finally regardless of outcome. */
   run<T>(owner: string, signal: AbortSignal, work: () => Promise<T> | T): Promise<T> {
     if (this.closed || signal.aborted) return Promise.reject(Error('Request cancelled'));
     if (
@@ -87,6 +89,7 @@ export class Scheduler {
       this.drain();
     });
   }
+  /** Prefer an eligible owner other than the last scheduled owner, while permitting single-owner progress. */
   private drain() {
     while (!this.closed && this.total < this.limits.global) {
       const eligible = (owner: string) => (this.active.get(owner) || 0) < this.limits.perAgent;

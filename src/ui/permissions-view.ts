@@ -31,6 +31,7 @@ export function permissionState(s: Summary): PermissionState {
   }
   return { rules, shell: s.shellPermission || 'ask' };
 }
+/** Keep defaults and workspace-wide shell policy distinct; disable saving stale or unchanged drafts. */
 export function permissionEditor(s: Summary, p: PermissionEditor) {
   const root = section('Default permissions'),
     stale = !samePermissions(p.base, permissionState(s)),

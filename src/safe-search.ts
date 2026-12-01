@@ -60,6 +60,7 @@ if(pattern) parentPort.on('message',({lines,limit})=>{
 });
 `;
 let workers = 0;
+/** Run caller-provided regular expressions in resource-limited workers to bound expensive matches. */
 export class RegexSearch {
   private worker: Worker;
   private closed = false;

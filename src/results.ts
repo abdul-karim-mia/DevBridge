@@ -9,6 +9,7 @@ interface Stored {
 }
 const MAX_TOTAL = 4_000_000,
   MAX_ITEM = 500_000;
+/** Bounded, expiring response pages scoped to their originating owner. */
 export class Results {
   private items = new Map<string, Stored>();
   private size = 0;
@@ -28,6 +29,7 @@ export class Results {
   serialize(value: unknown) {
     return JSON.stringify(value ?? null, (_key, v) => (typeof v === 'string' ? redact(v) : v));
   }
+  /** Store oversized serialized results under a short-lived ID, evicting old entries to enforce limits. */
   format(owner: string, operation: string, value: unknown, max: number) {
     const text = this.serialize(value);
     if (text.length <= max) return text;
@@ -55,6 +57,7 @@ export class Results {
     if (!item || item.owner !== owner) throw Error('Result unavailable or expired');
     return item.operation;
   }
+  /** Validate ownership and expiration before returning a slice that fits the serialized response budget. */
   page(owner: string, id: string, offset: number, max: number) {
     this.operation(owner, id);
     const item = this.items.get(id)!;

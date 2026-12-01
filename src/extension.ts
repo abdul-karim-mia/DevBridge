@@ -129,12 +129,14 @@ class Controller {
     );
     context.subscriptions.push(this.log, this.sidebar);
   }
+  /** Restore validated credential digests and grants, discarding invalid or expired entries. */
   private loadPersistedAgents() {
     const saved = this.context.workspaceState.get<unknown>('persistedAgents', []);
     this.agents = parsePersistedAgents(saved);
     for (const agent of this.agents) this.scheduleExpiry(agent);
     if (Array.isArray(saved) && this.agents.length !== saved.length) void this.saveAgents();
   }
+  /** Persist credential metadata through workspace state, never raw issued tokens. */
   private saveAgents() {
     return this.context.workspaceState.update(
       'persistedAgents',
@@ -143,6 +145,7 @@ class Controller {
       ),
     );
   }
+  /** Schedule credential expiration and invalidate associated work. */
   private scheduleExpiry(agent: Agent) {
     clearTimeout(this.expiryTimers.get(agent.id));
     this.expiryTimers.delete(agent.id);
@@ -171,6 +174,7 @@ class Controller {
     }
     return map[id];
   }
+  /** Invalidate grants when a workspace registration is removed and recreated. */
   private rotateRootGeneration(id: string) {
     const map = {
       ...this.context.workspaceState.get<Record<string, string>>('rootGenerations', {}),
@@ -178,6 +182,7 @@ class Controller {
     delete map[id];
     void this.context.workspaceState.update('rootGenerations', map);
   }
+  /** Build a local sidebar summary without transmitting raw credentials. */
   private snapshot(): Summary {
     const roots = this.router?.all() || [];
     const workspaces = this.joined
@@ -351,6 +356,7 @@ class Controller {
       void this.presentApproval();
     }, 150);
   }
+  /** Present one pending review when no other local form is active. */
   private async presentApproval() {
     const entry = this.approvals.list().find((a) => !a.reviewing);
     if (!entry || this.presentingApproval) return;
@@ -426,6 +432,7 @@ class Controller {
     }
     if (action === 'agentRotate') await this.rotateAgent(agent);
   }
+  /** Invalidate current work and grant references when changing pause state. */
   private setPaused(agent: Agent, paused: boolean) {
     if (!this.agents.includes(agent)) return;
     agent.paused = paused;
@@ -436,6 +443,7 @@ class Controller {
     void this.saveAgents();
     this.render();
   }
+  /** Copy a replacement credential, invalidate the previous digest and preserve grants; handle persistence failure explicitly. */
   private async rotateAgent(agent: Agent) {
     const endpoint = this.endpoint;
     if (!endpoint || !this.router) throw Error('Connect before rotating credentials');
@@ -896,6 +904,7 @@ class Controller {
       ...(includeShell ? { shell: result.shellPermission as Decision } : {}),
     };
   }
+  /** Reject stale drafts and persist defaults separately from the workspace-wide shell rule. Existing grants are not overwritten. */
   private async savePermissionState(base: PermissionState, next: PermissionState) {
     if (this.busy || this.shutdown || this.reconnectAbort)
       throw Error('Wait for the connection operation to finish');
@@ -942,6 +951,7 @@ class Controller {
     await this.disconnect();
     return this.connect();
   }
+  /** Coordinate trusted-root selection, provider startup, endpoint verification and MCP probing before enabling access. */
   async connect(recovery?: RecoveryPlan) {
     if (this.shutdown) await this.shutdown;
     if (this.endpoint || this.busy || this.joined || (this.reconnectAbort && !recovery)) return;
@@ -1305,6 +1315,7 @@ class Controller {
       ...['cloudflaredPath', 'ngrokPath'].map((k) => c.inspect(k)?.globalValue),
     ]);
   }
+  /** Check that a recovery plan still matches current configuration and scope. */
   private matchesRecovery(plan: RecoveryPlan) {
     return (
       vscode.workspace.isTrusted &&
@@ -1317,6 +1328,7 @@ class Controller {
       )
     );
   }
+  /** Distinguish unexpected provider exit from intentional shutdown and superseded ownership. */
   private async onTunnelExit(gateway: Gateway, superseded = false) {
     if (this.gateway !== gateway) return;
     if (superseded) {
@@ -1390,6 +1402,7 @@ class Controller {
       this.render();
     }
   }
+  /** Periodically verify endpoint identity, with slower polling when idle. */
   private startHealthMonitor(gateway: Gateway, endpoint: string) {
     this.stopHealthMonitor();
     const controller = new AbortController();
@@ -1506,6 +1519,7 @@ class Controller {
     router.add({ id, name, workspace, registry, kind, peerId }, this.getRootGeneration(id));
     return id;
   }
+  /** Remove a registered root and invalidate associated owner-scoped state. */
   private removeRoot(id: string) {
     if (!this.router) return;
     for (const agent of this.agents) {
@@ -1635,6 +1649,7 @@ class Controller {
       'Window pairing code copied. In another VS Code window, choose Join existing gateway and paste within 3 minutes.';
     this.render();
   }
+  /** Validate peer root identity and overlap; obtain local consent before registration. */
   private async authorizePeer(router: WorkspaceRouter, peer: WindowPeer) {
     if (this.router !== router || !this.endpoint || !peer.alive) return false;
     const offered: { item: RootOffer; workspace: Workspace }[] = [];
@@ -1811,6 +1826,7 @@ class Controller {
       this.render();
     }
   }
+  /** Accept only current root grants and enforce the credential limit. */
   private registerAgent(agent: Agent) {
     if (!this.router || !this.gateway || !agent.workspaces) throw Error('No authorized workspace');
     if (this.agents.length >= 32) throw Error('Agent credential limit reached');
@@ -1824,6 +1840,7 @@ class Controller {
     void this.saveAgents();
     this.render();
   }
+  /** Issue a credential after local client, workspace and lifetime selection; copy rather than display the secret. */
   async addAgent() {
     const router = this.router;
     if (!this.endpoint || !router) return;
@@ -1991,6 +2008,7 @@ class Controller {
           : 'MCP JSON configuration copied. Paste into your client configuration.';
     this.render();
   }
+  /** Invalidate the credential and cancel pending approvals, queued work and tracked jobs. */
   private revoke(agent: Agent) {
     this.approvals.cancelAgent(agent.id);
     this.activityManager.forget(agent.id);
@@ -2021,6 +2039,7 @@ class Controller {
     this.notice = 'All agent credentials revoked.';
     this.render();
   }
+  /** Handle local credential management without exposing remote administration. */
   async manageAgents(selectedAgent?: Agent) {
     const options = [
       ...(this.endpoint && this.router
@@ -2251,6 +2270,7 @@ class Controller {
     });
     return roots.find((root) => root.id === result?.root);
   }
+  /** Save overrides only if the agent, root and original grant remain current. */
   private async operationPermissions(agent: Agent) {
     const root = await this.chooseAgentRoot(agent);
     if (!root) return;
@@ -2351,6 +2371,7 @@ class Controller {
       this.render();
     }
   }
+  /** Cancel work and await tunnel, HTTP, peer and job cleanup. Saved digests survive disconnect. */
   private async closeGateway(preserveRecovery = false) {
     if (!preserveRecovery) {
       this.reconnectAbort?.abort();

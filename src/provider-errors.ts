@@ -19,6 +19,7 @@ export class ProviderFailure extends Error {
     this.name = 'ProviderFailure';
   }
 }
+/** Classify provider diagnostics without returning arbitrary raw tunnel logs. */
 export function providerFailure(
   provider: Provider,
   output: string,

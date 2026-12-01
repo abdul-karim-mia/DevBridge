@@ -129,6 +129,7 @@ try{
 `);
   },
 };
+/** Track Windows ngrok ownership by process creation time and unique marker rather than executable name alone. */
 export class NgrokLeases {
   constructor(
     private directory: string,
@@ -157,6 +158,7 @@ export class NgrokLeases {
       throw e;
     }
   }
+  /** Explicit Connect may replace a live recorded owner; unattended recovery cannot. */
   async reclaim(signal?: AbortSignal, takeover = false) {
     await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
     const entries = (await fs.readdir(this.directory)).filter((n) =>
@@ -268,6 +270,7 @@ export async function retryDomainConflict<T>(
 
 const domainInventoryScript =
   'function Get-DomainProcess($p) {\n  if($p.Name -ne \'ngrok.exe\'){return}\n  $c=$p.CommandLine\n  if(!$c){return}\n  if($c -notmatch \'^(?:"[^"]+"|\\S+)\\s+http\\s+"?http://127\\.0\\.0\\.1:(\\d{1,5})"?(?:\\s|$)\'){return}\n  $port=[int]$Matches[1]\n  if($port -lt 1 -or $port -gt 65535){return}\n  if($c -notmatch \'(?:^|\\s)--url(?:=|\\s+)"?https://([a-zA-Z0-9.-]+)/?"?(?:\\s|$)\'){return}\n  $domain=$Matches[1].ToLowerInvariant()\n  if($domain -ne $wanted){return}\n  @{pid=[int64]$p.ProcessId;birth=$p.CreationDate.ToUniversalTime().Ticks.ToString();domain=$domain;port=$port;marked=($c -match \'(?:^|\\s)--metadata(?:=|\\s+)"?devbridge-[a-f0-9]{32}"?(?:\\s|$)\')}\n}';
+/** Return sanitized process identities for supported local tunnel commands claiming the exact hostname. */
 export async function findDomainProcesses(domain: string): Promise<DomainProcess[]> {
   const name = normalizeDomain(domain);
   if (!name || !/^[a-z0-9.-]+$/.test(name)) return [];
@@ -313,6 +316,7 @@ try{
 `,
   );
 }
+/** Require local consent before stopping an untracked matching endpoint; verify exit before retrying. */
 export async function recoverDomainConflict(
   domain: string,
   confirm: (targets: DomainProcess[]) => Promise<boolean>,

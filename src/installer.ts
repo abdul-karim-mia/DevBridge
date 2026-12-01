@@ -30,6 +30,7 @@ export async function executableAvailable(executable: string) {
     return false;
   }
 }
+/** Validate provider download asset and checksum metadata before use. */
 export function verifiedAsset(assets: unknown, name: string) {
   if (!Array.isArray(assets)) throw Error('Invalid release metadata');
   const a = assets.find((a) => a && a.name === name);
@@ -51,6 +52,7 @@ export function verifiedAsset(assets: unknown, name: string) {
     digest: (a.digest as string).slice(7).toLowerCase(),
   };
 }
+/** Install the supported Cloudflare binary through the managed path. */
 export async function installCloudflared(directory: string, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(120000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;

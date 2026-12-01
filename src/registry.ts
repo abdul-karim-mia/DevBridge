@@ -730,12 +730,14 @@ export class Registry {
       true,
     );
   }
+  /** Fold path case on Windows and macOS to coordinate common case-insensitive filesystems. */
   private lockKey(target: string) {
     return ['win32', 'darwin'].includes(process.platform) ? target.toLowerCase() : target;
   }
   catalog() {
     return [...this.operations].map(([id, o]) => ({ id, group: o.group, forceAsk: !!o.forceAsk }));
   }
+  /** Apply hard group blocks first, then overrides and mandatory review. A separate shell policy cannot be weakened by an Allow override. */
   private decision(agent: Agent, id: string, op: Operation): Decision {
     const base = agent.rules[op.group];
     const rule = base === 'block' ? 'block' : (agent.overrides?.[id] ?? base);
@@ -750,6 +752,7 @@ export class Registry {
     if (id.startsWith('job.') && !agent.overrides?.[id]) return 'allow';
     return rule;
   }
+  /** Expose only currently available operations; detailed schemas are returned on demand. */
   discover(agent: Agent, query = '', operation?: string, offset = 0) {
     const candidates = [...this.operations].filter(
       ([id, o]) =>
@@ -765,6 +768,7 @@ export class Registry {
       ...(operation ? { schema: z.toJSONSchema(o.schema) } : {}),
     }));
   }
+  /** Validate arguments and permissions; recheck access after approval and inside the resource lock before side effects. */
   async invoke(agent: Agent, category: Category, id: string, args: unknown, signal?: AbortSignal) {
     const started = Date.now();
     let status = 'error';
@@ -826,6 +830,7 @@ export class Registry {
     }
   }
 }
+/** Map common failures to machine-readable categories for recovery. */
 export function errorTag(e: unknown): string {
   if (e instanceof z.ZodError) return 'invalid-args';
   const msg = e instanceof Error ? e.message : '';

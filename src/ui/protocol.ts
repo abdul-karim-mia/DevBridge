@@ -215,6 +215,7 @@ export function visible(field: Field, values: Values) {
     )
   );
 }
+/** Validate known fields and allowed values. Hidden conditional fields revert to initial values instead of trusting submitted hidden data. */
 export function validateForm(form: Form, raw: Values): Values {
   const keys = new Set(form.fields.map((f) => f.key));
   if (Object.keys(raw).some((k) => !keys.has(k))) throw Error('Unknown form field');

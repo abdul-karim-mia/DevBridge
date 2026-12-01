@@ -22,6 +22,7 @@ export interface Root {
   peerId?: string;
   generation?: string;
 }
+/** Derive a stable identifier from the normalized workspace path. */
 export function rootId(root: string) {
   return createHash('sha256')
     .update(process.platform === 'win32' ? root.toLowerCase() : root)
@@ -35,6 +36,7 @@ export function overlaps(a: string, b: string) {
   };
   return inside(a, b) || inside(b, a);
 }
+/** Route calls through explicit workspace grants and registration generations. */
 export class WorkspaceRouter {
   private roots = new Map<string, Root>();
   constructor(
@@ -78,6 +80,7 @@ export class WorkspaceRouter {
       )
       .map((r) => ({ id: r.id, name: r.name.slice(0, 100), kind: r.kind || 'editor' }));
   }
+  /** Select an authorized root and bind work to the exact grant object and generation. */
   resolve(agent: Agent, id?: string) {
     const allowed = this.list(agent);
     const selected = id ?? (allowed.length === 1 ? allowed[0].id : undefined);
@@ -95,6 +98,7 @@ export class WorkspaceRouter {
     };
     return { root, scoped };
   }
+  /** Check grant identity as well as root generation so replaced grants cannot authorize stale work. */
   isActive(agent: Agent) {
     const scope = (agent as ScopedAgent).scope;
     return (
@@ -134,6 +138,7 @@ export class WorkspaceRouter {
     }
     return root.registry.discover(scoped, query, operation, offset);
   }
+  /** Dispatch in the resolved scope and recheck it before returning the result. */
   async call(
     agent: Agent,
     category: Parameters<Registry['invoke']>[1],
@@ -167,6 +172,7 @@ export class WorkspaceRouter {
   catalog(id: string) {
     return this.roots.get(id)?.registry.catalog() || [];
   }
+  /** Remove owner-scoped state for the specified root or all roots. */
   clearOwner(agent: Agent, id?: string) {
     for (const root of this.all()) {
       if (id && root.id !== id) continue;
