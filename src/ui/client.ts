@@ -2,6 +2,7 @@
 import type { Inspection, ActivityViewState } from './activity-view';
 import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from './components';
 import { mount } from './reconcile';
+import { createPopup, reviewContent, copyControls } from './popup';
 import { permissionState, samePermissions } from './permissions-view';
 import type { PermissionState } from './protocol';
 import { pages, renderView, type Page } from './views';
@@ -41,6 +42,8 @@ let frozen: Summary['records'] | undefined,
   localMessage = '',
   submitButton: HTMLButtonElement | undefined,
   formDeadline: HTMLElement | undefined;
+let activePopup: HTMLDialogElement | undefined;
+let previousFocus: HTMLElement | undefined;
 function requestInspection() {
   if (selected !== 'Activity' || form || !selectionDetail || document.hidden) return;
   const item = selectionDetail;
@@ -109,7 +112,10 @@ function tickDeadline() {
   if (!formDeadline || !form?.expiresAt) return;
   const seconds = Math.max(0, Math.ceil((form.expiresAt - Date.now()) / 1000));
   formDeadline.textContent =
-    'Expires in ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    seconds === 0
+      ? 'Request expired'
+      : 'Expires in ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  if (seconds === 0 && submitButton) submitButton.disabled = true;
 }
 setInterval(() => {
   tickDeadline();
@@ -296,19 +302,33 @@ function overview() {
 function renderForm(f: FormRequest) {
   currentForm = f.id;
   draft = structuredClone(f.initial);
-  const page = keyed(el('div', 'page form-page'), 'form-' + f.id);
-  const back = button(
-    f.cancelLabel || '‹ Back',
-    () => api.postMessage({ type: 'cancel', id: f.id }),
-    f.cancelLabel ? 'small destructive' : 'back',
+  if (activePopup) {
+    activePopup.close();
+    activePopup.remove();
+  } else
+    previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  const cancel = () => api.postMessage({ type: 'cancel', id: f.id });
+  const popup = createPopup(
+    f,
+    cancel,
+    state?.connected || state?.busy
+      ? {
+          label: state.busy ? 'Cancel connection' : 'Disconnect',
+          run: () => action('disconnect'),
+        }
+      : undefined,
   );
-  page.append(back, heading(f.title, f.description));
-  formDeadline = el('p', 'muted form-deadline');
-  if (f.expiresAt) {
-    page.append(formDeadline);
-    tickDeadline();
-  }
+  const page = popup.content;
+  formDeadline = popup.deadline;
+  if (f.review) page.append(reviewContent(f.review));
   if (f.detail) page.append(el('pre', 'review', f.detail));
+  if (f.copyActions?.length)
+    page.append(
+      copyControls(f, (key) => {
+        api.postMessage({ type: 'copyForm', id: f.id, key });
+      }),
+    );
   if (f.entries) {
     const entries = section('Recent activity');
     for (const entry of f.entries) entries.append(el('div', 'event', entry));
@@ -332,6 +352,10 @@ function renderForm(f: FormRequest) {
           (f.filterFields === true && !!filter && !field.label.toLowerCase().includes(filter));
         c.sync();
       }
+    }
+    if (f.kind === 'oauth-approval' && submitButton && !submitButton.hasAttribute('aria-busy')) {
+      submitButton.disabled =
+        draft.matches !== true || (f.expiresAt !== undefined && f.expiresAt <= Date.now());
     }
   };
   const update = (field: Field, value: Value) => {
@@ -534,30 +558,25 @@ function renderForm(f: FormRequest) {
   const submit = el('button', f.danger ? 'danger' : 'primary', f.submit);
   submitButton = submit;
   submit.type = 'submit';
-  const actions = el('div', 'form-actions');
-  actions.append(submit);
-  body.append(actions);
+  body.id = 'popup-form';
+  submit.setAttribute('form', body.id);
+  popup.controls.append(submit);
   body.addEventListener('submit', (event) => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || (f.expiresAt !== undefined && f.expiresAt <= Date.now())) return;
     submit.disabled = true;
     submit.textContent = 'Working...';
     submit.setAttribute('aria-busy', 'true');
     api.postMessage({ type: 'submit', id: f.id, values: draft });
   });
   page.append(body);
-  if (state?.connected || state?.busy)
-    page.append(
-      button(
-        state.busy ? 'Cancel connection' : 'Disconnect',
-        () => action('disconnect'),
-        'secondary',
-      ),
-    );
-  app.replaceChildren(page);
+  activePopup = popup.dialog;
+  document.body.append(activePopup);
+  app.inert = true;
   sync();
-  back.focus();
-  window.scrollTo(0, 0);
+  activePopup.showModal();
+  popup.deny.focus();
+  tickDeadline();
 }
 /** Drop selections and frozen previews no longer retained by the host. */
 function checkSelection() {
@@ -590,11 +609,19 @@ window.addEventListener('message', (event) => {
     if (!form) overview();
     return;
   }
+  if (message.type === 'formCopied' && form && message.id === currentForm) {
+    const label = form.copyActions?.find((a) => a.key === message.key)?.label;
+    const status = activePopup?.querySelector('.popup-copy-status');
+    if (label && status) status.textContent = label + ' copied to clipboard.';
+    return;
+  }
   if (message.type === 'formError' && message.id === currentForm && error) {
     error.textContent = message.message;
     error.hidden = false;
     if (submitButton && form) {
-      submitButton.disabled = false;
+      submitButton.disabled =
+        (form.kind === 'oauth-approval' && draft.matches !== true) ||
+        (form.expiresAt !== undefined && form.expiresAt <= Date.now());
       submitButton.textContent = form.submit;
       submitButton.removeAttribute('aria-busy');
     }
@@ -635,7 +662,17 @@ window.addEventListener('message', (event) => {
     error = undefined;
     submitButton = undefined;
     formDeadline = undefined;
+    const wasOpen = !!activePopup;
+    activePopup?.close();
+    activePopup?.remove();
+    activePopup = undefined;
+    app.inert = false;
     overview();
+    if (wasOpen) {
+      if (previousFocus?.isConnected) previousFocus.focus();
+      else app.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+      previousFocus = undefined;
+    }
   }
 });
 api.postMessage({ type: 'ready' });

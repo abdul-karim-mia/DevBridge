@@ -135,3 +135,28 @@ test('hidden conditional fields skip validation and new actions are accepted', (
   assert.equal(inbound.safeParse({ type: 'action', action: 'revokeAll' }).success, true);
   assert.equal(inbound.safeParse({ type: 'action', action: 'copyEndpoint' }).success, true);
 });
+
+test('OAuth review requires an explicit comparison acknowledgement and rejects injected grants', () => {
+  const form = {
+    title: 'Authorize connection',
+    kind: 'oauth-approval' as const,
+    fields: [{ key: 'matches', label: 'Codes match', kind: 'checkbox' as const, required: true }],
+    initial: { matches: false },
+    submit: 'Authorize',
+  };
+  assert.throws(() => validateForm(form, { matches: false }), /Codes match/);
+  assert.throws(() => validateForm(form, { matches: true, rules: 'allow' }), /Unknown form field/);
+  assert.equal(validateForm(form, { matches: true }).matches, true);
+});
+test('credential copy protocol allows only known actions bound to a request ID', () => {
+  const id = randomUUID();
+  for (const key of ['endpoint', 'clientId', 'clientSecret'])
+    assert.equal(inbound.safeParse({ type: 'copyForm', id, key }).success, true);
+  for (const msg of [
+    { type: 'copyForm', id: 'invalid', key: 'clientId' },
+    { type: 'copyForm', id, key: 'arbitrary' },
+    { type: 'copyForm', id, key: 'clientSecret', value: 'injected' },
+    { type: 'copyForm', id, key: 'endpoint', path: 'injected' },
+  ])
+    assert.equal(inbound.safeParse(msg).success, false);
+});

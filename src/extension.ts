@@ -2160,30 +2160,46 @@ class Controller {
         profile,
         method as Registration,
         async (info) => {
-          const permitted = await vscode.window.showWarningMessage(
-            'Authorize ' + name + ' via OAuth?',
+          this.sidebar.dismissOAuthSetup();
+          const remaining = info.expiresAt - Date.now();
+          if (remaining <= 0) return;
+          const permitted = await this.sidebar.ask(
             {
-              modal: true,
-              detail:
-                'Compare code: ' +
-                info.comparison +
-                '\nCallback: ' +
-                info.redirect +
-                '\nWorkspaces: ' +
-                roots
-                  .filter((r) => ids.includes(r.id))
-                  .map((r) => r.name)
-                  .join(', ') +
-                '\nPermissions: ' +
-                groups.map((g) => labels[g] + ': ' + snapshot[g]).join(', ') +
-                '\nShell: ' +
-                shell +
-                '\nOnly approve if the browser comparison code matches. This OAuth grant survives restart at the same HTTPS URL until expiry or revocation.',
+              kind: 'oauth-approval',
+              title: 'Authorize connection',
+              description: 'Review this connection before granting access.',
+              review: {
+                client: webClients[profile].name,
+                agent: name,
+                comparison: info.comparison,
+                callback: info.redirect,
+                workspaces: roots.filter((r) => ids.includes(r.id)).map((r) => r.name),
+                permissions: [
+                  ...groups.map((g) => ({ label: labels[g], decision: snapshot[g] })),
+                  { label: 'Shell execution', decision: shell },
+                ],
+                lifetime: hours === 0 ? 'Until revoked' : hours + ' hours',
+                warning:
+                  shell === 'allow' && snapshot.execute !== 'block'
+                    ? 'Shell scripts can run with your OS permissions without individual review. Only authorize a trusted agent.'
+                    : undefined,
+              },
+              fields: [
+                {
+                  key: 'matches',
+                  label: 'I verified that the browser code matches.',
+                  kind: 'checkbox',
+                  required: true,
+                },
+              ],
+              initial: { matches: false },
+              submit: 'Authorize',
+              cancelLabel: 'Deny',
             },
-            'Authorize',
+            remaining,
           );
           if (
-            permitted !== 'Authorize' ||
+            !permitted ||
             this.oauth !== oauth ||
             this.endpoint !== endpoint ||
             this.router !== router ||
@@ -2207,35 +2223,54 @@ class Controller {
       this.notice =
         'OAuth pairing open for 15 minutes. MCP URL copied. ' + webClients[profile].instructions;
       this.render();
-      if (registered) {
-        // Copy individual values without displaying raw secrets in logs or persisted state.
-        const choices = [
-          'Copy client ID',
-          ...(registered.clientSecret ? ['Copy client secret'] : []),
-          'Copy MCP URL',
-          'Done',
-        ];
-        for (;;) {
-          const selected = await vscode.window.showQuickPick(choices, {
-            title: 'OAuth setup — ' + webClients[profile].name,
-            placeHolder: 'Copy each value into the web client',
-            ignoreFocusOut: true,
-          });
-          if (!selected || selected === 'Done' || this.oauth !== oauth) break;
-          await vscode.env.clipboard.writeText(
-            selected === 'Copy client ID'
-              ? registered.clientId
-              : selected === 'Copy client secret'
-                ? registered.clientSecret!
-                : endpoint,
-          );
-        }
-      } else
-        void vscode.window.showInformationMessage(
-          'MCP URL copied. ' +
-            webClients[profile].instructions +
-            ' Approve the matching comparison code in VS Code.',
-        );
+      await this.sidebar.ask(
+        {
+          kind: 'oauth-setup',
+          title: 'Connect ' + webClients[profile].name,
+          description: webClients[profile].instructions,
+          detail:
+            'The pairing window is open for 15 minutes. Complete the web client setup, then approve the matching verification code in DevBridge. Closing these instructions does not cancel the pairing window.',
+          copyActions: [
+            { key: 'endpoint', label: 'MCP URL', description: 'Paste into your web client.' },
+            ...(registered
+              ? [
+                  {
+                    key: 'clientId' as const,
+                    label: 'Client ID',
+                    description: 'Use the registered OAuth client ID.',
+                  },
+                ]
+              : []),
+            ...(registered?.clientSecret
+              ? [
+                  {
+                    key: 'clientSecret' as const,
+                    label: 'Client secret',
+                    description: 'Keep private. Paste only into the web client.',
+                  },
+                ]
+              : []),
+          ],
+          fields: [],
+          initial: {},
+          submit: 'Done',
+          cancelLabel: 'Close',
+        },
+        15 * 60_000,
+        undefined,
+        undefined,
+        async (key) => {
+          if (this.oauth !== oauth || this.endpoint !== endpoint) throw Error('Gateway changed');
+          const value =
+            key === 'endpoint'
+              ? endpoint
+              : key === 'clientId'
+                ? registered?.clientId
+                : registered?.clientSecret;
+          if (!value) throw Error('Value unavailable');
+          await vscode.env.clipboard.writeText(value);
+        },
+      );
       return;
     }
     const format = method as 'direct' | 'json' | 'bearer' | 'legacy';

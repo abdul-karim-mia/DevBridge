@@ -47,8 +47,23 @@ export interface Field {
   max?: number;
   when?: { key: string; values: string[] } | { key: string; values: string[] }[];
 }
+export const formCopyKeys = ['endpoint', 'clientId', 'clientSecret'] as const;
+export type FormCopyKey = (typeof formCopyKeys)[number];
+export interface OAuthReview {
+  client: string;
+  agent: string;
+  comparison: string;
+  callback: string;
+  workspaces: string[];
+  permissions: { label: string; decision: Decision }[];
+  lifetime: string;
+  warning?: string;
+}
 export interface Form {
+  kind?: 'form' | 'confirm' | 'operation' | 'oauth-approval' | 'oauth-setup';
   title: string;
+  review?: OAuthReview;
+  copyActions?: { key: FormCopyKey; label: string; description?: string }[];
   description?: string;
   detail?: string;
   entries?: string[];
@@ -206,6 +221,9 @@ export const inbound = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('cancel'), id: z.string().uuid() }).strict(),
+  z
+    .object({ type: z.literal('copyForm'), id: z.string().uuid(), key: z.enum(formCopyKeys) })
+    .strict(),
 ]);
 export function visible(field: Field, values: Values) {
   return (

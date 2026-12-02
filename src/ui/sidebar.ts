@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   Form,
   FormRequest,
+  FormCopyKey,
   Summary,
   Values,
   Action,
@@ -15,6 +16,8 @@ import {
 type Pending = {
   form: FormRequest;
   validate?: (values: Values) => void;
+  copy?: (key: FormCopyKey) => Promise<void>;
+  copying?: boolean;
   resolve: (value: Values | undefined) => void;
   timer: ReturnType<typeof setTimeout>;
   cleanup?: () => void;
@@ -161,11 +164,53 @@ export class Sidebar implements vscode.WebviewViewProvider {
       }
       return;
     }
+    if (msg.type === 'copyForm') {
+      const pending = this.pending;
+      if (
+        !this.visible ||
+        !pending ||
+        pending.form.id !== msg.id ||
+        pending.copying ||
+        !pending.copy ||
+        (pending.form.expiresAt ?? 0) <= Date.now() ||
+        !pending.form.copyActions?.some((a) => a.key === msg.key)
+      )
+        return;
+      pending.copying = true;
+      try {
+        await pending.copy(msg.key);
+        if (this.pending === pending)
+          void this.view?.webview.postMessage({ type: 'formCopied', id: msg.id, key: msg.key });
+      } catch {
+        if (this.pending === pending)
+          void this.view?.webview.postMessage({
+            type: 'formError',
+            id: msg.id,
+            message: 'Unable to copy this value.',
+          });
+      } finally {
+        pending.copying = false;
+      }
+      return;
+    }
     if (msg.type === 'submit' || msg.type === 'cancel') {
       const pending = this.pending;
       if (!pending || pending.form.id !== msg.id) return;
+      if ((pending.form.expiresAt ?? 0) <= Date.now()) {
+        this.finish();
+        return;
+      }
       if (msg.type === 'cancel') {
         this.finish();
+        return;
+      }
+      if (!this.visible) return;
+      if (pending.copying) {
+        void this.view?.webview.postMessage({
+          type: 'formError',
+          id: msg.id,
+          message: 'Finish copying the value before continuing.',
+        });
         return;
       }
       try {
@@ -266,14 +311,16 @@ export class Sidebar implements vscode.WebviewViewProvider {
     timeout = 120000,
     validate?: (values: Values) => void,
     signal?: AbortSignal,
+    copy?: (key: FormCopyKey) => Promise<void>,
   ): Promise<Values | undefined> {
-    if (this.disposed || this.pending || signal?.aborted) return undefined;
+    if (this.disposed || this.pending || signal?.aborted || timeout <= 0) return undefined;
     const id = randomUUID();
     const answer = new Promise<Values | undefined>((resolve) => {
       const abort = () => this.finishIf(id);
       this.pending = {
         form: { ...form, id, expiresAt: Date.now() + timeout },
         validate,
+        copy,
         resolve,
         timer: setTimeout(() => {
           this.report('Form expired. Open it again to continue.');
@@ -365,28 +412,21 @@ export class Sidebar implements vscode.WebviewViewProvider {
     );
     return result ? String(result.value) : undefined;
   }
+  /** An arriving OAuth request can replace its setup instructions, never an unrelated approval. */
+  dismissOAuthSetup() {
+    if (this.pending?.form.kind === 'oauth-setup') this.finish();
+  }
   async confirm(title: string, detail: string, submit: string, security = false) {
-    // Security-sensitive requests must remain visible even if the sidebar is closed or busy with another form.
-    if (security && (!this.visible || this.pending)) {
-      if (detail.length > 3800) {
-        if (this.pending) return false;
-        return !!(await this.ask({ title, detail, fields: [], initial: {}, submit, danger: true }));
-      }
-      const modalDetail = detail;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        return await Promise.race([
-          vscode.window
-            .showWarningMessage(title, { modal: true, detail: modalDetail }, submit)
-            .then((choice) => choice === submit),
-          new Promise<boolean>((resolve) => {
-            timer = setTimeout(() => resolve(false), 120000);
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    }
-    return !!(await this.ask({ title, detail, fields: [], initial: {}, submit, danger: security }));
+    // All prompts are request-bound; a concurrent prompt fails closed instead of stacking native dialogs.
+    return !!(await this.ask({
+      kind: 'confirm',
+      title,
+      detail,
+      fields: [],
+      initial: {},
+      submit,
+      danger: security,
+      cancelLabel: 'Cancel',
+    }));
   }
 }

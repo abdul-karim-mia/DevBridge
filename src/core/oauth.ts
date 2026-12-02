@@ -37,7 +37,13 @@ type Client = {
   method: Method;
   secret?: string;
 };
-type Approval = { clientId: string; name: string; redirect: string; comparison: string };
+type Approval = {
+  clientId: string;
+  name: string;
+  redirect: string;
+  comparison: string;
+  expiresAt: number;
+};
 type Pair = {
   profile: ClientProfile;
   mode: Registration;
@@ -149,7 +155,14 @@ const escape = (s: string) =>
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
   );
-function page(res: ServerResponse, title: string, detail: string, poll?: string) {
+/** The public page is deliberately scriptless; only the local popup can grant access. */
+function page(
+  res: ServerResponse,
+  title: string,
+  detail: string,
+  poll?: string,
+  comparison?: string,
+) {
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -161,11 +174,20 @@ function page(res: ServerResponse, title: string, detail: string, poll?: string)
   res.end(
     '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
       (poll ? '<meta http-equiv="refresh" content="2;url=' + escape(poll) + '">' : '') +
-      '<title>DevBridge authorization</title><style>body{font:16px system-ui;background:#161616;color:#eee;max-width:540px;margin:12vh auto;padding:24px}main{border:1px solid #444;border-radius:16px;padding:28px}p{color:#bbb;line-height:1.6}</style><main><small>DEVBRIDGE</small><h1>' +
+      '<title>DevBridge authorization</title><style>:root{color-scheme:light dark;--bg:#f4f5f7;--surface:#fff;--fg:#20252c;--muted:#56616d;--border:#cdd3db;--accent:#1769aa}@media(prefers-color-scheme:dark){:root{--bg:#181818;--surface:#232323;--fg:#eee;--muted:#b6b6b6;--border:#484848;--accent:#81b9e6}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;font:14px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--fg)}main{width:min(100%,420px);border:1px solid var(--border);border-radius:14px;background:var(--surface);box-shadow:0 12px 38px #0002;padding:24px}header{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:600;font-size:12px;letter-spacing:.04em}header svg{width:22px;height:22px;color:var(--accent)}h1{font-size:23px;line-height:1.3;margin:18px 0 10px}p{margin:0;color:var(--muted);overflow-wrap:anywhere}.code{display:grid;text-align:center;gap:8px;margin:20px 0;padding:16px 8px;border:1px solid var(--border);border-radius:9px;background:var(--bg)}.code small{color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-size:10px}.code strong{font:650 clamp(20px,7vw,30px)/1.3 ui-monospace,monospace;letter-spacing:.1em}.status{display:flex;align-items:center;gap:8px;font-size:12px;padding-top:16px;margin-top:18px;border-top:1px solid var(--border);color:var(--muted)}.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}@media(prefers-reduced-motion:no-preference){.dot{animation:blink 1.4s ease-in-out infinite}@keyframes blink{50%{opacity:.35}}}</style><main><header><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M13 18v2h6v2h-6a2 2 0 0 1-2-2v-2H8a4 4 0 0 1-4-4v-4h16v4a4 4 0 0 1-4 4zm3-12h3a1 1 0 0 1 1 1v2H4V7a1 1 0 0 1 1-1h3V2h2v4h4V2h2z"/></svg>DevBridge · OAuth</header><h1>' +
       escape(title) +
       '</h1><p>' +
       escape(detail) +
-      '</p></main></html>',
+      '</p>' +
+      (comparison
+        ? '<div class="code"><small>Verification code</small><strong>' +
+          escape(comparison) +
+          '</strong><p>Match this code in the DevBridge popup.</p></div>'
+        : '') +
+      (poll
+        ? '<div class="status" role="status"><span class="dot"></span>Waiting for local approval. This page updates automatically.</div>'
+        : '') +
+      '</main></html>',
   );
 }
 async function body(req: IncomingMessage, type: string) {
@@ -678,6 +700,7 @@ export class OAuthServer {
               name: webClients[client.profile].name,
               redirect,
               comparison,
+              expiresAt: request.expires,
             }),
           )
           .then((agent) => {
@@ -693,10 +716,9 @@ export class OAuthServer {
         page(
           res,
           'Approve in VS Code',
-          'Compare this code with the DevBridge authorization prompt: ' +
-            comparison +
-            '. Only approve if both codes match.',
+          'Return to VS Code and review the requested permissions. Only approve if the verification codes match.',
           '/oauth/pending?id=' + key,
+          comparison,
         );
       } else if (path === '/oauth/pending') {
         if (req.method !== 'GET') throw new OAuthError('invalid_request', 405);
@@ -710,8 +732,9 @@ export class OAuthServer {
           page(
             res,
             'Approve in VS Code',
-            'Comparison code: ' + r.comparison,
+            'Return to VS Code and review the requested permissions. Only approve if the verification codes match.',
             '/oauth/pending?id=' + key,
+            r.comparison,
           );
           return true;
         }
