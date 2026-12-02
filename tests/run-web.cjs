@@ -49,23 +49,60 @@ async function main() {
         if(walks.length){
           assert(walks.length===4,'four client walkthroughs');
           assert(getComputedStyle(document.querySelector('.client-jump')).display!=='none','client jump navigation visible');
+          assert(!document.querySelector('[data-walk-play],[data-walk-prev],[data-walk-next]'),'no playback controls');
+          const clock=window.__walkTest;
+          const sceneForStep=[0,1,1,2,3,4,5,6];
           for(const frame of walks){
-            const row=frame.closest('.client-walkthrough'),steps=[...row.querySelectorAll('[data-walk-select]')],prev=frame.querySelector('[data-walk-prev]'),next=frame.querySelector('[data-walk-next]'),play=frame.querySelector('[data-walk-play]');
-            assert(steps.length===4&&prev.disabled,'initial walkthrough state');
+            const row=frame.closest('.client-walkthrough'),steps=[...row.querySelectorAll('[data-walk-select]')];
+            assert(steps.length===8&&frame.querySelectorAll('.walk-scene').length===7,'complete walkthrough');
+            assert(frame.dataset.step==='0','initial walkthrough state');
             if(innerWidth<=860)assert(row.querySelector('.walk-copy-text').getBoundingClientRect().bottom<=frame.getBoundingClientRect().top,'mobile stacking');
-            for(let i=0;i<4;i++){steps[i].click();assert(frame.dataset.step===String(i)&&steps[i].getAttribute('aria-pressed')==='true','step selection');}
-            assert(next.disabled,'last step boundary');prev.click();assert(frame.dataset.step==='2','previous step');next.click();assert(frame.dataset.step==='3','next step');
-            if(!play.disabled){play.click();assert(frame.dataset.step==='0'&&play.getAttribute('aria-pressed')==='true','replay');play.click();assert(play.getAttribute('aria-pressed')==='false','pause');}
+            const stage=frame.querySelector('.walk-stage');stage.style.transition='none';
+            clock.visible(frame,true);
+            if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+              assert(frame.dataset.auto==='running','autoplay when visible');
+              for(let i=1;i<=8;i++){clock.tick();assert(frame.dataset.step===String(i%8),'automatic loop step '+i);}
+              row.dispatchEvent(new PointerEvent('pointerenter',{pointerType:'mouse'}));
+              assert(frame.dataset.auto==='held','hold on hover');clock.tick();assert(frame.dataset.step==='0','held step stable');
+              row.dispatchEvent(new PointerEvent('pointerleave',{pointerType:'mouse'}));
+              assert(frame.dataset.auto==='running','resume after hover');
+            }
+            clock.visible(frame,false);assert(frame.dataset.auto==='held','stop outside viewport');
+            for(let i=0;i<8;i++){
+              steps[i].click();
+              assert(frame.dataset.step===String(i)&&steps[i].getAttribute('aria-pressed')==='true','step selection');
+              const viewport=frame.querySelector('.walk-viewport').getBoundingClientRect();
+              const scene=frame.querySelector('.scene-'+sceneForStep[i]).getBoundingClientRect();
+              assert(Math.abs(viewport.left-scene.left)<2,'camera alignment');
+              const content=frame.querySelector('.scene-'+sceneForStep[i]+' .walk-scene-inner');
+              content.style.transition='none';
+              assert(content.getBoundingClientRect().bottom<=viewport.bottom+2,'camera content clipped: '+frame.dataset.walkthrough+' step '+i+' bottom '+content.getBoundingClientRect().bottom+' viewport '+viewport.bottom+' height '+content.getBoundingClientRect().height);
+            }
             steps[0].click();
           }
           assert(document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,'walkthrough overflow');
         }
         const search=document.querySelector('#tool-search');
+
         if(search){search.value='file.read';search.dispatchEvent(new Event('input'));assert(document.querySelectorAll('[data-tool]:not([hidden])').length===1,'tool filter');search.value='impossible-match';search.dispatchEvent(new Event('input'));assert(!document.querySelector('#tool-empty').hidden,'empty filter');search.value='';search.dispatchEvent(new Event('input'));assert(document.querySelectorAll('[data-tool]:not([hidden])').length===9,'restore tools');}
         const detail=document.querySelector('details');if(detail){detail.querySelector('summary').click();assert(detail.open,'FAQ expands');}
         parent.postMessage({page:location.pathname.split('/').pop(),pass:true,width:innerWidth},'*');
       }catch(e){parent.postMessage({page:location.pathname.split('/').pop(),pass:false,error:e.message,width:innerWidth},'*');}});</script>`;
-      await fs.writeFile(file, source.replace('</body>', probe + '</body>'));
+      // Deterministic playback clock: exercise every loop boundary without real-time waits.
+      // Geometry is still measured in the actual Chromium viewport.
+      const clock = `<script>(()=>{const observers=new Map(),timers=new Map();let id=10000;window.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(el){observers.set(el,this.cb)}};
+      const originalSet=window.setInterval.bind(window),originalClear=window.clearInterval.bind(window);
+      window.setInterval=(cb,ms,...args)=>{if(ms!==3500)return originalSet(cb,ms,...args);timers.set(++id,cb);return id};
+      window.clearInterval=n=>{if(!timers.delete(n))originalClear(n)};
+      window.__walkTest={visible:(el,v)=>observers.get(el)([{target:el,isIntersecting:v,intersectionRatio:v?1:0}]),tick:()=>[...timers.values()].forEach(cb=>cb())};
+      })()</script>`;
+      const fixtureSource =
+        page === 'guide.html'
+          ? source
+              .replace('<script src="assets/site.js"', clock + '<script src="assets/site.js"')
+              .replaceAll('loading="lazy"', 'loading="eager"')
+          : source;
+      await fs.writeFile(file, fixtureSource.replace('</body>', probe + '</body>'));
     }
     for (const width of [320, 360, 480, 768, 1024, 1440, 1920]) {
       const wrapper = path.join(temp, 'fixture.html');

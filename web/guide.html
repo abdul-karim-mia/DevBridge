@@ -135,45 +135,49 @@
           <span class="eyebrow">CLIENT CONNECTIONS / VISUAL GUIDE</span>
           <h2>Connect your AI client</h2>
           <p class="lead compact">
-            Four connection formats, one local control center. Follow each step or play the animated
-            walkthrough.
+            From VS Code to the first successful tool call. Each guide loops automatically when
+            visible.
           </p>
           <p>
-            These HTML/CSS illustrations follow the DevBridge form. Destination client screens are
-            examples, not screenshots. Check that your client supports the required remote MCP
-            format.
+            Hover over a guide or focus its instructions to hold the current step. Select any step
+            to inspect it. Reduced-motion mode keeps the guide still. These are illustrated
+            workflows, not live connections.
           </p>
         </div>
         <nav class="client-jump" aria-label="Client walkthroughs">
           <a href="#connect-claude"
-            ><img src="assets/claude.svg" alt="" width="24" height="24" />Claude</a
+            ><img src="assets/claude.svg" alt="" width="24" height="24" loading="lazy" />Claude</a
           ><a href="#connect-gemini"
-            ><img src="assets/gemini.svg" alt="" width="24" height="24" />Gemini</a
+            ><img src="assets/gemini.svg" alt="" width="24" height="24" loading="lazy" />Gemini</a
           ><a href="#connect-chatgpt"
-            ><img src="assets/chatgpt.svg" alt="" width="24" height="24" />ChatGPT</a
+            ><img src="assets/chatgpt.svg" alt="" width="24" height="24" loading="lazy" />ChatGPT</a
           ><a href="#connect-other"
-            ><img src="assets/custom.svg" alt="" width="24" height="24" />Other MCP clients</a
+            ><img src="assets/custom.svg" alt="" width="24" height="24" loading="lazy" />Other MCP
+            clients</a
           >
         </nav>
         <article id="connect-claude" class="client-walkthrough">
           <div class="walk-copy-text">
             <div class="walk-identity">
-              <img src="assets/claude.svg" alt="" width="36" height="36" /><span class="eyebrow"
+              <img src="assets/claude.svg" alt="" width="36" height="36" loading="lazy" /><span
+                class="eyebrow"
                 >Bearer JSON</span
               >
             </div>
             <h3>Connect Claude</h3>
             <p>
-              Connect using a remote MCP configuration with an Authorization header. Choose a
-              Claude-compatible client that supports this configuration format.
+              Use the Claude Code HTTP MCP transport with the Bearer credential issued by DevBridge.
             </p>
             <ol class="walk-steps">
               <li>
                 <button type="button" data-walk-select="0" aria-pressed="true">
                   <span class="walk-num">01</span
                   ><span
-                    ><strong>Select Claude</strong
-                    ><small>Open Connect agent in DevBridge and select the Claude tab.</small></span
+                    ><strong>Connect gateway</strong
+                    ><small
+                      >Open the trusted workspace in VS Code. In DevBridge, choose a provider and
+                      connect. Wait for verified Online status.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -181,11 +185,8 @@
                 <button type="button" data-walk-select="1" aria-pressed="false">
                   <span class="walk-num">02</span
                   ><span
-                    ><strong>Scope the credential</strong
-                    ><small
-                      >Select the workspace, choose a timed lifetime, and acknowledge the privacy
-                      warning.</small
-                    ></span
+                    ><strong>Choose Claude</strong
+                    ><small>Open Connect agent and select the Claude tab.</small></span
                   >
                 </button>
               </li>
@@ -193,8 +194,11 @@
                 <button type="button" data-walk-select="2" aria-pressed="false">
                   <span class="walk-num">03</span
                   ><span
-                    ><strong>Create & copy</strong
-                    ><small>Copy the generated MCP JSON to your clipboard.</small></span
+                    ><strong>Grant access</strong
+                    ><small
+                      >Select the workspace and a credential lifetime. Acknowledge the privacy
+                      warning.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -202,83 +206,198 @@
                 <button type="button" data-walk-select="3" aria-pressed="false">
                   <span class="walk-num">04</span
                   ><span
-                    ><strong>Configure your client</strong
+                    ><strong>Create &amp; copy</strong
+                    ><small>Copy the MCP JSON; never share it.</small></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="4" aria-pressed="false">
+                  <span class="walk-num">05</span
+                  ><span
+                    ><strong>Configure Claude Code</strong
                     ><small
-                      >Use the JSON in a compatible remote MCP configuration. Keep the Bearer header
-                      intact.</small
+                      >Add "type": "http" to the devbridge entry in the copied JSON. Merge it into
+                      your private MCP configuration; do not commit credentials to Git.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="5" aria-pressed="false">
+                  <span class="walk-num">06</span
+                  ><span
+                    ><strong>Connect the client</strong
+                    ><small
+                      >Open Claude Code, approve the server if prompted, and check /mcp for its
+                      connection status.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="6" aria-pressed="false">
+                  <span class="walk-num">07</span
+                  ><span
+                    ><strong>Try a read-only request</strong
+                    ><small
+                      >Ask the client to list authorized workspaces using DevBridge’s context tool
+                      with workspace.list. Approve the request if prompted.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="7" aria-pressed="false">
+                  <span class="walk-num">08</span
+                  ><span
+                    ><strong>Verify in DevBridge</strong
+                    ><small
+                      >Open Activity and check the workspace.list result. The example below shows a
+                      successful call; actual results depend on your permissions.</small
                     ></span
                   >
                 </button>
               </li>
             </ol>
+            <a class="text-link" href="https://code.claude.com/docs/en/mcp"
+              >Claude Code connection documentation ↗</a
+            >
           </div>
           <div class="walkthrough-frame" data-walkthrough="claude" data-step="0">
             <div class="walk-window">
-              <span class="walk-dots" aria-hidden="true"><i></i><i></i><i></i></span
-              ><span>DevBridge / Connect agent</span><span class="walk-sample">ILLUSTRATION</span>
+              <span class="walk-dots"><i></i><i></i><i></i></span
+              ><span>DevBridge → Claude Code</span><span class="walk-sample">ILLUSTRATION</span>
             </div>
             <div class="walk-viewport" aria-hidden="true">
               <div class="walk-stage">
-                <div class="walk-extension">
-                  <div class="walk-brand">
-                    <img src="assets/mark.svg" alt="" width="23" height="23" />DevBridge
-                    <span class="walk-online">Online</span>
-                  </div>
-                  <div class="walk-back">‹ Back</div>
-                  <h4>Connect agent</h4>
-                  <p>Choose your client and copy its credential.</p>
-                  <div class="walk-target walk-client">
-                    <div class="walk-label">AI client</div>
-                    <div class="walk-clients">
-                      <div class="">
-                        <img src="assets/chatgpt.svg" alt="" width="22" height="22" /><span
-                          >ChatGPT</span
-                        >
+                <div class="walk-scene scene-0">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Home</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connection</h4>
+                    <div class="walk-box">
+                      <div class="walk-row">
+                        <strong>ngrok</strong
+                        ><img src="assets/ngrok.svg" alt="" width="28" height="28" loading="lazy" />
                       </div>
-                      <div class="chosen">
-                        <img src="assets/claude.svg" alt="" width="22" height="22" /><span
-                          >Claude</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/gemini.svg" alt="" width="22" height="22" /><span
-                          >Gemini</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/custom.svg" alt="" width="22" height="22" /><span
-                          >Custom</span
-                        >
+                      <div class="walk-label">Provider · example</div>
+                      <div class="walk-input">https://example.invalid/mcp</div>
+                      <div class="walk-gateway-action">
+                        <span>Connect gateway</span><span aria-hidden="true">→</span
+                        ><span class="walk-ok">✓ Verified</span>
                       </div>
                     </div>
-                  </div>
-
-                  <div class="walk-target walk-scope">
-                    <div class="walk-label">Workspaces</div>
-                    <div class="walk-choice">
-                      <span>✓</span>
-                      <div>sample-project<small>Local workspace</small></div>
+                    <div class="walk-box">
+                      <div class="walk-label">Authorized workspaces</div>
+                      <div class="walk-row">
+                        <img
+                          src="assets/folder.svg"
+                          alt=""
+                          width="22"
+                          height="22"
+                          loading="lazy"
+                        /><strong>sample-project</strong><span>Editor</span>
+                      </div>
                     </div>
-                    <div class="walk-label">Credential lifetime</div>
-                    <div class="walk-segments">
-                      <span class="chosen">Timed</span><span>Until revoked</span>
+                    <div class="walk-submit walk-target">Connect agent</div>
+                    <div class="walk-fake-note">
+                      Connect gateway first. Use your own configured provider.
                     </div>
-                    <div class="walk-hours">Expires in (hours) <b>8</b></div>
                   </div>
-                  <div class="walk-target walk-copy">
-                    <div class="walk-consent"><span>✓</span> Keep this credential private</div>
+                </div>
+                <div class="walk-scene scene-1">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Connect agent</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connect agent</h4>
+                    <div class="walk-target walk-client">
+                      <div class="walk-label">AI client</div>
+                      <div class="walk-clients">
+                        <div class="">
+                          <img
+                            src="assets/chatgpt.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>ChatGPT</span>
+                        </div>
+                        <div class="chosen">
+                          <img
+                            src="assets/claude.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Claude</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/gemini.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Gemini</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/custom.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Custom</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="walk-target walk-scope">
+                      <div class="walk-label">Workspaces</div>
+                      <div class="walk-choice"><span>✓</span> sample-project</div>
+                      <div class="walk-label">Credential lifetime</div>
+                      <div class="walk-segments">
+                        <span class="chosen">Timed</span><span>Until revoked</span>
+                      </div>
+                      <div class="walk-hours">Expires in (hours) <b>8</b></div>
+                      <div class="walk-consent">✓ Keep this credential private</div>
+                    </div>
                     <div class="walk-submit">Create &amp; copy</div>
                   </div>
                 </div>
-                <div class="walk-destination">
-                  <div class="walk-client-header">
-                    <img src="assets/claude.svg" alt="" width="28" height="28" />
-                    <div><strong>Claude</strong><small>Compatible client · example</small></div>
-                  </div>
-                  <div class="walk-target walk-paste">
-                    <h4>Remote MCP configuration</h4>
-                    <div class="walk-label">MCP JSON</div>
-                    <pre>
+                <div class="walk-scene scene-2">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Credential</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <div class="walk-box">
+                      <div class="walk-ok">✓ Credential copied</div>
+                      <h4>Bearer JSON</h4>
+                      <div class="walk-target walk-paste">
+                        <pre>
 {
   "mcpServers": {
     "devbridge": {
@@ -289,51 +408,171 @@
     }
   }
 }</pre>
-                    <div class="walk-save">Save connection</div>
+                      </div>
+                      <div class="walk-fake-note">
+                        The real credential is copied to your clipboard, not displayed by DevBridge.
+                        This is a sample.
+                      </div>
+                    </div>
+                    <div class="walk-transfer">Clipboard <span>→</span> Claude Code</div>
                   </div>
-                  <div class="walk-fake-note">Sample values only. Client interfaces vary.</div>
                 </div>
-                <span class="walk-pointer"></span>
+                <div class="walk-scene scene-3">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Claude Code / Configuration</div>
+                    <div class="walk-client-header">
+                      <img src="assets/claude.svg" alt="" width="30" height="30" loading="lazy" />
+                      <div>
+                        <strong>Claude Code</strong><small>.mcp.json or private user config</small>
+                      </div>
+                    </div>
+                    <div class="walk-target walk-paste">
+                      <pre>
+{
+  "mcpServers": {
+    "devbridge": {
+      "type": "http",
+      "url": "https://example.invalid/mcp",
+      "headers": {
+        "Authorization": "Bearer SAMPLE"
+      }
+    }
+  }
+}</pre>
+                      <div class="walk-save">Save configuration</div>
+                    </div>
+                    <div class="walk-fake-note">Illustrative interface · sample values</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-4">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Claude Code / Connection status</div>
+                    <div class="walk-client-header">
+                      <img src="assets/claude.svg" alt="" width="32" height="32" loading="lazy" />
+                      <div><strong>Claude Code</strong><small>/mcp</small></div>
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>DevBridge</strong><span class="walk-ok">● Connected</span>
+                      </div>
+                      <div class="walk-label">Available tools · sample</div>
+                      <div class="walk-tool-grid">
+                        <code>context</code><code>discover</code><code>read</code><code>search</code
+                        ><code>edit</code><code>run</code><code>process</code><code>inspect</code
+                        ><code>action</code>
+                      </div>
+                    </div>
+                    <div class="walk-box">
+                      Approve the connection if requested
+                      <div class="walk-fake-note">
+                        Tool availability depends on your client and permissions.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-5">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Claude Code / Example conversation</div>
+                    <div class="walk-client-header">
+                      <img
+                        src="assets/claude.svg"
+                        alt=""
+                        width="30"
+                        height="30"
+                        loading="lazy"
+                      /><strong>Claude Code</strong>
+                    </div>
+                    <div class="walk-chat-user">
+                      Using DevBridge, list my authorized workspaces.
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-label">MCP tool · context</div>
+                      <pre>
+{
+  "operation": "workspace.list",
+  "args": {}
+}</pre>
+                      <div class="walk-ok">✓ Tool returned a result</div>
+                    </div>
+                    <div class="walk-chat-answer">
+                      Your authorized workspace is <strong>sample-project</strong>.
+                    </div>
+                    <div class="walk-fake-note">Example conversation · no real request is sent</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-6">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Activity</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Activity</h4>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>workspace.list</strong><span class="walk-ok">Success</span>
+                      </div>
+                      <div class="walk-label">Claude · context · sample timing</div>
+                      <div class="walk-segments">
+                        <span>Request</span><span class="chosen">Response</span><span>Info</span>
+                      </div>
+                      <pre>
+{
+  "workspaces": [
+    {
+      "name": "sample-project",
+      "kind": "editor"
+    }
+  ]
+}</pre>
+                    </div>
+                    <div class="walk-fake-note">
+                      Check the actual call and retained response in Activity.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="walk-controls">
-              <div class="walk-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="walk-progress" aria-hidden="true">
+                <i class="active"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
               <div class="walk-caption">
-                <span data-walk-counter>01 / 04</span><strong data-walk-title>Select Claude</strong>
+                <span data-walk-counter>01 / 08</span
+                ><strong data-walk-title>Connect gateway</strong>
               </div>
-              <div class="walk-buttons">
-                <button type="button" data-walk-prev aria-label="Previous Claude step">‹</button
-                ><button
-                  type="button"
-                  data-walk-play
-                  aria-pressed="false"
-                  aria-label="Play Claude walkthrough"
-                >
-                  Play</button
-                ><button type="button" data-walk-next aria-label="Next Claude step">›</button>
-              </div>
+              <span class="walk-loop-label">↻ AUTO LOOP</span>
             </div>
           </div>
         </article>
         <article id="connect-gemini" class="client-walkthrough reverse">
           <div class="walk-copy-text">
             <div class="walk-identity">
-              <img src="assets/gemini.svg" alt="" width="36" height="36" /><span class="eyebrow"
+              <img src="assets/gemini.svg" alt="" width="36" height="36" loading="lazy" /><span
+                class="eyebrow"
                 >Private URL</span
               >
             </div>
             <h3>Connect Gemini</h3>
             <p>
-              Use a private MCP connection URL with a Gemini-compatible client that accepts remote
-              MCP endpoints.
+              Connect Gemini CLI using a Streamable HTTP endpoint that includes your private access
+              token.
             </p>
             <ol class="walk-steps">
               <li>
                 <button type="button" data-walk-select="0" aria-pressed="true">
                   <span class="walk-num">01</span
                   ><span
-                    ><strong>Select Gemini</strong
-                    ><small>Open Connect agent and choose Gemini.</small></span
+                    ><strong>Connect gateway</strong
+                    ><small
+                      >Open the trusted workspace in VS Code. In DevBridge, choose a provider and
+                      connect. Wait for verified Online status.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -341,11 +580,8 @@
                 <button type="button" data-walk-select="1" aria-pressed="false">
                   <span class="walk-num">02</span
                   ><span
-                    ><strong>Choose access</strong
-                    ><small
-                      >Select your workspace, choose a lifetime, and acknowledge the credential
-                      warning.</small
-                    ></span
+                    ><strong>Choose Gemini</strong
+                    ><small>Open Connect agent and select the Gemini tab.</small></span
                   >
                 </button>
               </li>
@@ -353,8 +589,11 @@
                 <button type="button" data-walk-select="2" aria-pressed="false">
                   <span class="walk-num">03</span
                   ><span
-                    ><strong>Copy the private URL</strong
-                    ><small>Create & copy generates a URL containing the access token.</small></span
+                    ><strong>Grant access</strong
+                    ><small
+                      >Select the workspace and a credential lifetime. Acknowledge the privacy
+                      warning.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -362,132 +601,356 @@
                 <button type="button" data-walk-select="3" aria-pressed="false">
                   <span class="walk-num">04</span
                   ><span
-                    ><strong>Add a remote server</strong
+                    ><strong>Create &amp; copy</strong
+                    ><small>Copy the private MCP URL; never share it.</small></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="4" aria-pressed="false">
+                  <span class="walk-num">05</span
+                  ><span
+                    ><strong>Configure Gemini CLI</strong
                     ><small
-                      >Paste the full private URL into a compatible client. Do not remove the access
-                      token.</small
+                      >In your private Gemini CLI settings.json, add an mcpServers entry using
+                      httpUrl and the copied URL.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="5" aria-pressed="false">
+                  <span class="walk-num">06</span
+                  ><span
+                    ><strong>Connect the client</strong
+                    ><small
+                      >Start a new Gemini CLI session and check /mcp. Keep the URL private.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="6" aria-pressed="false">
+                  <span class="walk-num">07</span
+                  ><span
+                    ><strong>Try a read-only request</strong
+                    ><small
+                      >Ask the client to list authorized workspaces using DevBridge’s context tool
+                      with workspace.list. Approve the request if prompted.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="7" aria-pressed="false">
+                  <span class="walk-num">08</span
+                  ><span
+                    ><strong>Verify in DevBridge</strong
+                    ><small
+                      >Open Activity and check the workspace.list result. The example below shows a
+                      successful call; actual results depend on your permissions.</small
                     ></span
                   >
                 </button>
               </li>
             </ol>
+            <a class="text-link" href="https://geminicli.com/docs/tools/mcp-server/"
+              >Gemini CLI connection documentation ↗</a
+            >
           </div>
           <div class="walkthrough-frame" data-walkthrough="gemini" data-step="0">
             <div class="walk-window">
-              <span class="walk-dots" aria-hidden="true"><i></i><i></i><i></i></span
-              ><span>DevBridge / Connect agent</span><span class="walk-sample">ILLUSTRATION</span>
+              <span class="walk-dots"><i></i><i></i><i></i></span><span>DevBridge → Gemini CLI</span
+              ><span class="walk-sample">ILLUSTRATION</span>
             </div>
             <div class="walk-viewport" aria-hidden="true">
               <div class="walk-stage">
-                <div class="walk-extension">
-                  <div class="walk-brand">
-                    <img src="assets/mark.svg" alt="" width="23" height="23" />DevBridge
-                    <span class="walk-online">Online</span>
-                  </div>
-                  <div class="walk-back">‹ Back</div>
-                  <h4>Connect agent</h4>
-                  <p>Choose your client and copy its credential.</p>
-                  <div class="walk-target walk-client">
-                    <div class="walk-label">AI client</div>
-                    <div class="walk-clients">
-                      <div class="">
-                        <img src="assets/chatgpt.svg" alt="" width="22" height="22" /><span
-                          >ChatGPT</span
-                        >
+                <div class="walk-scene scene-0">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Home</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connection</h4>
+                    <div class="walk-box">
+                      <div class="walk-row">
+                        <strong>ngrok</strong
+                        ><img src="assets/ngrok.svg" alt="" width="28" height="28" loading="lazy" />
                       </div>
-                      <div class="">
-                        <img src="assets/claude.svg" alt="" width="22" height="22" /><span
-                          >Claude</span
-                        >
-                      </div>
-                      <div class="chosen">
-                        <img src="assets/gemini.svg" alt="" width="22" height="22" /><span
-                          >Gemini</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/custom.svg" alt="" width="22" height="22" /><span
-                          >Custom</span
-                        >
+                      <div class="walk-label">Provider · example</div>
+                      <div class="walk-input">https://example.invalid/mcp</div>
+                      <div class="walk-gateway-action">
+                        <span>Connect gateway</span><span aria-hidden="true">→</span
+                        ><span class="walk-ok">✓ Verified</span>
                       </div>
                     </div>
-                  </div>
-
-                  <div class="walk-target walk-scope">
-                    <div class="walk-label">Workspaces</div>
-                    <div class="walk-choice">
-                      <span>✓</span>
-                      <div>sample-project<small>Local workspace</small></div>
+                    <div class="walk-box">
+                      <div class="walk-label">Authorized workspaces</div>
+                      <div class="walk-row">
+                        <img
+                          src="assets/folder.svg"
+                          alt=""
+                          width="22"
+                          height="22"
+                          loading="lazy"
+                        /><strong>sample-project</strong><span>Editor</span>
+                      </div>
                     </div>
-                    <div class="walk-label">Credential lifetime</div>
-                    <div class="walk-segments">
-                      <span class="chosen">Timed</span><span>Until revoked</span>
+                    <div class="walk-submit walk-target">Connect agent</div>
+                    <div class="walk-fake-note">
+                      Connect gateway first. Use your own configured provider.
                     </div>
-                    <div class="walk-hours">Expires in (hours) <b>8</b></div>
                   </div>
-                  <div class="walk-target walk-copy">
-                    <div class="walk-consent"><span>✓</span> Keep this credential private</div>
+                </div>
+                <div class="walk-scene scene-1">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Connect agent</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connect agent</h4>
+                    <div class="walk-target walk-client">
+                      <div class="walk-label">AI client</div>
+                      <div class="walk-clients">
+                        <div class="">
+                          <img
+                            src="assets/chatgpt.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>ChatGPT</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/claude.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Claude</span>
+                        </div>
+                        <div class="chosen">
+                          <img
+                            src="assets/gemini.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Gemini</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/custom.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Custom</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="walk-target walk-scope">
+                      <div class="walk-label">Workspaces</div>
+                      <div class="walk-choice"><span>✓</span> sample-project</div>
+                      <div class="walk-label">Credential lifetime</div>
+                      <div class="walk-segments">
+                        <span class="chosen">Timed</span><span>Until revoked</span>
+                      </div>
+                      <div class="walk-hours">Expires in (hours) <b>8</b></div>
+                      <div class="walk-consent">✓ Keep this credential private</div>
+                    </div>
                     <div class="walk-submit">Create &amp; copy</div>
                   </div>
                 </div>
-                <div class="walk-destination">
-                  <div class="walk-client-header">
-                    <img src="assets/gemini.svg" alt="" width="28" height="28" />
-                    <div><strong>Gemini</strong><small>Compatible client · example</small></div>
-                  </div>
-                  <div class="walk-target walk-paste">
-                    <h4>New MCP connection</h4>
-                    <div class="walk-label">Connection name</div>
-                    <div class="walk-input">DevBridge</div>
-                    <div class="walk-label">MCP server URL</div>
-                    <div class="walk-input walk-url">
-                      https://example.invalid/mcp?access_token=SAMPLE
+                <div class="walk-scene scene-2">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Credential</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
                     </div>
-                    <div class="walk-save">Save connection</div>
+                    <div class="walk-box">
+                      <div class="walk-ok">✓ Credential copied</div>
+                      <h4>Private URL</h4>
+                      <div class="walk-target walk-paste">
+                        <pre>https://example.invalid/mcp?access_token=SAMPLE</pre>
+                      </div>
+                      <div class="walk-fake-note">
+                        The real credential is copied to your clipboard, not displayed by DevBridge.
+                        This is a sample.
+                      </div>
+                    </div>
+                    <div class="walk-transfer">Clipboard <span>→</span> Gemini CLI</div>
                   </div>
-                  <div class="walk-fake-note">Sample values only. Client interfaces vary.</div>
                 </div>
-                <span class="walk-pointer"></span>
+                <div class="walk-scene scene-3">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Gemini CLI / Configuration</div>
+                    <div class="walk-client-header">
+                      <img src="assets/gemini.svg" alt="" width="30" height="30" loading="lazy" />
+                      <div><strong>Gemini CLI</strong><small>Private settings.json</small></div>
+                    </div>
+                    <div class="walk-target walk-paste">
+                      <pre>
+{
+  "mcpServers": {
+    "devbridge": {
+      "httpUrl": "https://example.invalid/mcp?access_token=SAMPLE"
+    }
+  }
+}</pre>
+                      <div class="walk-save">Save configuration</div>
+                    </div>
+                    <div class="walk-fake-note">Illustrative interface · sample values</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-4">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Gemini CLI / Connection status</div>
+                    <div class="walk-client-header">
+                      <img src="assets/gemini.svg" alt="" width="32" height="32" loading="lazy" />
+                      <div><strong>Gemini CLI</strong><small>/mcp</small></div>
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>DevBridge</strong><span class="walk-ok">● Connected</span>
+                      </div>
+                      <div class="walk-label">Available tools · sample</div>
+                      <div class="walk-tool-grid">
+                        <code>context</code><code>discover</code><code>read</code><code>search</code
+                        ><code>edit</code><code>run</code><code>process</code><code>inspect</code
+                        ><code>action</code>
+                      </div>
+                    </div>
+                    <div class="walk-box">
+                      Approve the connection if requested
+                      <div class="walk-fake-note">
+                        Tool availability depends on your client and permissions.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-5">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">Gemini CLI / Example conversation</div>
+                    <div class="walk-client-header">
+                      <img
+                        src="assets/gemini.svg"
+                        alt=""
+                        width="30"
+                        height="30"
+                        loading="lazy"
+                      /><strong>Gemini CLI</strong>
+                    </div>
+                    <div class="walk-chat-user">
+                      Using DevBridge, list my authorized workspaces.
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-label">MCP tool · context</div>
+                      <pre>
+{
+  "operation": "workspace.list",
+  "args": {}
+}</pre>
+                      <div class="walk-ok">✓ Tool returned a result</div>
+                    </div>
+                    <div class="walk-chat-answer">
+                      Your authorized workspace is <strong>sample-project</strong>.
+                    </div>
+                    <div class="walk-fake-note">Example conversation · no real request is sent</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-6">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Activity</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Activity</h4>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>workspace.list</strong><span class="walk-ok">Success</span>
+                      </div>
+                      <div class="walk-label">Gemini · context · sample timing</div>
+                      <div class="walk-segments">
+                        <span>Request</span><span class="chosen">Response</span><span>Info</span>
+                      </div>
+                      <pre>
+{
+  "workspaces": [
+    {
+      "name": "sample-project",
+      "kind": "editor"
+    }
+  ]
+}</pre>
+                    </div>
+                    <div class="walk-fake-note">
+                      Check the actual call and retained response in Activity.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="walk-controls">
-              <div class="walk-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="walk-progress" aria-hidden="true">
+                <i class="active"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
               <div class="walk-caption">
-                <span data-walk-counter>01 / 04</span><strong data-walk-title>Select Gemini</strong>
+                <span data-walk-counter>01 / 08</span
+                ><strong data-walk-title>Connect gateway</strong>
               </div>
-              <div class="walk-buttons">
-                <button type="button" data-walk-prev aria-label="Previous Gemini step">‹</button
-                ><button
-                  type="button"
-                  data-walk-play
-                  aria-pressed="false"
-                  aria-label="Play Gemini walkthrough"
-                >
-                  Play</button
-                ><button type="button" data-walk-next aria-label="Next Gemini step">›</button>
-              </div>
+              <span class="walk-loop-label">↻ AUTO LOOP</span>
             </div>
           </div>
         </article>
         <article id="connect-chatgpt" class="client-walkthrough">
           <div class="walk-copy-text">
             <div class="walk-identity">
-              <img src="assets/chatgpt.svg" alt="" width="36" height="36" /><span class="eyebrow"
+              <img src="assets/chatgpt.svg" alt="" width="36" height="36" loading="lazy" /><span
+                class="eyebrow"
                 >Private URL</span
               >
             </div>
             <h3>Connect ChatGPT</h3>
             <p>
-              Use the private URL in a ChatGPT environment that supports custom remote MCP
-              connections. Availability depends on the plan and workspace settings.
+              Use a public HTTPS tunnel and a ChatGPT account or workspace that permits custom MCP
+              plugin creation.
             </p>
             <ol class="walk-steps">
               <li>
                 <button type="button" data-walk-select="0" aria-pressed="true">
                   <span class="walk-num">01</span
                   ><span
-                    ><strong>Select ChatGPT</strong
-                    ><small>Open Connect agent and select ChatGPT.</small></span
+                    ><strong>Connect gateway</strong
+                    ><small
+                      >Open the trusted workspace in VS Code. In DevBridge, choose a provider and
+                      connect. Wait for verified Online status.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -495,158 +958,377 @@
                 <button type="button" data-walk-select="1" aria-pressed="false">
                   <span class="walk-num">02</span
                   ><span
-                    ><strong>Choose access</strong
+                    ><strong>Choose ChatGPT</strong
+                    ><small>Open Connect agent and select the ChatGPT tab.</small></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="2" aria-pressed="false">
+                  <span class="walk-num">03</span
+                  ><span
+                    ><strong>Grant access</strong
                     ><small
-                      >Select the workspace and lifetime, then acknowledge the credential
+                      >Select the workspace and a credential lifetime. Acknowledge the privacy
                       warning.</small
                     ></span
                   >
                 </button>
               </li>
               <li>
-                <button type="button" data-walk-select="2" aria-pressed="false">
-                  <span class="walk-num">03</span
+                <button type="button" data-walk-select="3" aria-pressed="false">
+                  <span class="walk-num">04</span
                   ><span
-                    ><strong>Copy the connection URL</strong
+                    ><strong>Create &amp; copy</strong
+                    ><small>Copy the private MCP URL; never share it.</small></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="4" aria-pressed="false">
+                  <span class="walk-num">05</span
+                  ><span
+                    ><strong>Configure ChatGPT</strong
                     ><small
-                      >Create & copy places the credential-bearing URL in your clipboard.</small
+                      >Enable Developer mode where required, open Plugins, choose + and enter the
+                      copied private server URL. Select No authentication if offered; the URL
+                      contains the credential.</small
                     ></span
                   >
                 </button>
               </li>
               <li>
-                <button type="button" data-walk-select="3" aria-pressed="false">
-                  <span class="walk-num">04</span
+                <button type="button" data-walk-select="5" aria-pressed="false">
+                  <span class="walk-num">06</span
                   ><span
-                    ><strong>Create an MCP connection</strong
+                    ><strong>Connect the client</strong
                     ><small
-                      >Paste the private URL into the supported custom connection form. Choose No
-                      authentication if offered; the URL already carries the credential.</small
+                      >Create and install your personal plugin, then open Work and select DevBridge
+                      with @. Do not publish or share a plugin containing your private URL.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="6" aria-pressed="false">
+                  <span class="walk-num">07</span
+                  ><span
+                    ><strong>Try a read-only request</strong
+                    ><small
+                      >Ask the client to list authorized workspaces using DevBridge’s context tool
+                      with workspace.list. Approve the request if prompted.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="7" aria-pressed="false">
+                  <span class="walk-num">08</span
+                  ><span
+                    ><strong>Verify in DevBridge</strong
+                    ><small
+                      >Open Activity and check the workspace.list result. The example below shows a
+                      successful call; actual results depend on your permissions.</small
                     ></span
                   >
                 </button>
               </li>
             </ol>
+            <a class="text-link" href="https://developers.openai.com/plugins/quickstart"
+              >ChatGPT connection documentation ↗</a
+            >
           </div>
           <div class="walkthrough-frame" data-walkthrough="chatgpt" data-step="0">
             <div class="walk-window">
-              <span class="walk-dots" aria-hidden="true"><i></i><i></i><i></i></span
-              ><span>DevBridge / Connect agent</span><span class="walk-sample">ILLUSTRATION</span>
+              <span class="walk-dots"><i></i><i></i><i></i></span><span>DevBridge → ChatGPT</span
+              ><span class="walk-sample">ILLUSTRATION</span>
             </div>
             <div class="walk-viewport" aria-hidden="true">
               <div class="walk-stage">
-                <div class="walk-extension">
-                  <div class="walk-brand">
-                    <img src="assets/mark.svg" alt="" width="23" height="23" />DevBridge
-                    <span class="walk-online">Online</span>
-                  </div>
-                  <div class="walk-back">‹ Back</div>
-                  <h4>Connect agent</h4>
-                  <p>Choose your client and copy its credential.</p>
-                  <div class="walk-target walk-client">
-                    <div class="walk-label">AI client</div>
-                    <div class="walk-clients">
-                      <div class="chosen">
-                        <img src="assets/chatgpt.svg" alt="" width="22" height="22" /><span
-                          >ChatGPT</span
-                        >
+                <div class="walk-scene scene-0">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Home</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connection</h4>
+                    <div class="walk-box">
+                      <div class="walk-row">
+                        <strong>ngrok</strong
+                        ><img src="assets/ngrok.svg" alt="" width="28" height="28" loading="lazy" />
                       </div>
-                      <div class="">
-                        <img src="assets/claude.svg" alt="" width="22" height="22" /><span
-                          >Claude</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/gemini.svg" alt="" width="22" height="22" /><span
-                          >Gemini</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/custom.svg" alt="" width="22" height="22" /><span
-                          >Custom</span
-                        >
+                      <div class="walk-label">Provider · example</div>
+                      <div class="walk-input">https://example.invalid/mcp</div>
+                      <div class="walk-gateway-action">
+                        <span>Connect gateway</span><span aria-hidden="true">→</span
+                        ><span class="walk-ok">✓ Verified</span>
                       </div>
                     </div>
-                  </div>
-
-                  <div class="walk-target walk-scope">
-                    <div class="walk-label">Workspaces</div>
-                    <div class="walk-choice">
-                      <span>✓</span>
-                      <div>sample-project<small>Local workspace</small></div>
+                    <div class="walk-box">
+                      <div class="walk-label">Authorized workspaces</div>
+                      <div class="walk-row">
+                        <img
+                          src="assets/folder.svg"
+                          alt=""
+                          width="22"
+                          height="22"
+                          loading="lazy"
+                        /><strong>sample-project</strong><span>Editor</span>
+                      </div>
                     </div>
-                    <div class="walk-label">Credential lifetime</div>
-                    <div class="walk-segments">
-                      <span class="chosen">Timed</span><span>Until revoked</span>
+                    <div class="walk-submit walk-target">Connect agent</div>
+                    <div class="walk-fake-note">
+                      Connect gateway first. Use your own configured provider.
                     </div>
-                    <div class="walk-hours">Expires in (hours) <b>8</b></div>
                   </div>
-                  <div class="walk-target walk-copy">
-                    <div class="walk-consent"><span>✓</span> Keep this credential private</div>
+                </div>
+                <div class="walk-scene scene-1">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Connect agent</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connect agent</h4>
+                    <div class="walk-target walk-client">
+                      <div class="walk-label">AI client</div>
+                      <div class="walk-clients">
+                        <div class="chosen">
+                          <img
+                            src="assets/chatgpt.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>ChatGPT</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/claude.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Claude</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/gemini.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Gemini</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/custom.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Custom</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="walk-target walk-scope">
+                      <div class="walk-label">Workspaces</div>
+                      <div class="walk-choice"><span>✓</span> sample-project</div>
+                      <div class="walk-label">Credential lifetime</div>
+                      <div class="walk-segments">
+                        <span class="chosen">Timed</span><span>Until revoked</span>
+                      </div>
+                      <div class="walk-hours">Expires in (hours) <b>8</b></div>
+                      <div class="walk-consent">✓ Keep this credential private</div>
+                    </div>
                     <div class="walk-submit">Create &amp; copy</div>
                   </div>
                 </div>
-                <div class="walk-destination">
-                  <div class="walk-client-header">
-                    <img src="assets/chatgpt.svg" alt="" width="28" height="28" />
-                    <div><strong>ChatGPT</strong><small>Compatible client · example</small></div>
-                  </div>
-                  <div class="walk-target walk-paste">
-                    <h4>New MCP connection</h4>
-                    <div class="walk-label">Connection name</div>
-                    <div class="walk-input">DevBridge</div>
-                    <div class="walk-label">MCP server URL</div>
-                    <div class="walk-input walk-url">
-                      https://example.invalid/mcp?access_token=SAMPLE
+                <div class="walk-scene scene-2">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Credential</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
                     </div>
-                    <div class="walk-label">Authentication</div>
-                    <div class="walk-input">No authentication (if offered)</div>
-                    <div class="walk-save">Save connection</div>
+                    <div class="walk-box">
+                      <div class="walk-ok">✓ Credential copied</div>
+                      <h4>Private URL</h4>
+                      <div class="walk-target walk-paste">
+                        <pre>https://example.invalid/mcp?access_token=SAMPLE</pre>
+                      </div>
+                      <div class="walk-fake-note">
+                        The real credential is copied to your clipboard, not displayed by DevBridge.
+                        This is a sample.
+                      </div>
+                    </div>
+                    <div class="walk-transfer">Clipboard <span>→</span> ChatGPT</div>
                   </div>
-                  <div class="walk-fake-note">Sample values only. Client interfaces vary.</div>
                 </div>
-                <span class="walk-pointer"></span>
+                <div class="walk-scene scene-3">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">ChatGPT / Configuration</div>
+                    <div class="walk-client-header">
+                      <img src="assets/chatgpt.svg" alt="" width="30" height="30" loading="lazy" />
+                      <div><strong>ChatGPT</strong><small>Plugins / New MCP connection</small></div>
+                    </div>
+                    <div class="walk-target walk-paste">
+                      <div class="walk-label">Name</div>
+                      <div class="walk-input">DevBridge</div>
+                      <div class="walk-label">MCP server URL</div>
+                      <div class="walk-input">https://example.invalid/mcp?access_token=SAMPLE</div>
+                      <div class="walk-label">Authentication</div>
+                      <div class="walk-input">No authentication (if offered)</div>
+                      <div class="walk-save">Create plugin</div>
+                    </div>
+                    <div class="walk-fake-note">Illustrative interface · sample values</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-4">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">ChatGPT / Connection status</div>
+                    <div class="walk-client-header">
+                      <img src="assets/chatgpt.svg" alt="" width="32" height="32" loading="lazy" />
+                      <div><strong>ChatGPT</strong><small>MCP connections</small></div>
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>DevBridge</strong><span class="walk-ok">● Connected</span>
+                      </div>
+                      <div class="walk-label">Available tools · sample</div>
+                      <div class="walk-tool-grid">
+                        <code>context</code><code>discover</code><code>read</code><code>search</code
+                        ><code>edit</code><code>run</code><code>process</code><code>inspect</code
+                        ><code>action</code>
+                      </div>
+                    </div>
+                    <div class="walk-box">
+                      Install plugin → Work → @DevBridge
+                      <div class="walk-fake-note">
+                        Tool availability depends on your client and permissions.
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-5">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">ChatGPT / Example conversation</div>
+                    <div class="walk-client-header">
+                      <img
+                        src="assets/chatgpt.svg"
+                        alt=""
+                        width="30"
+                        height="30"
+                        loading="lazy"
+                      /><strong>ChatGPT</strong>
+                    </div>
+                    <div class="walk-chat-user">
+                      Using DevBridge, list my authorized workspaces.
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-label">MCP tool · context</div>
+                      <pre>
+{
+  "operation": "workspace.list",
+  "args": {}
+}</pre>
+                      <div class="walk-ok">✓ Tool returned a result</div>
+                    </div>
+                    <div class="walk-chat-answer">
+                      Your authorized workspace is <strong>sample-project</strong>.
+                    </div>
+                    <div class="walk-fake-note">Example conversation · no real request is sent</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-6">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Activity</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Activity</h4>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>workspace.list</strong><span class="walk-ok">Success</span>
+                      </div>
+                      <div class="walk-label">ChatGPT · context · sample timing</div>
+                      <div class="walk-segments">
+                        <span>Request</span><span class="chosen">Response</span><span>Info</span>
+                      </div>
+                      <pre>
+{
+  "workspaces": [
+    {
+      "name": "sample-project",
+      "kind": "editor"
+    }
+  ]
+}</pre>
+                    </div>
+                    <div class="walk-fake-note">
+                      Check the actual call and retained response in Activity.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="walk-controls">
-              <div class="walk-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="walk-progress" aria-hidden="true">
+                <i class="active"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
               <div class="walk-caption">
-                <span data-walk-counter>01 / 04</span
-                ><strong data-walk-title>Select ChatGPT</strong>
+                <span data-walk-counter>01 / 08</span
+                ><strong data-walk-title>Connect gateway</strong>
               </div>
-              <div class="walk-buttons">
-                <button type="button" data-walk-prev aria-label="Previous ChatGPT step">‹</button
-                ><button
-                  type="button"
-                  data-walk-play
-                  aria-pressed="false"
-                  aria-label="Play ChatGPT walkthrough"
-                >
-                  Play</button
-                ><button type="button" data-walk-next aria-label="Next ChatGPT step">›</button>
-              </div>
+              <span class="walk-loop-label">↻ AUTO LOOP</span>
             </div>
           </div>
         </article>
         <article id="connect-other" class="client-walkthrough reverse">
           <div class="walk-copy-text">
             <div class="walk-identity">
-              <img src="assets/custom.svg" alt="" width="36" height="36" /><span class="eyebrow"
-                >Custom format</span
+              <img src="assets/custom.svg" alt="" width="36" height="36" loading="lazy" /><span
+                class="eyebrow"
+                >Custom · Bearer token example</span
               >
             </div>
             <h3>Connect Other MCP clients</h3>
             <p>
-              Choose the format required by your MCP client. DevBridge supports MCP JSON, private
-              URL, raw bearer token and optional legacy SSE.
+              Choose the connection format supported by your MCP client. This example uses
+              Streamable HTTP with an Authorization header.
             </p>
             <ol class="walk-steps">
               <li>
                 <button type="button" data-walk-select="0" aria-pressed="true">
                   <span class="walk-num">01</span
                   ><span
-                    ><strong>Select Custom</strong
-                    ><small>Choose the Custom tab in Connect agent.</small></span
+                    ><strong>Connect gateway</strong
+                    ><small
+                      >Open the trusted workspace in VS Code. In DevBridge, choose a provider and
+                      connect. Wait for verified Online status.</small
+                    ></span
                   >
                 </button>
               </li>
@@ -654,11 +1336,8 @@
                 <button type="button" data-walk-select="1" aria-pressed="false">
                   <span class="walk-num">02</span
                   ><span
-                    ><strong>Choose a format</strong
-                    ><small
-                      >Select MCP JSON (Bearer header), Private connection URL, or Bearer token
-                      only. Legacy SSE appears only when enabled.</small
-                    ></span
+                    ><strong>Choose Custom</strong
+                    ><small>Open Connect agent and select the Custom tab.</small></span
                   >
                 </button>
               </li>
@@ -666,10 +1345,10 @@
                 <button type="button" data-walk-select="2" aria-pressed="false">
                   <span class="walk-num">03</span
                   ><span
-                    ><strong>Grant access and copy</strong
+                    ><strong>Grant access</strong
                     ><small
-                      >Select workspaces and lifetime, acknowledge the warning, then Create &
-                      copy.</small
+                      >Select the workspace and a credential lifetime. Choose Bearer token only for
+                      this example. Acknowledge the privacy warning.</small
                     ></span
                   >
                 </button>
@@ -678,135 +1357,336 @@
                 <button type="button" data-walk-select="3" aria-pressed="false">
                   <span class="walk-num">04</span
                   ><span
-                    ><strong>Configure the client</strong
+                    ><strong>Create &amp; copy</strong
+                    ><small>Copy the bearer token; never share it.</small></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="4" aria-pressed="false">
+                  <span class="walk-num">05</span
+                  ><span
+                    ><strong>Configure MCP client</strong
                     ><small
-                      >Use the selected format according to your client's remote MCP documentation.
-                      For a raw bearer token, supply the gateway endpoint separately.</small
+                      >In a compatible client, add a remote server with the gateway URL and
+                      Authorization: Bearer followed by the copied token.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="5" aria-pressed="false">
+                  <span class="walk-num">06</span
+                  ><span
+                    ><strong>Connect the client</strong
+                    ><small
+                      >Connect and discover the available MCP tools. For JSON, private URL or legacy
+                      SSE, use the corresponding client-specific configuration instead.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="6" aria-pressed="false">
+                  <span class="walk-num">07</span
+                  ><span
+                    ><strong>Try a read-only request</strong
+                    ><small
+                      >Ask the client to list authorized workspaces using DevBridge’s context tool
+                      with workspace.list. Approve the request if prompted.</small
+                    ></span
+                  >
+                </button>
+              </li>
+              <li>
+                <button type="button" data-walk-select="7" aria-pressed="false">
+                  <span class="walk-num">08</span
+                  ><span
+                    ><strong>Verify in DevBridge</strong
+                    ><small
+                      >Open Activity and check the workspace.list result. The example below shows a
+                      successful call; actual results depend on your permissions.</small
                     ></span
                   >
                 </button>
               </li>
             </ol>
+            <a class="text-link" href="https://modelcontextprotocol.io/"
+              >MCP client connection documentation ↗</a
+            >
           </div>
           <div class="walkthrough-frame" data-walkthrough="other" data-step="0">
             <div class="walk-window">
-              <span class="walk-dots" aria-hidden="true"><i></i><i></i><i></i></span
-              ><span>DevBridge / Connect agent</span><span class="walk-sample">ILLUSTRATION</span>
+              <span class="walk-dots"><i></i><i></i><i></i></span><span>DevBridge → MCP client</span
+              ><span class="walk-sample">ILLUSTRATION</span>
             </div>
             <div class="walk-viewport" aria-hidden="true">
               <div class="walk-stage">
-                <div class="walk-extension">
-                  <div class="walk-brand">
-                    <img src="assets/mark.svg" alt="" width="23" height="23" />DevBridge
-                    <span class="walk-online">Online</span>
-                  </div>
-                  <div class="walk-back">‹ Back</div>
-                  <h4>Connect agent</h4>
-                  <p>Choose your client and copy its credential.</p>
-                  <div class="walk-target walk-client">
-                    <div class="walk-label">AI client</div>
-                    <div class="walk-clients">
-                      <div class="">
-                        <img src="assets/chatgpt.svg" alt="" width="22" height="22" /><span
-                          >ChatGPT</span
-                        >
+                <div class="walk-scene scene-0">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Home</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Connection</h4>
+                    <div class="walk-box">
+                      <div class="walk-row">
+                        <strong>ngrok</strong
+                        ><img src="assets/ngrok.svg" alt="" width="28" height="28" loading="lazy" />
                       </div>
-                      <div class="">
-                        <img src="assets/claude.svg" alt="" width="22" height="22" /><span
-                          >Claude</span
-                        >
-                      </div>
-                      <div class="">
-                        <img src="assets/gemini.svg" alt="" width="22" height="22" /><span
-                          >Gemini</span
-                        >
-                      </div>
-                      <div class="chosen">
-                        <img src="assets/custom.svg" alt="" width="22" height="22" /><span
-                          >Custom</span
-                        >
+                      <div class="walk-label">Provider · example</div>
+                      <div class="walk-input">https://example.invalid/mcp</div>
+                      <div class="walk-gateway-action">
+                        <span>Connect gateway</span><span aria-hidden="true">→</span
+                        ><span class="walk-ok">✓ Verified</span>
                       </div>
                     </div>
-                  </div>
-                  <div class="walk-target walk-format">
-                    <div class="walk-label">Connection format</div>
-                    <div class="walk-select">MCP JSON (Bearer header) <span>⌄</span></div>
-                    <div class="walk-format-options">
-                      <span>Private connection URL</span><span>Bearer token only</span
-                      ><span>Legacy SSE (if enabled)</span>
+                    <div class="walk-box">
+                      <div class="walk-label">Authorized workspaces</div>
+                      <div class="walk-row">
+                        <img
+                          src="assets/folder.svg"
+                          alt=""
+                          width="22"
+                          height="22"
+                          loading="lazy"
+                        /><strong>sample-project</strong><span>Editor</span>
+                      </div>
+                    </div>
+                    <div class="walk-submit walk-target">Connect agent</div>
+                    <div class="walk-fake-note">
+                      Connect gateway first. Use your own configured provider.
                     </div>
                   </div>
-                  <div class="walk-target walk-scope">
-                    <div class="walk-label">Workspaces</div>
-                    <div class="walk-choice">
-                      <span>✓</span>
-                      <div>sample-project<small>Local workspace</small></div>
+                </div>
+                <div class="walk-scene scene-1">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Connect agent</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
                     </div>
-                    <div class="walk-label">Credential lifetime</div>
-                    <div class="walk-segments">
-                      <span class="chosen">Timed</span><span>Until revoked</span>
+                    <h4>Connect agent</h4>
+                    <div class="walk-target walk-client">
+                      <div class="walk-label">AI client</div>
+                      <div class="walk-clients">
+                        <div class="">
+                          <img
+                            src="assets/chatgpt.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>ChatGPT</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/claude.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Claude</span>
+                        </div>
+                        <div class="">
+                          <img
+                            src="assets/gemini.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Gemini</span>
+                        </div>
+                        <div class="chosen">
+                          <img
+                            src="assets/custom.svg"
+                            alt=""
+                            width="22"
+                            height="22"
+                            loading="lazy"
+                          /><span>Custom</span>
+                        </div>
+                      </div>
                     </div>
-                    <div class="walk-hours">Expires in (hours) <b>8</b></div>
-                  </div>
-                  <div class="walk-target walk-copy">
-                    <div class="walk-consent"><span>✓</span> Keep this credential private</div>
+                    <div class="walk-target walk-scope">
+                      <div class="walk-label">Connection format</div>
+                      <div class="walk-input">Bearer token only ⌄</div>
+                      <div class="walk-label">Workspaces</div>
+                      <div class="walk-choice"><span>✓</span> sample-project</div>
+                      <div class="walk-label">Credential lifetime</div>
+                      <div class="walk-segments">
+                        <span class="chosen">Timed</span><span>Until revoked</span>
+                      </div>
+                      <div class="walk-hours">Expires in (hours) <b>8</b></div>
+                      <div class="walk-consent">✓ Keep this credential private</div>
+                    </div>
                     <div class="walk-submit">Create &amp; copy</div>
                   </div>
                 </div>
-                <div class="walk-destination">
-                  <div class="walk-client-header">
-                    <img src="assets/custom.svg" alt="" width="28" height="28" />
-                    <div>
-                      <strong>Other MCP clients</strong><small>Compatible client · example</small>
+                <div class="walk-scene scene-2">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Credential</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <div class="walk-box">
+                      <div class="walk-ok">✓ Credential copied</div>
+                      <h4>Custom · Bearer token example</h4>
+                      <div class="walk-target walk-paste"><pre>SAMPLE</pre></div>
+                      <div class="walk-fake-note">
+                        The real credential is copied to your clipboard, not displayed by DevBridge.
+                        This is a sample.
+                      </div>
+                    </div>
+                    <div class="walk-transfer">Clipboard <span>→</span> MCP client</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-3">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">MCP client / Configuration</div>
+                    <div class="walk-client-header">
+                      <img src="assets/custom.svg" alt="" width="30" height="30" loading="lazy" />
+                      <div><strong>MCP client</strong><small>Remote server settings</small></div>
+                    </div>
+                    <div class="walk-target walk-paste">
+                      <div class="walk-label">Name</div>
+                      <div class="walk-input">DevBridge</div>
+                      <div class="walk-label">MCP server URL</div>
+                      <div class="walk-input">https://example.invalid/mcp</div>
+                      <div class="walk-label">Authorization header</div>
+                      <div class="walk-input">Bearer SAMPLE</div>
+                      <div class="walk-save">Connect</div>
+                    </div>
+                    <div class="walk-fake-note">Illustrative interface · sample values</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-4">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">MCP client / Connection status</div>
+                    <div class="walk-client-header">
+                      <img src="assets/custom.svg" alt="" width="32" height="32" loading="lazy" />
+                      <div><strong>MCP client</strong><small>MCP connections</small></div>
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>DevBridge</strong><span class="walk-ok">● Connected</span>
+                      </div>
+                      <div class="walk-label">Available tools · sample</div>
+                      <div class="walk-tool-grid">
+                        <code>context</code><code>discover</code><code>read</code><code>search</code
+                        ><code>edit</code><code>run</code><code>process</code><code>inspect</code
+                        ><code>action</code>
+                      </div>
+                    </div>
+                    <div class="walk-box">
+                      List tools → select context
+                      <div class="walk-fake-note">
+                        Tool availability depends on your client and permissions.
+                      </div>
                     </div>
                   </div>
-                  <div class="walk-target walk-paste">
-                    <h4>Remote MCP configuration</h4>
-                    <div class="walk-label">MCP JSON</div>
-                    <pre>
-{
-  "mcpServers": {
-    "devbridge": {
-      "url": "https://example.invalid/mcp",
-      "headers": {
-        "Authorization": "Bearer SAMPLE"
-      }
-    }
-  }
-}</pre>
-                    <div class="walk-save">Save connection</div>
-                  </div>
-                  <div class="walk-fake-note">Sample values only. Client interfaces vary.</div>
                 </div>
-                <span class="walk-pointer"></span>
+                <div class="walk-scene scene-5">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">MCP client / Example conversation</div>
+                    <div class="walk-client-header">
+                      <img
+                        src="assets/custom.svg"
+                        alt=""
+                        width="30"
+                        height="30"
+                        loading="lazy"
+                      /><strong>MCP client</strong>
+                    </div>
+                    <div class="walk-chat-user">
+                      Using DevBridge, list my authorized workspaces.
+                    </div>
+                    <div class="walk-box walk-target">
+                      <div class="walk-label">MCP tool · context</div>
+                      <pre>
+{
+  "operation": "workspace.list",
+  "args": {}
+}</pre>
+                      <div class="walk-ok">✓ Tool returned a result</div>
+                    </div>
+                    <div class="walk-chat-answer">
+                      Your authorized workspace is <strong>sample-project</strong>.
+                    </div>
+                    <div class="walk-fake-note">Example conversation · no real request is sent</div>
+                  </div>
+                </div>
+                <div class="walk-scene scene-6">
+                  <div class="walk-scene-inner">
+                    <div class="walk-screen-label">VS Code / DevBridge / Activity</div>
+                    <div class="walk-brand">
+                      <img
+                        src="assets/mark.svg"
+                        alt=""
+                        width="23"
+                        height="23"
+                        loading="lazy"
+                      />DevBridge <span class="walk-online">Online</span>
+                    </div>
+                    <h4>Activity</h4>
+                    <div class="walk-box walk-target">
+                      <div class="walk-row">
+                        <strong>workspace.list</strong><span class="walk-ok">Success</span>
+                      </div>
+                      <div class="walk-label">Other MCP clients · context · sample timing</div>
+                      <div class="walk-segments">
+                        <span>Request</span><span class="chosen">Response</span><span>Info</span>
+                      </div>
+                      <pre>
+{
+  "workspaces": [
+    {
+      "name": "sample-project",
+      "kind": "editor"
+    }
+  ]
+}</pre>
+                    </div>
+                    <div class="walk-fake-note">
+                      Check the actual call and retained response in Activity.
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="walk-controls">
-              <div class="walk-progress" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+              <div class="walk-progress" aria-hidden="true">
+                <i class="active"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
               <div class="walk-caption">
-                <span data-walk-counter>01 / 04</span><strong data-walk-title>Select Custom</strong>
+                <span data-walk-counter>01 / 08</span
+                ><strong data-walk-title>Connect gateway</strong>
               </div>
-              <div class="walk-buttons">
-                <button type="button" data-walk-prev aria-label="Previous Other MCP clients step">
-                  ‹</button
-                ><button
-                  type="button"
-                  data-walk-play
-                  aria-pressed="false"
-                  aria-label="Play Other MCP clients walkthrough"
-                >
-                  Play</button
-                ><button type="button" data-walk-next aria-label="Next Other MCP clients step">
-                  ›
-                </button>
-              </div>
+              <span class="walk-loop-label">↻ AUTO LOOP</span>
             </div>
           </div>
         </article>
         <div class="note">
-          <strong>Keep every credential private.</strong> Sample URLs and tokens in these
-          illustrations are intentionally nonfunctional. Never share the real values; revoke or
-          rotate them if exposed.
+          <strong>Keep every credential private.</strong> The URLs, token and results are fictional.
+          The client layouts are illustrations; actual menus, supported transports and access
+          requirements vary.
         </div>
       </section>
       <div class="wrap docs-layout docs-tail">
