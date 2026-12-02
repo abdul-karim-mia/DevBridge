@@ -43,7 +43,14 @@ import { ConnectionState } from './core/connection-state';
 import { ActivityManager } from './core/activity';
 import { ApprovalManager } from './core/approvals';
 import { credentialText, rotateDigest } from './core/credential-format';
-import { OAuthServer, webClients, type ClientProfile, type Registration } from './core/oauth';
+import {
+  OAuthServer,
+  webClients,
+  type ClientProfile,
+  type Registration,
+  type OAuthState,
+} from './core/oauth';
+import { OAuthVault } from './core/oauth-vault';
 import { RecoveryBudget, RecoveryPlan, sameSet } from './core/recovery';
 import { Provider, Tunnel } from './tunnel';
 import {
@@ -77,6 +84,9 @@ class Controller {
   private recovery: Summary['recovery'];
   private gateway?: Gateway;
   private oauth?: OAuthServer;
+  private oauthState?: OAuthState;
+  private oauthVault?: OAuthVault;
+  private oauthStorageFailed = false;
   private router?: WorkspaceRouter;
   private approvalLock = new Locks();
   private connection = new ConnectionState();
@@ -140,9 +150,69 @@ class Controller {
     for (const agent of this.agents) this.scheduleExpiry(agent);
     if (Array.isArray(saved) && this.agents.length !== saved.length) void this.saveAgents();
   }
+  /** Restore encrypted grants before local agent management and gateway controls become available. */
+  async initializeOAuth() {
+    if (!this.context.storageUri) return;
+    const vault = new OAuthVault(
+      this.context.secrets,
+      this.context.storageUri.toString(),
+      async () => {
+        await this.context.workspaceState.update('oauthStorageBlocked', true);
+      },
+    );
+    this.oauthVault = vault;
+    try {
+      if (this.context.workspaceState.get('oauthStorageBlocked', false)) {
+        await this.context.secrets.delete(vault.key);
+        await this.context.workspaceState.update('oauthStorageBlocked', false);
+      }
+      const state = await vault.load();
+      if (!state) return;
+      const existing = new Set(this.agents.map((a) => a.id));
+      state.sessions = state.sessions
+        .filter((s) => !existing.has(s.agent.id))
+        .slice(0, 32 - this.agents.length);
+      this.oauthState = state;
+      for (const s of state.sessions) {
+        this.agents.push(s.agent);
+        this.scheduleExpiry(s.agent);
+      }
+    } catch {
+      this.oauthStorageFailed = true;
+      this.error = 'Saved OAuth state is unavailable. Static tokens remain available.';
+      this.log.appendLine(this.error);
+    }
+  }
+  private async storeOAuth(state: OAuthState) {
+    if (!this.oauthVault || this.oauthStorageFailed)
+      throw Error('OAuth secure storage unavailable');
+    this.oauthState = state;
+    try {
+      await this.oauthVault.write(state);
+    } catch {
+      this.oauthStorageFailed = true;
+      this.oauth?.close();
+      this.oauth = undefined;
+      this.oauthState = undefined;
+      const affected = this.agents.filter((a) => a.authSource === 'oauth');
+      this.agents = this.agents.filter((a) => a.authSource !== 'oauth');
+      for (const a of affected) {
+        clearTimeout(this.expiryTimers.get(a.id));
+        this.expiryTimers.delete(a.id);
+        this.approvals.cancelAgent(a.id);
+        this.gateway?.cancelOwner(a.id);
+        this.router?.clearOwner(a);
+      }
+      this.error =
+        'OAuth secure storage failed. OAuth access was disabled; reconnect after resolving storage.';
+      this.log.appendLine(this.error);
+      this.render();
+      throw Error('OAuth secure storage unavailable');
+    }
+  }
   /** Persist credential metadata through workspace state, never raw issued tokens. */
-  private saveAgents() {
-    return this.context.workspaceState.update(
+  private async saveAgents() {
+    const staticSave = this.context.workspaceState.update(
       'persistedAgents',
       this.agents.filter(
         (a) =>
@@ -151,6 +221,17 @@ class Controller {
           a.workspaces &&
           Object.keys(a.workspaces).length > 0,
       ),
+    );
+    const state = this.oauth?.snapshot() || this.oauthState;
+    if (!state || !this.oauthVault || this.oauthStorageFailed) return staticSave;
+    const sessions = state.sessions.flatMap((s) => {
+      const agent = this.agents.find((a) => a.id === s.agent.id && a.authSource === 'oauth');
+      return agent && agent.expires > Date.now() && Object.keys(agent.workspaces || {}).length
+        ? [{ ...s, agent: structuredClone(agent) }]
+        : [];
+    });
+    return Promise.all([staticSave, this.storeOAuth({ ...state, sessions }).catch(() => {})]).then(
+      () => {},
     );
   }
   /** Schedule credential expiration and invalidate associated work. */
@@ -423,7 +504,7 @@ class Controller {
       return;
     }
     if (action === 'agentPause') {
-      this.setPaused(agent, !agent.paused);
+      await this.setPaused(agent, !agent.paused);
       return;
     }
     if (action === 'agentRevoke') {
@@ -436,20 +517,20 @@ class Controller {
         )) &&
         this.agents.includes(agent)
       )
-        this.revoke(agent);
+        await this.revoke(agent);
       return;
     }
     if (action === 'agentRotate') await this.rotateAgent(agent);
   }
   /** Invalidate current work and grant references when changing pause state. */
-  private setPaused(agent: Agent, paused: boolean) {
+  private async setPaused(agent: Agent, paused: boolean) {
     if (!this.agents.includes(agent)) return;
     agent.paused = paused;
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
     this.gateway?.cancelOwner(agent.id);
     this.router?.clearOwner(agent);
-    void this.saveAgents();
+    await this.saveAgents();
     this.render();
   }
   /** Copy a replacement credential, invalidate the previous digest and preserve grants; handle persistence failure explicitly. */
@@ -1263,9 +1344,17 @@ class Controller {
         gateway.cancelOwner(probe.agent.id);
       }
       check();
-      this.endpoint = endpoint;
-      if (endpoint.startsWith('https://')) {
-        this.oauth = new OAuthServer(
+      if (endpoint.startsWith('https://') && this.oauthVault && !this.oauthStorageFailed) {
+        // A changed resource cannot inherit existing OAuth clients or grants.
+        if (this.oauthState && this.oauthState.resource !== endpoint) {
+          const old = this.agents.filter((a) => a.authSource === 'oauth');
+          this.oauthState = { version: 1, resource: endpoint, sessions: [] };
+          for (const a of old) this.revoke(a);
+          await this.storeOAuth(this.oauthState);
+          fallbackNotice =
+            'Gateway URL changed. Previous OAuth grants were revoked; reconnect web clients.';
+        }
+        const oauth: OAuthServer = new OAuthServer(
           endpoint,
           (a) =>
             this.agents.includes(a) &&
@@ -1273,9 +1362,19 @@ class Controller {
             this.gateway === gateway &&
             vscode.workspace.isTrusted,
           (a) => this.revoke(a),
+          fetch,
+          async (state) => {
+            if (this.oauth !== oauth || this.gateway !== gateway || this.endpoint !== endpoint)
+              throw Error('Gateway changed');
+            await this.storeOAuth(state);
+          },
         );
-        gateway.setOAuth(this.oauth);
+        this.oauth = oauth;
+        if (this.oauthState) oauth.restore(this.oauthState, this.agents);
+        gateway.setOAuth(oauth);
       }
+      check();
+      this.endpoint = endpoint;
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
         if (
@@ -1994,7 +2093,7 @@ class Controller {
       {
         title: 'Connect agent',
         description:
-          'Choose OAuth or the existing token system. OAuth requires local approval and ends on gateway disconnect. Preset: ' +
+          'Choose OAuth or the existing token system. OAuth requires local approval and persists at the same HTTPS URL until expiry or revocation. Preset: ' +
           this.preset +
           '.' +
           (this.shellPermission === 'allow' && this.rules.execute !== 'block'
@@ -2079,7 +2178,7 @@ class Controller {
                 groups.map((g) => labels[g] + ': ' + snapshot[g]).join(', ') +
                 '\nShell: ' +
                 shell +
-                '\nOnly approve if the browser comparison code matches. OAuth access ends on disconnect.',
+                '\nOnly approve if the browser comparison code matches. This OAuth grant survives restart at the same HTTPS URL until expiry or revocation.',
             },
             'Authorize',
           );
@@ -2180,8 +2279,9 @@ class Controller {
     this.agents = this.agents.filter((a) => a !== agent);
     this.gateway?.cancelOwner(agent.id);
     this.router?.clearOwner(agent);
-    void this.saveAgents();
+    const saved = this.saveAgents();
     this.render();
+    return saved;
   }
   async revokeAllAgents() {
     if (!this.agents.length) {
@@ -2198,7 +2298,7 @@ class Controller {
       ))
     )
       return;
-    for (const agent of [...this.agents]) this.revoke(agent);
+    for (const agent of [...this.agents]) await this.revoke(agent);
     this.notice = 'All agent credentials revoked.';
     this.render();
   }
@@ -2303,7 +2403,7 @@ class Controller {
           'Revoke',
         )
       )
-        this.revoke(choice.agent);
+        await this.revoke(choice.agent);
     } else if (action === 'Rotate credential') {
       await this.rotateAgent(choice.agent);
     } else if (action === 'Change expiration') {
@@ -2313,12 +2413,12 @@ class Controller {
           picked.hours === 0 ? NEVER_EXPIRES : Date.now() + picked.hours * 3600000;
         this.scheduleExpiry(choice.agent);
         this.gateway?.refreshExpiry(choice.agent);
-        void this.saveAgents();
+        await this.saveAgents();
         this.notice = 'Updated credential expiration.';
         this.render();
       }
     } else if (action === 'Pause agent' || action === 'Resume agent') {
-      this.setPaused(choice.agent, action === 'Pause agent');
+      await this.setPaused(choice.agent, action === 'Pause agent');
     } else if (action === 'Individual operation permissions') {
       await this.operationPermissions(choice.agent);
     } else if (action === 'Workspace permissions') {
@@ -2401,7 +2501,7 @@ class Controller {
       }
       this.gateway?.cancelOwner(agent.id);
       router.clearOwner(agent, root.id);
-      void this.saveAgents();
+      await this.saveAgents();
       this.notice = 'Workspace access saved.';
       this.render();
     }
@@ -2490,7 +2590,7 @@ class Controller {
     agent.workspaces[root.id] = { generation: grant.generation, rules: grant.rules, overrides };
     this.gateway?.cancelOwner(agent.id);
     this.router?.clearOwner(agent, root.id);
-    void this.saveAgents();
+    await this.saveAgents();
     this.notice = 'Operation permissions saved.';
     this.render();
   }
@@ -2554,16 +2654,32 @@ class Controller {
     joined?.close();
     const coordinator = this.coordinator;
     this.coordinator = undefined;
-    this.oauth?.close();
-    this.oauth = undefined;
-    for (const agent of this.agents.filter((a) => a.authSource === 'oauth')) this.revoke(agent);
+    if (this.oauth) {
+      this.oauthState = this.oauth.snapshot();
+      this.oauth.close();
+      this.oauth = undefined;
+    }
     this.endpoint = '';
+    // Pending approvals and unused authorization codes must not survive shutdown.
+    const completed = new Set(this.oauthState?.sessions.map((s) => s.agent.id) || []);
+    for (const a of this.agents.filter((a) => a.authSource === 'oauth' && !completed.has(a.id)))
+      this.revoke(a);
+    const persisted = this.saveAgents().catch(() => {
+      this.log.appendLine('Credential state could not be saved during shutdown.');
+    });
     this.router?.clear();
     this.router = undefined;
     const stoppingJobs = this.jobs.stopAll();
     const gateway = this.gateway;
     this.gateway = undefined;
-    await Promise.all([this.tunnel.stop(), gateway?.stop(), coordinator?.close(), stoppingJobs]);
+    await Promise.all([
+      this.tunnel.stop(),
+      gateway?.stop(),
+      coordinator?.close(),
+      stoppingJobs,
+      persisted,
+    ]);
+    await this.oauthVault?.flush();
     if (this.jobs.running)
       throw Error('Previous jobs are still stopping; reconnect only after they exit.');
     this.render();
@@ -2587,8 +2703,9 @@ function validateHttps(value: string) {
     throw Error('Enter a plain HTTPS hostname');
 }
 let controller: Controller | undefined;
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
   controller = new Controller(context);
+  await controller.initializeOAuth();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),

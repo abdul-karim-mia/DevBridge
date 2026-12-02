@@ -90,7 +90,7 @@ function validOverrides(v: unknown): Record<string, Decision> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 /** Validate persisted records defensively. Reject invalid, expired, duplicated and unscoped credentials. */
-export function parsePersistedAgents(raw: unknown, now = Date.now()): Agent[] {
+export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth = false): Agent[] {
   if (!Array.isArray(raw)) return [];
   const out: Agent[] = [];
   const seen = new Set<string>();
@@ -103,8 +103,9 @@ export function parsePersistedAgents(raw: unknown, now = Date.now()): Agent[] {
     if (typeof a.expires !== 'number' || !Number.isFinite(a.expires) || a.expires <= now) continue;
     if (!validRules(a.rules)) continue;
     // OAuth sessions are deliberately not restored as static bearer credentials.
-    if (a.authSource === 'oauth') continue;
-    const authSource = a.authSource === 'direct' ? 'direct' : 'manual';
+    if (a.authSource === 'oauth' && !allowOAuth) continue;
+    const authSource =
+      a.authSource === 'oauth' ? 'oauth' : a.authSource === 'direct' ? 'direct' : 'manual';
     let workspaces: Record<string, WorkspaceGrant> | undefined;
     if (a.workspaces && typeof a.workspaces === 'object') {
       workspaces = {};

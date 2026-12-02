@@ -19,3 +19,8 @@ SHA256SUMS.txt
 
 # Standalone product website; not part of the VSIX.
 web/**
+
+# Local promotional media and test runtimes; never ship these.
+promo-local/**
+.vscode-test/**
+.vscode-test-web/**

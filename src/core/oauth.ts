@@ -1,7 +1,8 @@
-/** Local, opt-in OAuth authorization for web MCP clients. Tokens and registrations are gateway-session scoped. */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+/** Local, opt-in OAuth authorization; completed grants can be restored only for their original HTTPS resource. */
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Agent } from '../policy';
+import { parsePersistedAgents, type Agent } from '../policy';
+import { z } from 'zod';
 
 export type ClientProfile = 'chatgpt' | 'claude' | 'gemini' | 'token';
 export type Registration = 'cimd' | 'dcr' | 'manual';
@@ -62,8 +63,8 @@ type Session = {
   scope: string;
   access: string;
   expires: number;
-  refresh: string;
-  used: string[];
+  refreshKey: string;
+  sequence: number;
 };
 const random = () => randomBytes(32).toString('base64url');
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -188,6 +189,77 @@ function params(p: URLSearchParams) {
   }
   return p;
 }
+export type StoredSession = Omit<Session, 'client' | 'agent'> & { client: Client; agent: Agent };
+export type OAuthState = { version: 1; resource: string; sessions: StoredSession[] };
+const digestPattern = /^[a-f0-9]{64}$/;
+const clientSchema = z
+  .object({
+    id: z.string().min(1).max(2048),
+    profile: z.enum(['chatgpt', 'claude', 'gemini', 'token']),
+    mode: z.enum(['cimd', 'dcr', 'manual']),
+    redirects: z.array(z.string().max(2048)).min(1).max(16),
+    method: z.enum(['none', 'client_secret_basic', 'client_secret_post']),
+    secret: z.string().regex(digestPattern).optional(),
+  })
+  .strict();
+const sessionSchema = z
+  .object({
+    client: clientSchema,
+    agent: z.unknown(),
+    scope: z.string().max(100),
+    access: z.string().regex(digestPattern),
+    expires: z.number().int().nonnegative(),
+    refreshKey: z.string().regex(validToken),
+    sequence: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(Number.MAX_SAFE_INTEGER - 1),
+  })
+  .strict();
+export function parseOAuthState(raw: unknown, now = Date.now()): OAuthState {
+  const parsed = z
+    .object({
+      version: z.literal(1),
+      resource: z.string().max(2048),
+      sessions: z.array(sessionSchema).max(32),
+    })
+    .strict()
+    .parse(raw);
+  const u = https(parsed.resource);
+  if (!u || u.pathname !== '/mcp' || u.search || u.href !== parsed.resource)
+    throw Error('Invalid stored OAuth resource');
+  const sessions: StoredSession[] = [],
+    seen = new Set<string>(),
+    clients = new Map<string, string>();
+  for (const s of parsed.sessions) {
+    const a = parsePersistedAgents([s.agent], now, true)[0];
+    if (!a || a.authSource !== 'oauth') continue;
+    const c = s.client;
+    if (
+      seen.has(a.id) ||
+      !(webClients[c.profile].methods as readonly string[]).includes(c.mode) ||
+      (c.mode === 'cimd'
+        ? !metadataAllowed(c.profile, c.id) || c.method !== 'none'
+        : !/^devbridge-[A-Za-z0-9_-]{43}$/.test(c.id)) ||
+      (c.method === 'none' ? !!c.secret : !c.secret) ||
+      !c.redirects.every((r) =>
+        validRedirect(c.profile, r, c.profile === 'token' ? c.redirects[0] : undefined),
+      ) ||
+      !s.scope.split(' ').includes('mcp') ||
+      s.scope.split(' ').some((x) => !supportedScopes.includes(x))
+    )
+      throw Error('Invalid stored OAuth grant');
+    const identity = JSON.stringify(c);
+    if (clients.has(c.id) && clients.get(c.id) !== identity)
+      throw Error('Conflicting stored OAuth client');
+    clients.set(c.id, identity);
+    seen.add(a.id);
+    sessions.push({ ...s, agent: a, expires: Math.min(s.expires, a.expires) });
+  }
+  return { version: 1, resource: parsed.resource, sessions };
+}
+
 export class OAuthServer {
   readonly issuer: string;
   readonly resource: string;
@@ -203,12 +275,66 @@ export class OAuthServer {
     private active: (agent: Agent) => boolean,
     private revoke: (agent: Agent) => void,
     private fetchMetadata = fetch,
+    private persist?: (state: OAuthState) => Promise<void>,
   ) {
     const u = https(endpoint);
     if (!u || u.pathname !== '/mcp' || u.search)
       throw Error('OAuth requires a public HTTPS MCP endpoint');
     this.issuer = u.origin;
     this.resource = u.href;
+  }
+  snapshot(): OAuthState {
+    return {
+      version: 1,
+      resource: this.resource,
+      sessions: [...this.sessions.values()]
+        .filter(
+          (s) =>
+            this.active(s.agent) &&
+            s.agent.expires > Date.now() &&
+            Object.keys(s.agent.workspaces || {}).length,
+        )
+        .map((s) => structuredClone(s)),
+    };
+  }
+  restore(state: OAuthState, agents: Agent[]) {
+    if (this.closed || state.resource !== this.resource) throw Error('OAuth resource changed');
+    const checked = parseOAuthState(state);
+    for (const s of checked.sessions) {
+      const agent = agents.find((a) => a.id === s.agent.id && a.authSource === 'oauth');
+      if (!agent || !this.active(agent)) continue;
+      let client = this.clients.get(s.client.id);
+      if (!client) {
+        client = s.client;
+        this.clients.set(client.id, client);
+      }
+      this.sessions.set(agent.id, { ...s, client, agent });
+    }
+  }
+  private async commit() {
+    if (this.closed) throw new OAuthError('temporarily_unavailable', 503);
+    if (this.persist) {
+      try {
+        await this.persist(this.snapshot());
+      } catch {
+        this.close();
+        throw new OAuthError('temporarily_unavailable', 503);
+      }
+    }
+    if (this.closed) throw new OAuthError('temporarily_unavailable', 503);
+  }
+  private refreshToken(s: Session, sequence = s.sequence) {
+    const mac = createHmac('sha256', Buffer.from(s.refreshKey, 'base64url'))
+      .update(JSON.stringify([this.resource, s.client.id, s.agent.id, sequence]))
+      .digest('base64url');
+    return 'db1.' + s.agent.id + '.' + sequence + '.' + mac;
+  }
+  private refreshSequence(s: Session, raw: string) {
+    const match = /^db1\.([a-f0-9]{16})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{43})$/.exec(raw);
+    if (!match || match[1] !== s.agent.id) return;
+    const n = Number(match[2]);
+    if (!Number.isSafeInteger(n) || !equal(this.refreshToken(s, n), raw)) return;
+    return n;
   }
   get metadataUrl() {
     return this.issuer + '/.well-known/oauth-protected-resource/mcp';
@@ -375,7 +501,8 @@ export class OAuthServer {
       throw new OAuthError('invalid_client', 401);
     return c;
   }
-  private issue(s: Session, refresh: string) {
+  private issue(s: Session) {
+    const refresh = this.refreshToken(s);
     const access = random();
     s.access = digest(access);
     s.expires = Math.min(s.agent.expires, Date.now() + 3600_000);
@@ -606,14 +733,20 @@ export class OAuthServer {
         res.writeHead(302, { Location: redirect.href }).end();
       } else {
         const p = params(new URLSearchParams(await body(req, 'application/x-www-form-urlencoded')));
+        if (this.closed) throw new OAuthError('temporarily_unavailable', 503);
         this.resourceCheck(p);
         const client = this.clientAuth(req, p);
         if (path === '/revoke') {
-          const d = digest(p.get('token') || '');
+          const raw = p.get('token') || '',
+            d = digest(raw);
           for (const s of this.sessions.values())
-            if (s.client === client && (equal(s.access, d) || equal(s.refresh, d))) {
+            if (
+              s.client === client &&
+              (equal(s.access, d) || this.refreshSequence(s, raw) !== undefined)
+            ) {
               this.forget(s.agent);
               this.revoke(s.agent);
+              await this.commit();
               break;
             }
           json(res, 200, {});
@@ -632,39 +765,48 @@ export class OAuthServer {
           )
             throw new OAuthError('invalid_grant');
           this.codes.delete(key);
-          const refresh = random(),
-            s: Session = {
-              client,
-              agent: code.agent,
-              scope: code.request.scope,
-              access: '',
-              expires: 0,
-              refresh: digest(refresh),
-              used: [],
-            };
+          const s: Session = {
+            client,
+            agent: code.agent,
+            scope: code.request.scope,
+            access: '',
+            expires: 0,
+            refreshKey: random(),
+            sequence: 0,
+          };
           this.sessions.set(code.agent.id, s);
-          json(res, 200, this.issue(s, refresh));
+          const tokens = this.issue(s);
+          await this.commit();
+          if (!this.active(s.agent) || s.agent.paused || this.sessions.get(s.agent.id) !== s)
+            throw new OAuthError('invalid_grant');
+          json(res, 200, tokens);
         } else if (p.get('grant_type') === 'refresh_token') {
-          const d = digest(p.get('refresh_token') || '');
+          const raw = p.get('refresh_token') || '';
           const s = [...this.sessions.values()].find(
-            (s) => s.client === client && (equal(s.refresh, d) || s.used.includes(d)),
+            (s) => s.client === client && this.refreshSequence(s, raw) !== undefined,
           );
           if (!s || !this.active(s.agent) || s.agent.paused) throw new OAuthError('invalid_grant');
-          if (s.used.includes(d)) {
+          const n = this.refreshSequence(s, raw)!;
+          if (n < s.sequence) {
             this.forget(s.agent);
             this.revoke(s.agent);
+            await this.commit();
             throw new OAuthError('invalid_grant');
           }
+          if (n !== s.sequence || s.sequence >= Number.MAX_SAFE_INTEGER - 2)
+            throw new OAuthError('invalid_grant');
           if (p.has('scope') && p.get('scope') !== s.scope) throw new OAuthError('invalid_scope');
-          if (s.used.length >= 168) {
-            this.forget(s.agent);
-            this.revoke(s.agent);
+          s.sequence++;
+          const tokens = this.issue(s);
+          await this.commit();
+          if (
+            !this.active(s.agent) ||
+            s.agent.paused ||
+            this.sessions.get(s.agent.id) !== s ||
+            s.sequence !== n + 1
+          )
             throw new OAuthError('invalid_grant');
-          }
-          const refresh = random();
-          s.used.push(s.refresh);
-          s.refresh = digest(refresh);
-          json(res, 200, this.issue(s, refresh));
+          json(res, 200, tokens);
         } else throw new OAuthError('unsupported_grant_type');
       }
     } catch (e) {

@@ -9,7 +9,10 @@ import {
   validRedirect,
   type ClientProfile,
   type Registration,
+  type OAuthState,
+  parseOAuthState,
 } from '../src/core/oauth';
+import { OAuthVault } from '../src/core/oauth-vault';
 import { Gateway } from '../src/server';
 import { Registry } from '../src/registry';
 import { Workspace } from '../src/workspace';
@@ -30,9 +33,9 @@ async function fixture(fn: (f: Awaited<ReturnType<typeof setup>>) => Promise<voi
     await f.close();
   }
 }
-async function setup() {
+async function setup(state?: OAuthState, persist?: (state: OAuthState) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'devbridge-oauth-')),
-    agents: Agent[] = [],
+    agents: Agent[] = state ? parseOAuthState(state).sessions.map((s) => s.agent) : [],
     jobs = new Jobs();
   const workspace = await Workspace.open(root);
   await workspace.create('hello.txt', 'synthetic OAuth fixture');
@@ -69,7 +72,9 @@ async function setup() {
         { headers: { 'content-type': 'application/json' } },
       );
     },
+    persist,
   );
+  if (state) oauth.restore(state, agents);
   gateway.setOAuth(oauth);
   const base = 'http://127.0.0.1:' + (await gateway.start());
   let approved = 0;
@@ -87,7 +92,15 @@ async function setup() {
         assert.match(info.comparison, /^[A-F0-9]{8}$/);
         approved++;
         if (deny) return;
-        const a = issueAgent('OAuth fixture', presets.Observer, 1, undefined, 'oauth').agent;
+        const a = issueAgent(
+          'OAuth fixture',
+          presets.Observer,
+          1,
+          {
+            ['a'.repeat(24)]: { generation: 'fixture-generation', rules: { ...presets.Observer } },
+          },
+          'oauth',
+        ).agent;
         agents.push(a);
         return a;
       },
@@ -310,6 +323,260 @@ test('CIMD public method from plural metadata and local denial', async () =>
     f.oauth.forget(agent);
     assert.equal(f.oauth.authenticate(t.access_token), undefined);
   }));
+
+test('all OAuth modes restore client identity, permissions and rotating tokens after gateway restart', async () => {
+  for (const mode of ['cimd', 'dcr', 'manual'] as const) {
+    const secrets = new Map<string, string>();
+    const storage = {
+      get: async (key: string) => secrets.get(key),
+      store: async (key: string, value: string) => {
+        secrets.set(key, value);
+      },
+      delete: async (key: string) => {
+        secrets.delete(key);
+      },
+    };
+    const vault = new OAuthVault(storage, 'workspace-A', async () => {});
+    const persist = (state: OAuthState) => vault.write(state);
+    const first = await setup(undefined, persist);
+    let id = '',
+      clientSecret: string | undefined,
+      initial: any,
+      current: any;
+    const profile = mode === 'cimd' ? 'chatgpt' : mode === 'manual' ? 'gemini' : 'claude';
+    const callback =
+      profile === 'chatgpt' ? chatRedirect : profile === 'gemini' ? gemRedirect : redirect;
+    try {
+      const manual = first.arm(
+        profile,
+        mode,
+        mode === 'manual' ? callback : undefined,
+        mode === 'manual',
+      );
+      if (mode === 'manual') {
+        id = manual!.clientId;
+        clientSecret = manual!.clientSecret;
+      } else if (mode === 'dcr') {
+        const registered = await (await first.register(callback, 'client_secret_basic')).json();
+        id = registered.client_id;
+        clientSecret = registered.client_secret;
+      } else id = 'https://chatgpt.com/oauth/client.json';
+      const auth = await first.authorize(id, callback);
+      const credentials =
+        mode === 'dcr'
+          ? {}
+          : { client_id: id, ...(clientSecret ? { client_secret: clientSecret } : {}) };
+      const headers: Record<string, string> =
+        mode === 'dcr'
+          ? { Authorization: 'Basic ' + Buffer.from(id + ':' + clientSecret).toString('base64') }
+          : {};
+      const exchange = await first.form(
+        {
+          grant_type: 'authorization_code',
+          code: auth.code,
+          redirect_uri: callback,
+          code_verifier: auth.verifier,
+          ...credentials,
+        },
+        headers,
+      );
+      assert.equal(exchange.status, 200);
+      initial = await exchange.json();
+      const stored = await vault.load();
+      assert.equal(stored?.sessions.length, 1);
+      assert.equal(stored?.sessions[0].client.id, id);
+      const encryptedInput = secrets.get(vault.key)!;
+      assert.ok(!encryptedInput.includes(initial.access_token));
+      assert.ok(!encryptedInput.includes(initial.refresh_token));
+      if (clientSecret) assert.ok(!encryptedInput.includes(clientSecret));
+      assert.deepEqual(stored?.sessions[0].agent.rules, presets.Observer);
+    } finally {
+      await first.close();
+    }
+    const saved = (await vault.load())!;
+    const other = new OAuthServer(
+      'https://other.example/mcp',
+      () => true,
+      () => {},
+    );
+    assert.throws(
+      () =>
+        other.restore(
+          saved,
+          saved.sessions.map((s) => s.agent),
+        ),
+      /resource changed/,
+    );
+    assert.equal(other.authenticate(initial.access_token), undefined);
+    assert.equal(await new OAuthVault(storage, 'workspace-B', async () => {}).load(), undefined);
+    const second = await setup(saved, persist);
+    try {
+      assert.equal(second.approvals(), 0);
+      assert.ok(second.oauth.authenticate(initial.access_token));
+      const c = await second.connect(initial.access_token);
+      try {
+        const read = await c.callTool({
+          name: 'read',
+          arguments: { operation: 'file.read', args: { path: 'hello.txt' } },
+        });
+        assert.match(JSON.stringify(read), /synthetic OAuth fixture/);
+        const denied = await c.callTool({
+          name: 'edit',
+          arguments: { operation: 'file.create', args: { path: 'denied.txt', content: 'no' } },
+        });
+        assert.equal(denied.isError, true);
+      } finally {
+        await c.close();
+      }
+      const credentials =
+        mode === 'dcr'
+          ? {}
+          : { client_id: id, ...(clientSecret ? { client_secret: clientSecret } : {}) };
+      const headers: Record<string, string> =
+        mode === 'dcr'
+          ? { Authorization: 'Basic ' + Buffer.from(id + ':' + clientSecret).toString('base64') }
+          : {};
+      const response = await second.form(
+        { grant_type: 'refresh_token', refresh_token: initial.refresh_token, ...credentials },
+        headers,
+      );
+      assert.equal(response.status, 200);
+      current = await response.json();
+      assert.equal(second.oauth.authenticate(initial.access_token), undefined);
+      assert.ok(second.oauth.authenticate(current.access_token));
+    } finally {
+      await second.close();
+    }
+    const rotated = (await vault.load())!;
+    const third = await setup(rotated, persist);
+    try {
+      assert.ok(third.oauth.authenticate(current.access_token));
+      const credentials =
+        mode === 'dcr'
+          ? {}
+          : { client_id: id, ...(clientSecret ? { client_secret: clientSecret } : {}) };
+      const headers: Record<string, string> =
+        mode === 'dcr'
+          ? { Authorization: 'Basic ' + Buffer.from(id + ':' + clientSecret).toString('base64') }
+          : {};
+      const replay = await third.form(
+        { grant_type: 'refresh_token', refresh_token: initial.refresh_token, ...credentials },
+        headers,
+      );
+      assert.equal(replay.status, 400);
+      assert.equal(third.oauth.authenticate(current.access_token), undefined);
+      assert.equal((await vault.load())?.sessions.length, 0);
+    } finally {
+      await third.close();
+    }
+    const fourth = await setup((await vault.load())!, persist);
+    try {
+      assert.equal(fourth.oauth.authenticate(current.access_token), undefined);
+    } finally {
+      await fourth.close();
+    }
+  }
+});
+test('restored expired access can refresh; paused and expired grants cannot', async () => {
+  let saved: OAuthState | undefined;
+  const first = await setup(undefined, async (s) => {
+    saved = s;
+  });
+  let tokens: any, id: string;
+  try {
+    const c = first.arm('gemini', 'manual', gemRedirect)!;
+    id = c.clientId;
+    const a = await first.authorize(id, gemRedirect);
+    tokens = await (
+      await first.form({
+        grant_type: 'authorization_code',
+        client_id: id,
+        redirect_uri: gemRedirect,
+        code: a.code,
+        code_verifier: a.verifier,
+      })
+    ).json();
+  } finally {
+    await first.close();
+  }
+  assert.ok(saved);
+  const expiredAccess = structuredClone(saved);
+  expiredAccess.sessions[0].expires = Date.now() - 1;
+  const second = await setup(expiredAccess);
+  try {
+    assert.equal(second.oauth.authenticate(tokens.access_token), undefined);
+    const r = await second.form({
+      grant_type: 'refresh_token',
+      client_id: id!,
+      refresh_token: tokens.refresh_token,
+    });
+    assert.equal(r.status, 200);
+  } finally {
+    await second.close();
+  }
+  const paused = structuredClone(saved);
+  paused.sessions[0].agent.paused = true;
+  const third = await setup(paused);
+  try {
+    assert.equal(third.oauth.authenticate(tokens.access_token), undefined);
+    assert.equal(
+      (
+        await third.form({
+          grant_type: 'refresh_token',
+          client_id: id!,
+          refresh_token: tokens.refresh_token,
+        })
+      ).status,
+      400,
+    );
+  } finally {
+    await third.close();
+  }
+  const expired = structuredClone(saved);
+  expired.sessions[0].agent.expires = Date.now() - 1;
+  assert.equal(parseOAuthState(expired).sessions.length, 0);
+  const corrupt = structuredClone(saved);
+  corrupt.sessions[0].client.redirects = ['https://evil.example/callback'];
+  assert.throws(() => parseOAuthState(corrupt));
+});
+test('failed durable write prevents token issuance and disables stale OAuth state', async () => {
+  let erased = false,
+    blocked = false;
+  const vault = new OAuthVault(
+    {
+      get: async () => undefined,
+      store: async () => {
+        throw Error('disk full');
+      },
+      delete: async () => {
+        erased = true;
+      },
+    },
+    'workspace',
+    async () => {
+      blocked = true;
+    },
+  );
+  const f = await setup(undefined, (s) => vault.write(s));
+  try {
+    const c = f.arm('gemini', 'manual', gemRedirect)!;
+    const a = await f.authorize(c.clientId, gemRedirect);
+    const r = await f.form({
+      grant_type: 'authorization_code',
+      client_id: c.clientId,
+      redirect_uri: gemRedirect,
+      code: a.code,
+      code_verifier: a.verifier,
+    });
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).access_token, undefined);
+    assert.ok(erased && blocked);
+    assert.equal(f.oauth.snapshot().sessions.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test('redirect validation fails closed', () => {
   assert.ok(validRedirect('gemini', gemRedirect));
   assert.ok(validRedirect('claude', redirect));
