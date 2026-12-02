@@ -21,7 +21,10 @@ export async function ownsListener(pid: number, port: number, started?: number):
   try {
     let ids: number[] = [];
     if (process.platform === 'win32') {
-      const { stdout } = await exec('netstat.exe', ['-ano', '-p', 'tcp'], opts);
+      const { stdout } = await exec('netstat.exe', ['-ano', '-p', 'tcp'], {
+        ...opts,
+        timeout: 8000,
+      });
       for (const line of stdout.split(/\r?\n/)) {
         const [proto, local, , state, owner] = line.trim().split(/\s+/);
         if (
@@ -33,7 +36,26 @@ export async function ownsListener(pid: number, port: number, started?: number):
       }
       if (!ids.length) return false;
       // Check creation time even for a direct listener. Check parent chain and creation time; refuse stale/reused PIDs and ambiguous results.
-      if (started === undefined) return false;
+      if (started === undefined || !Number.isFinite(started)) return false;
+      // Direct listeners only need the root creation time; avoid enumerating every process through CIM.
+      if (ids.every((id) => id === pid)) {
+        const { stdout: created } = await exec(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `$ErrorActionPreference='Stop'; ([DateTimeOffset](Get-Process -Id ${pid} -ErrorAction Stop).StartTime).ToUnixTimeMilliseconds()`,
+          ],
+          { ...opts, timeout: 15000 },
+        );
+        const timestamp = Number(created.trim());
+        return (
+          /^\d+$/.test(created.trim()) &&
+          Number.isFinite(timestamp) &&
+          Math.abs(timestamp - started) <= 10000
+        );
+      }
       const { stdout: table } = await exec(
         'powershell.exe',
         [
@@ -42,7 +64,7 @@ export async function ownsListener(pid: number, port: number, started?: number):
           '-Command',
           'Get-CimInstance Win32_Process | ForEach-Object { [PSCustomObject]@{pid=[int]$_.ProcessId;parent=[int]$_.ParentProcessId;created=([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()} } | ConvertTo-Json -Compress',
         ],
-        { ...opts, timeout: 10000 },
+        { ...opts, timeout: 15000 },
       );
       const decoded = JSON.parse(table);
       if (!Array.isArray(decoded)) return false;

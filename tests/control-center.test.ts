@@ -49,7 +49,7 @@ test('approval queue is bounded, review-bound, cancellable, expiring and fail-cl
   const abort = new AbortController();
   const first = manager.request(info, 'complete args', () => active, abort.signal);
   const second = manager.request(info, 'second', () => active);
-  assert.equal(await manager.request(info, 'full', () => active), false);
+  assert.equal(await manager.request(info, 'full', () => active), 'busy');
   assert.equal(manager.list().length, 2);
   const id = manager.list()[0].id;
   await manager.review(id, async (_title, detail) => {
@@ -61,14 +61,14 @@ test('approval queue is bounded, review-bound, cancellable, expiring and fail-cl
   assert.equal(await second, false);
   const third = manager.request(info, 'cancel', () => active, abort.signal);
   abort.abort();
-  assert.equal(await third, false);
+  assert.equal(await third, 'cancelled');
   assert.equal(manager.list().length, 0);
   const fourth = manager.request(info, 'expired', () => active, undefined, 20);
-  assert.equal(await fourth, false);
+  assert.equal(await fourth, 'timeout');
   const fifth = manager.request(info, 'stale', () => active);
   active = false;
   await manager.review(manager.list()[0].id, async () => true);
-  assert.equal(await fifth, false);
+  assert.equal(await fifth, 'revoked');
   assert.ok(changed > 0);
   active = true;
   const pending = manager.request(info, 'review cancelled', () => active);
@@ -81,7 +81,12 @@ test('approval queue is bounded, review-bound, cancellable, expiring and fail-cl
   });
   manager.clear();
   await reviewed;
-  assert.equal(await pending, false);
+  assert.equal(await pending, 'cancelled');
+  const unavailable = manager.request(info, 'UI unavailable', () => active);
+  await manager.review(manager.list()[0].id, async () => {
+    throw Error('UI closed');
+  });
+  assert.equal(await unavailable, 'unavailable');
 });
 test('recovery budget is capped and cancellable, folder sets must match', async () => {
   const recovery = new RecoveryBudget([1, 1, 1]);

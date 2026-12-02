@@ -15,7 +15,7 @@ import {
   type ScopedAgent,
 } from '../src/policy';
 import { applyPatch, emptyPatch, effectiveRule } from '../src/core/access-model';
-import { ApprovalManager } from '../src/core/approvals';
+import { ApprovalManager, approvalError } from '../src/core/approvals';
 import { connectionMethods, methodGuide, setupLinks } from '../src/core/setup-guide';
 import { credentialText } from '../src/core/credential-format';
 import { inbound } from '../src/ui/protocol';
@@ -61,13 +61,13 @@ test('always approval is request-bound and cannot be forged for mandatory-only r
   assert.equal(await answer, 'always');
   answer = approvals.request({ ...info, rememberable: false }, 'detail', () => true);
   await approvals.review(approvals.list()[0].id, async () => 'always');
-  assert.equal(await answer, false);
+  assert.equal(await answer, 'invalid');
   const ac = new AbortController();
   answer = approvals.request({ ...info, rememberable: true }, 'detail', () => true, ac.signal);
   const id = approvals.list()[0].id;
   ac.abort();
   await approvals.review(id, async () => 'always');
-  assert.equal(await answer, false);
+  assert.equal(await answer, 'cancelled');
   assert.ok(
     inbound.safeParse({ type: 'alwaysAllow', id: '9d191a01-3ea4-4d7a-a180-18f1dbf136ab' }).success,
   );
@@ -78,6 +78,22 @@ test('always approval is request-bound and cannot be forged for mandatory-only r
       operation: 'git.push',
     }).success,
   );
+});
+test('only affirmative approval results can authorize execution', () => {
+  assert.equal(approvalError(true), undefined);
+  assert.equal(approvalError('always'), undefined);
+  for (const result of [
+    false,
+    'timeout',
+    'cancelled',
+    'revoked',
+    'busy',
+    'unavailable',
+    'invalid',
+  ] as const)
+    assert.ok(approvalError(result) instanceof Error);
+  assert.match(approvalError('timeout')!.message, /timed out/);
+  assert.match(approvalError(false)!.message, /denied by local review/);
 });
 test('remembered push is explicit, scoped, persistent and reset by relevant Access changes', () => {
   const ops = Registry.templateCatalog(),

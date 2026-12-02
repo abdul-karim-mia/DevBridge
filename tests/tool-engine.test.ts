@@ -23,7 +23,7 @@ async function fixture(fn: (root: string, w: Workspace, j: Jobs) => Promise<void
     await fn(root, w, j);
   } finally {
     await j.stopAll();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 test('dedicated shell policy cannot be bypassed by Allow override; explicit opt-in works', async () =>
@@ -44,7 +44,11 @@ test('dedicated shell policy cannot be bypassed by Allow override; explicit opt-
       shellPermission: () => policy,
     });
     const run = () =>
-      r.invoke(agent, 'run', 'command.shell', { script: 'echo safe-test', waitMs: 5000 });
+      r.invoke(agent, 'run', 'command.shell', {
+        script: 'echo safe-test',
+        waitMs: 0,
+        timeoutMs: 30000,
+      });
     assert.equal(r.discover(agent, '', 'command.shell')[0].permission, 'ask');
     await assert.rejects(run(), /denied/);
     assert.equal(approvals, 1);
@@ -52,7 +56,9 @@ test('dedicated shell policy cannot be bypassed by Allow override; explicit opt-
     await assert.rejects(run(), /Blocked/);
     assert.equal(approvals, 1);
     policy = 'allow';
-    const result = (await run()) as { state: string; output: string };
+    const started = (await run()) as { id: string };
+    await j.wait(agent.id, started.id, 30000);
+    const result = j.output(agent.id, started.id);
     assert.equal(result.state, 'done');
     assert.match(result.output, /safe-test/);
     agent.rules.execute = 'block';

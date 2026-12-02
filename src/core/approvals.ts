@@ -1,5 +1,19 @@
 import { randomUUID } from 'node:crypto';
-export type ApprovalDecision = boolean | 'always';
+export type ApprovalFailure =
+  'timeout' | 'cancelled' | 'revoked' | 'busy' | 'unavailable' | 'invalid';
+export type ApprovalDecision = boolean | 'always' | ApprovalFailure;
+export function approvalError(result: ApprovalDecision): Error | undefined {
+  if (result === true || result === 'always') return;
+  const messages: Record<ApprovalFailure, string> = {
+    timeout: 'Approval timed out; retry and review the local request',
+    cancelled: 'Approval cancelled before a decision',
+    revoked: 'Approval revoked because access changed',
+    busy: 'Approval queue busy; retry later',
+    unavailable: 'Approval UI unavailable; open DevBridge and retry',
+    invalid: 'Invalid approval decision',
+  };
+  return Error(result === false ? 'Permission denied by local review' : messages[result]);
+}
 export interface ApprovalItem {
   rememberable?: boolean;
   id: string;
@@ -38,29 +52,35 @@ export class ApprovalManager {
     timeout = 120000,
     preview?: () => Promise<void>,
   ) {
-    if (this.entries.size >= this.max || signal?.aborted || !active())
-      return Promise.resolve(false);
+    if (signal?.aborted) return Promise.resolve<ApprovalDecision>('cancelled');
+    if (!active()) return Promise.resolve<ApprovalDecision>('revoked');
+    if (timeout <= 0) return Promise.resolve<ApprovalDecision>('timeout');
+    if (this.entries.size >= this.max) return Promise.resolve<ApprovalDecision>('busy');
     return new Promise<ApprovalDecision>((resolve) => {
       const controller = new AbortController();
       const created = Date.now(),
         id = randomUUID(),
         item = { ...info, id, created, expires: created + timeout, reviewing: false };
-      const cancel = () => finish(false);
+      const cancel = () => finish('cancelled');
       const finish = (allow: ApprovalDecision) => {
         if (!this.entries.delete(id)) return;
         controller.abort();
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
         resolve(
-          allow && !signal?.aborted && Date.now() < item.expires && active()
-            ? allow === 'always' && !item.rememberable
-              ? false
-              : allow
-            : false,
+          signal?.aborted
+            ? 'cancelled'
+            : !active()
+              ? 'revoked'
+              : Date.now() >= item.expires
+                ? 'timeout'
+                : allow === 'always' && !item.rememberable
+                  ? 'invalid'
+                  : allow,
         );
         this.changed();
       };
-      const timer = setTimeout(cancel, timeout);
+      const timer = setTimeout(() => finish('timeout'), timeout);
       this.entries.set(id, { item, detail, preview, active, controller, finish });
       signal?.addEventListener('abort', cancel, { once: true });
       this.changed();
@@ -79,7 +99,7 @@ export class ApprovalManager {
     const entry = this.entries.get(id);
     if (!entry || entry.item.reviewing) return;
     if (!entry.active() || Date.now() >= entry.item.expires) {
-      entry.finish(false);
+      entry.finish(entry.active() ? 'timeout' : 'revoked');
       return;
     }
     entry.item.reviewing = true;
@@ -103,16 +123,16 @@ export class ApprovalManager {
       );
       entry.finish(allowed);
     } catch {
-      entry.finish(false);
+      entry.finish('unavailable');
     }
   }
   deny(id: string) {
     this.entries.get(id)?.finish(false);
   }
   cancelAgent(agentId: string) {
-    for (const e of [...this.entries.values()]) if (e.item.agentId === agentId) e.finish(false);
+    for (const e of [...this.entries.values()]) if (e.item.agentId === agentId) e.finish('revoked');
   }
   clear() {
-    for (const e of [...this.entries.values()]) e.finish(false);
+    for (const e of [...this.entries.values()]) e.finish('cancelled');
   }
 }

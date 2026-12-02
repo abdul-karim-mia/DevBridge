@@ -1,6 +1,8 @@
 /** Validates webview messages and serializes local actions. Form submissions are bound to a specific request ID. */
 import * as vscode from 'vscode';
 import type { AccessPatch } from '../core/access-model';
+import type { ApprovalFailure } from '../core/approvals';
+type FormFailure = ApprovalFailure | 'denied';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   Form,
@@ -22,6 +24,7 @@ type Pending = {
   resolve: (value: Values | undefined) => void;
   timer: ReturnType<typeof setTimeout>;
   cleanup?: () => void;
+  onFailure?: (reason: FormFailure) => void;
 };
 type PickItem = string | { label: string; description?: string; detail?: string };
 type PickOptions = { title?: string; placeHolder?: string; canPickMany?: boolean };
@@ -285,11 +288,11 @@ export class Sidebar implements vscode.WebviewViewProvider {
       const pending = this.pending;
       if (!pending || pending.form.id !== msg.id) return;
       if ((pending.form.expiresAt ?? 0) <= Date.now()) {
-        this.finish();
+        this.finish(undefined, 'timeout');
         return;
       }
       if (msg.type === 'cancel') {
-        this.finish();
+        this.finish(undefined, 'denied');
         return;
       }
       if (!this.visible) return;
@@ -375,17 +378,18 @@ export class Sidebar implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ type: 'state', state, form: this.pending?.form ?? null });
   }
   /** Resolve the pending form and release its timer and listeners. */
-  private finish(value?: Values) {
+  private finish(value?: Values, reason: FormFailure = 'cancelled') {
     const pending = this.pending;
     if (!pending) return;
     this.pending = undefined;
     clearTimeout(pending.timer);
     pending.cleanup?.();
+    if (value === undefined) pending.onFailure?.(reason);
     pending.resolve(value);
     this.update();
   }
-  private finishIf(id: string) {
-    if (this.pending?.form.id === id) this.finish();
+  private finishIf(id: string, reason: FormFailure = 'cancelled') {
+    if (this.pending?.form.id === id) this.finish(undefined, reason);
   }
   cancel() {
     this.finish();
@@ -406,8 +410,20 @@ export class Sidebar implements vscode.WebviewViewProvider {
     signal?: AbortSignal,
     copy?: (key: FormCopyKey) => Promise<void>,
     preview?: () => Promise<void>,
+    onFailure?: (reason: FormFailure) => void,
   ): Promise<Values | undefined> {
-    if (this.disposed || this.pending || signal?.aborted || timeout <= 0) return undefined;
+    if (this.disposed || this.pending || signal?.aborted || timeout <= 0) {
+      onFailure?.(
+        signal?.aborted
+          ? 'cancelled'
+          : timeout <= 0
+            ? 'timeout'
+            : this.pending
+              ? 'busy'
+              : 'unavailable',
+      );
+      return undefined;
+    }
     const id = randomUUID();
     const answer = new Promise<Values | undefined>((resolve) => {
       const abort = () => this.finishIf(id);
@@ -416,10 +432,11 @@ export class Sidebar implements vscode.WebviewViewProvider {
         validate,
         copy,
         preview,
+        onFailure,
         resolve,
         timer: setTimeout(() => {
           this.report('Form expired. Open it again to continue.');
-          abort();
+          this.finishIf(id, 'timeout');
         }, timeout),
         cleanup: () => signal?.removeEventListener('abort', abort),
       };
@@ -430,7 +447,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
       try {
         await this.focus();
       } catch {
-        this.finishIf(id);
+        this.finishIf(id, 'unavailable');
       }
     this.update();
     return answer;

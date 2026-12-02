@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { stat } from 'node:fs/promises';
 import { Agent, Decision, Group, redact, sensitive, type ScopedAgent } from './policy';
 import * as nodePath from 'node:path';
-import type { ApprovalDecision } from './core/approvals';
+import { approvalError, type ApprovalDecision } from './core/approvals';
 import { effectiveRule, withDependencies, operationDependencies } from './core/access-model';
 import { Workspace } from './workspace';
 import { Jobs } from './jobs';
@@ -1314,7 +1314,10 @@ export class Registry {
           ) &&
           (id !== 'command.shell' || this.host.shellPermission?.() === 'allow');
         const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
-        if (!approval || (approval === 'always' && !rememberable)) throw Error('Permission denied');
+        const failure = approvalError(
+          approval === 'always' && !rememberable ? 'invalid' : approval,
+        );
+        if (failure) throw failure;
         remember = approval === 'always';
       }
       if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)

@@ -598,6 +598,7 @@ class Controller {
       await this.approvals.review(
         entry.id,
         async (title, detail, signal, preview): Promise<ApprovalDecision> => {
+          let failure: ApprovalDecision = 'unavailable';
           const result = await this.sidebar.ask(
             {
               kind: 'operation',
@@ -622,8 +623,12 @@ class Controller {
             signal,
             undefined,
             preview,
+            (reason) => {
+              failure = reason === 'denied' ? false : reason;
+            },
           );
-          return result?.remember === true && entry.rememberable ? 'always' : !!result;
+          if (!result) return failure;
+          return result.remember === true && entry.rememberable ? 'always' : true;
         },
       );
     } finally {
