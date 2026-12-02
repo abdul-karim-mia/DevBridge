@@ -5,6 +5,7 @@ import { mount } from './reconcile';
 import { createPopup, reviewContent, copyControls } from './popup';
 import { permissionState, samePermissions } from './permissions-view';
 import type { PermissionState } from './protocol';
+import { emptyPatch, dirtyPatch, type AccessPatch } from '../core/access-model';
 import { pages, renderView, type Page } from './views';
 import type { TargetAction } from './protocol';
 import type { Action, Field, FormRequest, Summary, Values, Value } from './protocol';
@@ -42,6 +43,13 @@ let frozen: Summary['records'] | undefined,
   localMessage = '',
   submitButton: HTMLButtonElement | undefined,
   formDeadline: HTMLElement | undefined;
+let accessScope = 'defaults',
+  accessRoot = '*',
+  accessRevision = '',
+  accessPatch: AccessPatch = emptyPatch(),
+  accessPending = false,
+  accessFilter = '';
+const accessExpanded = new Set<string>();
 let activePopup: HTMLDialogElement | undefined;
 let previousFocus: HTMLElement | undefined;
 function requestInspection() {
@@ -108,6 +116,46 @@ function savePermissions() {
   api.postMessage({ type: 'savePermissions', base: permissionBase, next: permissionDraft });
   overview();
 }
+function syncAccess() {
+  const m = state?.accessModel;
+  if (!m || accessPending || dirtyPatch(accessPatch)) return;
+  if (
+    accessScope !== 'defaults' &&
+    accessScope !== 'all' &&
+    !m.agents.some((a) => a.id === accessScope)
+  )
+    accessScope = 'defaults';
+  if (accessRoot !== '*' && !m.roots.some((r) => r.id === accessRoot)) accessRoot = '*';
+  accessRevision = m.revision;
+}
+function resetAccess() {
+  accessPatch = emptyPatch();
+  accessPending = false;
+  syncAccess();
+  localMessage = '';
+  overview();
+}
+function selectAccess(scope: string, root: string) {
+  if (accessPending || dirtyPatch(accessPatch)) return;
+  accessScope = scope;
+  accessRoot = root;
+  accessFilter = '';
+  resetAccess();
+}
+function saveAccess() {
+  if (accessPending || !dirtyPatch(accessPatch) || accessRevision !== state?.accessModel?.revision)
+    return;
+  accessPending = true;
+  localMessage = '';
+  api.postMessage({
+    type: 'saveAccess',
+    revision: accessRevision,
+    scope: accessScope,
+    root: accessRoot,
+    patch: accessPatch,
+  });
+  overview();
+}
 function tickDeadline() {
   if (!formDeadline || !form?.expiresAt) return;
   const seconds = Math.max(0, Math.ceil((form.expiresAt - Date.now()) / 1000));
@@ -135,6 +183,7 @@ setInterval(() => {
 function overview() {
   if (!state) return;
   syncPermissions();
+  syncAccess();
   const previous = app.firstElementChild;
   const samePage = previous instanceof HTMLElement && previous.dataset.page === selected;
   const scroll = window.scrollY;
@@ -236,6 +285,35 @@ function overview() {
       },
       save: savePermissions,
       reset: resetPermissions,
+    },
+    access: {
+      scope: accessScope,
+      root: accessRoot,
+      revision: accessRevision,
+      patch: accessPatch,
+      pending: accessPending,
+      expanded: accessExpanded,
+      filter: accessFilter,
+      select: selectAccess,
+      change: (patch) => {
+        accessPatch = patch;
+        overview();
+      },
+      toggle: (tool) => {
+        if (accessExpanded.has(tool)) accessExpanded.delete(tool);
+        else accessExpanded.add(tool);
+        overview();
+      },
+      search: (filter) => {
+        accessFilter = filter;
+        overview();
+      },
+      save: saveAccess,
+      reset: resetAccess,
+    },
+    openAccess: (id) => {
+      selectAccess(id, '*');
+      navigate('Access');
     },
     expandedAgents,
     toggleAgent: (id) => {
@@ -597,6 +675,16 @@ function checkSelection() {
 }
 window.addEventListener('message', (event) => {
   const message = event.data;
+  if (message.type === 'navigate' && (message.page === 'Access' || message.page === 'Agents')) {
+    navigate(message.page);
+    return;
+  }
+  if (message.type === 'accessSaved') {
+    accessPending = false;
+    accessPatch = emptyPatch();
+    localMessage = 'Permissions saved.';
+    return;
+  }
   if (message.type === 'permissionsSaved') {
     permissionPending = false;
     permissionBase = permissionDraft ? structuredClone(permissionDraft) : undefined;
@@ -605,6 +693,7 @@ window.addEventListener('message', (event) => {
   }
   if (message.type === 'uiError' || message.type === 'copied') {
     permissionPending = false;
+    accessPending = false;
     localMessage = message.type === 'copied' ? 'Copied retained content.' : message.message;
     if (!form) overview();
     return;

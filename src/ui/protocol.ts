@@ -2,6 +2,7 @@ import type { ActivityRecord } from '../core/activity';
 import type { ConnectionState } from '../core/connection-state';
 import { z } from 'zod';
 import type { Rules, Decision } from '../policy';
+import type { AccessModel } from '../core/access-model';
 export const permissionSchema = z
   .object({
     read: z.enum(['allow', 'ask', 'block']),
@@ -116,6 +117,7 @@ export interface Summary {
   jobs: number;
   connection?: ReturnType<ConnectionState['snapshot']>;
   agentCards?: AgentCard[];
+  accessModel?: AccessModel;
   records?: ActivityRecord[];
   captureDetails?: boolean;
   shellPermission?: 'allow' | 'ask' | 'block';
@@ -160,11 +162,10 @@ export const actions = [
 ] as const;
 export type Action = (typeof actions)[number];
 export const targetActions = [
-  'agentManage',
+  'agentExpiry',
   'agentPause',
   'agentRevoke',
   'agentRotate',
-  'agentPermissions',
   'jobStop',
 ] as const;
 export type TargetAction = (typeof targetActions)[number];
@@ -176,6 +177,33 @@ const value = z.union([
 ]);
 export const inbound = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),
+  z
+    .object({
+      type: z.literal('saveAccess'),
+      revision: z.string().regex(/^[a-f0-9]{64}$/),
+      scope: z.string().regex(/^(?:defaults|all|[a-f0-9]{16})$/),
+      root: z.string().regex(/^(?:\*|[a-f0-9]{24})$/),
+      patch: z
+        .object({
+          rules: permissionSchema.partial(),
+          tools: z
+            .record(
+              z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/),
+              z.enum(['allow', 'ask', 'block', 'inherit']),
+            )
+            .refine((v) => Object.keys(v).length <= 32),
+          operations: z
+            .record(
+              z.string().regex(/^[a-zA-Z][a-zA-Z0-9.]{0,99}$/),
+              z.enum(['allow', 'ask', 'block', 'inherit']),
+            )
+            .refine((v) => Object.keys(v).length <= 300),
+          shell: z.enum(['allow', 'ask', 'block']).optional(),
+          access: z.enum(['allow', 'block']).optional(),
+        })
+        .strict(),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('savePermissions'),

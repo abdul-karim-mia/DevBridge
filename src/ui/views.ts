@@ -1,6 +1,7 @@
 import { activityView, type ActivityViewState } from './activity-view';
 import type { Summary, AgentCard } from './protocol';
 import { permissionEditor, type PermissionEditor } from './permissions-view';
+import { accessEditor, type AccessEditor } from './access-view';
 import {
   el,
   button,
@@ -30,6 +31,8 @@ type Context = {
   filter: (value: string) => void;
   activity: ActivityViewState;
   permissions: PermissionEditor;
+  access: AccessEditor;
+  openAccess: (id: string) => void;
   expandedAgents: Set<string>;
   toggleAgent: (id: string) => void;
 };
@@ -120,23 +123,27 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
     if (expanded)
       card.append(
         row(
-          button('Manage', () => c.target('agentManage', a.id), 'small', s.busy, a.id + 'manage'),
           button(
-            'Permissions',
-            () => c.target('agentPermissions', a.id),
+            'Expiration',
+            () => c.target('agentExpiry', a.id),
             'small',
-            !s.connected || s.busy,
-            a.id + 'rules',
+            s.busy,
+            a.id + 'expiry',
           ),
+          button('Permissions', () => c.openAccess(a.id), 'small', s.busy, a.id + 'rules'),
         ),
         row(
-          button(
-            'Rotate',
-            () => c.target('agentRotate', a.id),
-            'small',
-            !s.connected || s.busy,
-            a.id + 'rotate',
-          ),
+          ...(a.mode === 'OAuth'
+            ? []
+            : [
+                button(
+                  'Rotate',
+                  () => c.target('agentRotate', a.id),
+                  'small',
+                  !s.connected || s.busy,
+                  a.id + 'rotate',
+                ),
+              ]),
           button(
             'Revoke',
             () => c.target('agentRevoke', a.id),
@@ -339,20 +346,7 @@ function access(c: Context) {
     ),
   );
   root.append(ws);
-  root.append(permissionEditor(s, c.permissions));
-  const grants = section('Existing agent grants');
-  for (const agent of s.agentCards || [])
-    grants.append(
-      nav(
-        agent.name,
-        'Workspace and operation permissions',
-        () => c.target('agentManage', agent.id),
-        s.busy,
-        agent.id + 'access',
-      ),
-    );
-  if (!s.agentCards?.length) grants.append(empty('No saved agents.'));
-  root.append(grants);
+  root.append(s.accessModel ? accessEditor(s, c.access) : permissionEditor(s, c.permissions));
   return root;
 }
 function settings(c: Context) {

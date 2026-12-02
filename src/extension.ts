@@ -2,7 +2,14 @@
 import * as vscode from 'vscode';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import {
+  applyPatch,
+  targets,
+  validatePatch,
+  type AccessModel,
+  type AccessPatch,
+} from './core/access-model';
 import { NGROK_SECRET, NGROK_CONFIG, validateAuthtoken, updateNgrokSecret } from './credentials';
 import { ProviderFailure, providerFailure } from './provider-errors';
 import {
@@ -113,6 +120,9 @@ class Controller {
   private busy = false;
   private attempt?: AbortController;
   private rules: Rules;
+  private defaultOverrides: Record<string, Decision> = {};
+  private defaultToolRules: Record<string, Decision> = {};
+  private permissionCatalog = Registry.templateCatalog();
   private shellPermission: Decision = 'ask';
   private preset: string;
   private provider: Provider;
@@ -121,7 +131,22 @@ class Controller {
   constructor(private context: vscode.ExtensionContext) {
     this.preset = context.workspaceState.get<string>('preset', 'Developer');
     this.rules = context.workspaceState.get<Rules>('rules', { ...presets.Developer });
+    const saved = context.workspaceState.get<Record<string, Decision>>(
+      'defaultOperationOverrides',
+      {},
+    );
+    this.defaultOverrides = Object.fromEntries(
+      this.permissionCatalog
+        .filter((o) => ['allow', 'ask', 'block'].includes(saved?.[o.id]))
+        .map((o) => [o.id, saved[o.id]]),
+    );
     this.provider = context.workspaceState.get<Provider>('provider', 'Localhost');
+    const savedTools = context.workspaceState.get<Record<string, Decision>>('defaultToolRules', {});
+    this.defaultToolRules = Object.fromEntries(
+      [...new Set(this.permissionCatalog.map((o) => o.tool))]
+        .filter((tool) => ['allow', 'ask', 'block'].includes(savedTools?.[tool]))
+        .map((tool) => [tool, savedTools[tool]]),
+    );
     this.loadPersistedAgents();
     const shell = context.workspaceState.get<string>('shellPermission', 'ask');
     this.shellPermission = shell === 'allow' || shell === 'block' ? shell : 'ask';
@@ -140,6 +165,7 @@ class Controller {
       (kind, id) =>
         kind === 'trace' ? this.activityManager.detail(Number(id)) : this.jobs.localLog(String(id)),
       (base, next) => this.savePermissionState(base, next),
+      (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
     );
     context.subscriptions.push(this.log, this.sidebar);
   }
@@ -340,6 +366,7 @@ class Controller {
       jobs: this.jobs.running,
       connection: this.connection.snapshot(),
       agentCards,
+      accessModel: this.accessModel(),
       records: this.activityManager.recent(),
       captureDetails: this.activityManager.capturing,
       shellPermission: this.shellPermission,
@@ -480,6 +507,167 @@ class Controller {
       this.scheduleApproval();
     }
   }
+
+  private accessModel(): AccessModel {
+    const live = this.router?.all() || [];
+    const operations = this.permissionCatalog;
+    const agents = this.agents
+      .filter((a) => a.expires > Date.now())
+      .map((a) => ({ id: a.id, name: a.name, grants: structuredClone(a.workspaces || {}) }));
+    const roots = live.map((r) => ({
+      id: r.id,
+      name: r.name,
+      generation: r.generation,
+      operations: r.registry.catalog(),
+    }));
+    for (const a of agents)
+      for (const id of Object.keys(a.grants))
+        if (!roots.some((r) => r.id === id))
+          roots.push({
+            id,
+            name: 'Saved workspace · ' + id.slice(-6),
+            generation: undefined,
+            operations,
+          });
+    const model = {
+      defaults: {
+        rules: { ...this.rules },
+        overrides: { ...this.defaultOverrides },
+        toolRules: { ...this.defaultToolRules },
+      },
+      shell: this.shellPermission,
+      roots,
+      agents,
+      operations,
+    };
+    return { ...model, revision: createHash('sha256').update(JSON.stringify(model)).digest('hex') };
+  }
+  private async saveAccess(revision: string, scope: string, rootId: string, patch: AccessPatch) {
+    if (
+      this.busy ||
+      this.shutdown ||
+      this.reconnectAbort ||
+      this.joined ||
+      !vscode.workspace.isTrusted
+    )
+      throw Error('Access editor unavailable during connection changes');
+    const model = this.accessModel();
+    if (model.revision !== revision)
+      throw Error('Permissions or workspaces changed. Reset and try again.');
+    validatePatch(model, scope, rootId, patch);
+    if (scope === 'defaults') {
+      const next = applyPatch(model.defaults, patch, model.operations);
+      const shell = patch.shell || this.shellPermission;
+      const preset =
+        Object.keys(presets).find((n) =>
+          groups.every((g) => presets[n as Preset][g] === next.rules[g]),
+        ) || 'Custom';
+      // Changing a template does not mutate existing grants.
+      await this.context.workspaceState.update('rules', next.rules);
+      await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
+      await this.context.workspaceState.update('defaultToolRules', next.toolRules);
+      await this.context.workspaceState.update('preset', preset);
+      if (shell !== this.shellPermission) {
+        await this.context.workspaceState.update('shellPermission', shell);
+        this.shellPermission = shell;
+        for (const a of this.agents) {
+          this.approvals.cancelAgent(a.id);
+          this.gateway?.cancelOwner(a.id);
+          this.router?.clearOwner(a);
+        }
+      }
+      this.rules = next.rules;
+      this.defaultOverrides = next.overrides;
+      this.defaultToolRules = next.toolRules;
+      this.preset = preset;
+    } else {
+      const router = this.router;
+      // Validate all targets before any mutation. Bulk edits never add roots.
+      const planned: { agent: Agent; id: string; grant?: import('./policy').WorkspaceGrant }[] = [];
+      for (const t of targets(model, scope, rootId)) {
+        const a = this.agents.find((x) => x.id === t.agent)!;
+        const current = a.workspaces?.[t.root];
+        if (!current || current.generation !== t.grant.generation) throw Error('Grant changed');
+        if (patch.access === 'block') {
+          if (Object.keys(a.workspaces || {}).length === 1)
+            throw Error('Revoke the credential in Agents to remove its final workspace.');
+          planned.push({ agent: a, id: t.root });
+          continue;
+        }
+        const live = router?.all().find((r) => r.id === t.root);
+        if (patch.access === 'allow' && live?.generation !== current.generation) continue;
+        const ops = live?.registry.catalog() || model.operations;
+        planned.push({
+          agent: a,
+          id: t.root,
+          grant: { generation: current.generation, ...applyPatch(current, patch, ops) },
+        });
+      }
+      if (patch.access === 'allow' && !planned.length) {
+        const a = this.agents.find((x) => x.id === scope);
+        const live = router?.all().find((r) => r.id === rootId);
+        if (!a || !live?.generation) throw Error('Workspace unavailable');
+        const grant = {
+          generation: live.generation,
+          ...applyPatch(model.defaults, patch, live.registry.catalog()),
+        };
+        planned.push({ agent: a, id: rootId, grant });
+      }
+      for (const p of planned) {
+        p.agent.workspaces ??= {};
+        if (p.grant) p.agent.workspaces[p.id] = p.grant;
+        else delete p.agent.workspaces[p.id];
+        this.approvals.cancelAgent(p.agent.id);
+        this.gateway?.cancelOwner(p.agent.id);
+        router?.clearOwner(p.agent, p.id);
+      }
+      await this.saveAgents();
+    }
+    this.notice = 'Access permissions saved.';
+    this.render();
+  }
+  private grantsWithDefaults(router: WorkspaceRouter, ids: string[], rules: Rules) {
+    const grants = router.grants(ids, rules);
+    for (const id of ids)
+      grants[id].overrides = Object.fromEntries(
+        router
+          .catalog(id)
+          .filter((op) => Object.hasOwn(this.defaultOverrides, op.id))
+          .map((op) => [op.id, this.defaultOverrides[op.id]]),
+      );
+    for (const id of ids) grants[id].toolRules = { ...this.defaultToolRules };
+    return grants;
+  }
+  private async changeExpiration(agent: Agent) {
+    const result = await this.sidebar.ask({
+      title: 'Change expiration',
+      description: agent.name + ' · Set the credential lifetime from now.',
+      fields: [
+        {
+          key: 'hours',
+          label: 'Lifetime',
+          kind: 'segments',
+          options: [
+            { value: '8', label: '8 h' },
+            { value: '24', label: '24 h' },
+            { value: '168', label: '7 days' },
+            { value: '0', label: 'Until revoked' },
+          ],
+        },
+      ],
+      initial: { hours: '8' },
+      submit: 'Save expiration',
+    });
+    if (!result || !this.agents.includes(agent) || agent.expires <= Date.now()) return;
+    const hours = Number(result.hours);
+    agent.expires = hours === 0 ? NEVER_EXPIRES : Date.now() + hours * 3600000;
+    this.scheduleExpiry(agent);
+    this.gateway?.refreshExpiry(agent);
+    await this.saveAgents();
+    this.notice = 'Updated credential expiration.';
+    this.render();
+  }
+
   private async dispatchTarget(action: TargetAction, id: string) {
     if (action === 'jobStop') {
       if (
@@ -495,12 +683,8 @@ class Controller {
     }
     const agent = this.agents.find((a) => a.id === id && a.expires > Date.now());
     if (!agent) throw Error('Credential unavailable');
-    if (action === 'agentManage') {
-      await this.manageAgents(agent);
-      return;
-    }
-    if (action === 'agentPermissions') {
-      await this.operationPermissions(agent);
+    if (action === 'agentExpiry') {
+      await this.changeExpiration(agent);
       return;
     }
     if (action === 'agentPause') {
@@ -924,81 +1108,6 @@ class Controller {
     this.render();
     if (result.connectNow) await this.connect();
   }
-  private async pickRules(
-    current: Rules,
-    includeShell = false,
-  ): Promise<{ rules: Rules; name: string; shell?: Decision } | undefined> {
-    const decisions = ['allow', 'ask', 'block'] as const;
-    const matching = (rules: Rules) =>
-      Object.keys(presets).find((name) =>
-        groups.every((g) => presets[name as Preset][g] === rules[g]),
-      ) || 'Custom';
-    const fields: Field[] = [
-      {
-        key: 'preset',
-        label: 'Permission preset',
-        kind: 'segments',
-        options: [
-          ...Object.entries(presets).map(([value, rules]) => ({
-            value,
-            label: value,
-            description:
-              value === 'Observer'
-                ? 'Read-only access'
-                : value === 'Developer'
-                  ? 'Scoped edits; ask for risky actions'
-                  : 'Advanced rules; mandatory approvals still apply',
-            apply: { ...rules },
-          })),
-          { value: 'Custom', label: 'Custom', description: 'Edit the rules below' },
-        ],
-      },
-      ...groups.map((g) => ({
-        key: g,
-        label: labels[g],
-        description:
-          g === 'execute'
-            ? 'Shell execution has its own saved permission. A blocked command group always denies shell execution.'
-            : undefined,
-        kind: 'segments' as const,
-        options: decisions.map((value) => ({
-          value,
-          label: value === 'allow' ? 'Allow' : value === 'ask' ? 'Ask' : 'Block',
-        })),
-      })),
-    ];
-    if (includeShell)
-      fields.push({
-        key: 'shellPermission',
-        label: 'Shell execution (all agents)',
-        kind: 'segments',
-        description:
-          'Allow runs scripts without further approval, with your OS privileges, including access outside authorized folders. Ask shows inline review. Deny blocks scripts. Workspace blocks still apply.',
-        options: decisions.map((value) => ({
-          value,
-          label: value === 'allow' ? 'Allow' : value === 'ask' ? 'Ask' : 'Deny',
-        })),
-      });
-    const result = await this.sidebar.ask({
-      title: 'Configure permissions',
-      description:
-        'Choose and save permissions once. Hard blocks and mandatory approvals for other sensitive operations still apply.',
-      fields,
-      initial: {
-        preset: matching(current),
-        ...current,
-        ...(includeShell ? { shellPermission: this.shellPermission } : {}),
-      },
-      submit: 'Save permissions',
-    });
-    if (!result) return;
-    const rules = Object.fromEntries(groups.map((g) => [g, result[g]])) as Rules;
-    return {
-      rules,
-      name: matching(rules),
-      ...(includeShell ? { shell: result.shellPermission as Decision } : {}),
-    };
-  }
   /** Reject stale drafts and persist defaults separately from the workspace-wide shell rule. Existing grants are not overwritten. */
   private async savePermissionState(base: PermissionState, next: PermissionState) {
     if (this.busy || this.shutdown || this.reconnectAbort)
@@ -1023,13 +1132,7 @@ class Controller {
     this.render();
   }
   async permissions() {
-    const base = { rules: { ...this.rules }, shell: this.shellPermission };
-    const selected = await this.pickRules(this.rules, true);
-    if (!selected) return;
-    await this.savePermissionState(base, {
-      rules: selected.rules,
-      shell: selected.shell ?? base.shell,
-    });
+    await this.sidebar.navigate('Access');
   }
   async restart() {
     if (this.busy || this.shutdown || this.joined) return;
@@ -2093,7 +2196,7 @@ class Controller {
       {
         title: 'Connect agent',
         description:
-          'Choose OAuth or the existing token system. OAuth requires local approval and persists at the same HTTPS URL until expiry or revocation. Preset: ' +
+          'Choose OAuth or the existing token system. OAuth requires local approval and persists at the same HTTPS URL until expiry or revocation. Default operation overrides also apply. Preset: ' +
           this.preset +
           '.' +
           (this.shellPermission === 'allow' && this.rules.execute !== 'block'
@@ -2153,7 +2256,8 @@ class Controller {
     if (['cimd', 'dcr', 'manual'].includes(method)) {
       if (!oauth || this.oauth !== oauth) throw Error('OAuth requires a connected HTTPS gateway');
       const endpoint = this.endpoint;
-      const grants = router.grants(ids, rules);
+      const grants = this.grantsWithDefaults(router, ids, rules);
+      const overrideSnapshot = JSON.stringify([this.defaultOverrides, this.defaultToolRules]);
       const snapshot = structuredClone(rules);
       const shell = this.shellPermission;
       const registered = oauth.arm(
@@ -2177,6 +2281,20 @@ class Controller {
                 permissions: [
                   ...groups.map((g) => ({ label: labels[g], decision: snapshot[g] })),
                   { label: 'Shell execution', decision: shell },
+                  ...Object.entries(this.defaultToolRules).map(([tool, decision]) => ({
+                    label: 'Tool group · ' + tool,
+                    decision,
+                  })),
+                  ...ids.flatMap((id) =>
+                    Object.entries(grants[id].overrides || {}).map(([op, decision]) => ({
+                      label:
+                        (roots.find((r) => r.id === id)?.name || 'Workspace') +
+                        ' · ' +
+                        op +
+                        ' (override)',
+                      decision,
+                    })),
+                  ),
                 ],
                 lifetime: hours === 0 ? 'Until revoked' : hours + ' hours',
                 warning:
@@ -2205,6 +2323,7 @@ class Controller {
             this.router !== router ||
             !vscode.workspace.isTrusted ||
             JSON.stringify(this.rules) !== JSON.stringify(snapshot) ||
+            JSON.stringify([this.defaultOverrides, this.defaultToolRules]) !== overrideSnapshot ||
             this.shellPermission !== shell ||
             !ids.every((id) =>
               router.all().some((r) => r.id === id && r.generation === grants[id]?.generation),
@@ -2284,7 +2403,7 @@ class Controller {
       name,
       rules,
       hours,
-      router.grants(ids, rules),
+      this.grantsWithDefaults(router, ids, rules),
       direct ? 'direct' : 'manual',
     );
     this.registerAgent(agent);
@@ -2337,297 +2456,8 @@ class Controller {
     this.notice = 'All agent credentials revoked.';
     this.render();
   }
-  /** Handle local credential management without exposing remote administration. */
-  async manageAgents(selectedAgent?: Agent) {
-    const options = [
-      ...(this.endpoint && this.router
-        ? [
-            {
-              label: 'Add agent',
-              description: 'Create a new persisted credential',
-              agent: undefined,
-              revokeAll: false,
-            },
-          ]
-        : []),
-      ...this.agents.map((a) => ({
-        label: a.name,
-        description:
-          'Credential · ' +
-          (a.paused ? 'Paused · ' : '') +
-          (neverExpires(a)
-            ? 'Until revoked'
-            : a.expires > Date.now()
-              ? 'Expires ' + new Date(a.expires).toLocaleString()
-              : 'Expired') +
-          ' · ' +
-          Object.keys(a.workspaces || {}).length +
-          ' workspaces',
-        agent: a,
-        revokeAll: false,
-      })),
-      ...(this.agents.length
-        ? [
-            {
-              label: 'Revoke all credentials',
-              description: 'Invalidate all ' + this.agents.length + ' saved credentials',
-              agent: undefined,
-              revokeAll: true,
-            },
-          ]
-        : []),
-    ];
-    if (!options.length) {
-      this.notice = 'Connect first to add an agent credential.';
-      this.render();
-      return;
-    }
-    const choice = selectedAgent
-      ? options.find((o) => o.agent === selectedAgent)
-      : await this.sidebar.pick(options, { title: 'Agent credentials' });
-    if (!choice) return;
-    if (choice.revokeAll) {
-      await this.revokeAllAgents();
-      return;
-    }
-    if (!choice.agent) {
-      await this.addAgent();
-      return;
-    }
-    const actionsList = [
-      ...(this.router ? ['Workspace permissions', 'Individual operation permissions'] : []),
-      'Change expiration',
-      'Rotate credential',
-      choice.agent.paused ? 'Resume agent' : 'Pause agent',
-      'Revoke credential',
-    ];
-    const selection = await this.sidebar.ask({
-      title: choice.agent.name,
-      description:
-        'Manage this credential. Workspace access, lifetime and advanced rules are independent.',
-      fields: [
-        {
-          key: 'action',
-          label: 'Manage credential',
-          kind: 'choice',
-          options: actionsList.map((value) => ({ value, label: value })),
-        },
-        {
-          key: 'hours',
-          label: 'New lifetime',
-          kind: 'segments',
-          when: { key: 'action', values: ['Change expiration'] },
-          options: [
-            { value: '8', label: '8 h' },
-            { value: '24', label: '24 h' },
-            { value: '168', label: '7 days' },
-            { value: '0', label: 'Permanent' },
-          ],
-        },
-      ],
-      initial: { action: actionsList[0], hours: '8' },
-      submit: 'Continue',
-    });
-    const action = selection?.action;
-    if (!this.agents.includes(choice.agent)) return;
-    if (action === 'Revoke credential') {
-      if (
-        await this.sidebar.confirm(
-          'Revoke ' + choice.agent.name + '?',
-          'This invalidates its credential, cancels pending requests and stops tracked jobs.',
-          'Revoke',
-        )
-      )
-        await this.revoke(choice.agent);
-    } else if (action === 'Rotate credential') {
-      await this.rotateAgent(choice.agent);
-    } else if (action === 'Change expiration') {
-      const picked = selection ? { hours: Number(selection.hours) } : undefined;
-      if (picked && this.agents.includes(choice.agent)) {
-        choice.agent.expires =
-          picked.hours === 0 ? NEVER_EXPIRES : Date.now() + picked.hours * 3600000;
-        this.scheduleExpiry(choice.agent);
-        this.gateway?.refreshExpiry(choice.agent);
-        await this.saveAgents();
-        this.notice = 'Updated credential expiration.';
-        this.render();
-      }
-    } else if (action === 'Pause agent' || action === 'Resume agent') {
-      await this.setPaused(choice.agent, action === 'Pause agent');
-    } else if (action === 'Individual operation permissions') {
-      await this.operationPermissions(choice.agent);
-    } else if (action === 'Workspace permissions') {
-      const agent = choice.agent;
-      const router = this.router;
-      const root = await this.chooseAgentRoot(agent, true);
-      if (!root || !router || this.router !== router || !this.agents.includes(agent)) return;
-      const grant = agent.workspaces?.[root.id];
-      const current = grant?.rules || this.rules;
-      const allowed = { key: 'access', values: ['allow'] };
-      const fields: Field[] = [
-        {
-          key: 'access',
-          label: 'Workspace access',
-          kind: 'segments',
-          options: [
-            { value: 'allow', label: 'Authorized' },
-            { value: 'block', label: 'Blocked' },
-          ],
-        },
-        {
-          key: 'preset',
-          label: 'Permission preset',
-          kind: 'segments',
-          when: allowed,
-          options: [
-            ...Object.entries(presets).map(([value, rules]) => ({
-              value,
-              label: value,
-              apply: { ...rules },
-            })),
-            { value: 'Custom', label: 'Custom' },
-          ],
-        },
-        ...groups.map((g) => ({
-          key: g,
-          label: labels[g],
-          kind: 'segments' as const,
-          when: allowed,
-          options: [
-            { value: 'allow', label: 'Allow' },
-            { value: 'ask', label: 'Ask' },
-            { value: 'block', label: 'Deny' },
-          ],
-        })),
-      ];
-      const matching =
-        Object.keys(presets).find((name) =>
-          groups.every((g) => presets[name as Preset][g] === current[g]),
-        ) || 'Custom';
-      const result = await this.sidebar.ask({
-        title: 'Workspace permissions',
-        description:
-          agent.name +
-          ' · ' +
-          root.name +
-          '. Existing operation overrides are preserved; hard blocks and shell policy still apply.',
-        fields,
-        initial: { access: grant ? 'allow' : 'block', preset: matching, ...current },
-        submit: 'Save access',
-      });
-      // Never apply a stale form after root removal, credential revocation or another grant change.
-      if (
-        !result ||
-        this.router !== router ||
-        !router.all().includes(root) ||
-        !this.agents.includes(agent) ||
-        agent.workspaces?.[root.id] !== grant
-      )
-        return;
-      if (result.access === 'block') {
-        delete agent.workspaces?.[root.id];
-      } else {
-        const rules = Object.fromEntries(groups.map((g) => [g, result[g]])) as Rules;
-        agent.workspaces ??= {};
-        agent.workspaces[root.id] = {
-          ...router.grants([root.id], rules)[root.id],
-          overrides: grant?.overrides,
-        };
-      }
-      this.gateway?.cancelOwner(agent.id);
-      router.clearOwner(agent, root.id);
-      await this.saveAgents();
-      this.notice = 'Workspace access saved.';
-      this.render();
-    }
-  }
-
-  private async chooseAgentRoot(agent: Agent, all = false) {
-    const roots = (this.router?.all() || []).filter(
-      (r) => all || Object.hasOwn(agent.workspaces || {}, r.id),
-    );
-    if (roots.length === 1) return roots[0];
-    if (!roots.length) throw Error('No available workspaces');
-    const result = await this.sidebar.ask({
-      title: 'Agent workspace',
-      description: agent.name,
-      fields: [
-        {
-          key: 'root',
-          label: 'Workspace',
-          kind: 'choice',
-          options: roots.map((root) => ({
-            value: root.id,
-            label: root.name,
-            description: Object.hasOwn(agent.workspaces || {}, root.id) ? 'Authorized' : 'Blocked',
-          })),
-        },
-      ],
-      initial: { root: roots[0].id },
-      submit: 'Continue',
-    });
-    return roots.find((root) => root.id === result?.root);
-  }
-  /** Save overrides only if the agent, root and original grant remain current. */
-  private async operationPermissions(agent: Agent) {
-    const root = await this.chooseAgentRoot(agent);
-    if (!root) return;
-    const grant = agent.workspaces?.[root.id];
-    if (!grant) return;
-    const ops = this.router?.catalog(root.id) || [];
-    const options = ['inherit', 'allow', 'ask', 'block'].map((value) => ({
-      value,
-      label:
-        value === 'inherit'
-          ? 'Inherit group'
-          : value === 'allow'
-            ? 'Allow'
-            : value === 'ask'
-              ? 'Ask approval'
-              : 'Block',
-    }));
-    const fields: Field[] = ops.map((op) => ({
-      key: op.id,
-      label: op.id,
-      description:
-        'Group: ' +
-        grant.rules[op.group] +
-        (op.id === 'command.shell' ? ' · Shell policy: ' + this.shellPermission : '') +
-        (op.forceAsk ? ' · Mandatory approval' : '') +
-        (grant.rules[op.group] === 'block' ? ' · Hard blocked by group' : ''),
-      kind: 'segments',
-      options,
-    }));
-    const result = await this.sidebar.ask({
-      title: 'Operation permissions',
-      description:
-        agent.name +
-        ' · ' +
-        root.name +
-        ' — blocked groups and mandatory approvals take precedence.',
-      filterFields: true,
-      fields,
-      initial: Object.fromEntries(ops.map((op) => [op.id, grant.overrides?.[op.id] || 'inherit'])),
-      submit: 'Save operation rules',
-    });
-    if (
-      !result ||
-      !this.agents.includes(agent) ||
-      agent.workspaces?.[root.id] !== grant ||
-      !this.router?.all().includes(root)
-    )
-      return;
-    const overrides: Record<string, Decision> = {};
-    for (const op of ops) {
-      const rule = result[op.id];
-      if (rule !== 'inherit') overrides[op.id] = rule as Decision;
-    }
-    agent.workspaces[root.id] = { generation: grant.generation, rules: grant.rules, overrides };
-    this.gateway?.cancelOwner(agent.id);
-    this.router?.clearOwner(agent, root.id);
-    await this.saveAgents();
-    this.notice = 'Operation permissions saved.';
-    this.render();
+  async manageAgents() {
+    await this.sidebar.navigate('Agents');
   }
   async foldersChanged(event: vscode.WorkspaceFoldersChangeEvent) {
     if (this.busy || this.joined) {

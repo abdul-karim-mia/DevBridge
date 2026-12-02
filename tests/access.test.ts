@@ -1,0 +1,181 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Registry } from '../src/registry';
+import { Jobs } from '../src/jobs';
+import { Workspace } from '../src/workspace';
+import { WorkspaceRouter, rootId } from '../src/router';
+import {
+  issueAgent,
+  parsePersistedAgents,
+  presets,
+  type Agent,
+  type WorkspaceGrant,
+} from '../src/policy';
+import {
+  applyPatch,
+  emptyPatch,
+  effectiveRule,
+  validatePatch,
+  targets,
+  common,
+  type AccessModel,
+} from '../src/core/access-model';
+import { inbound } from '../src/ui/protocol';
+const catalog = Registry.templateCatalog();
+const op = (id: string) => {
+  const found = catalog.find((o) => o.id === id);
+  assert.ok(found, id);
+  return found;
+};
+const wid = 'a'.repeat(24),
+  other = 'b'.repeat(24),
+  first = '1'.repeat(16),
+  second = '2'.repeat(16);
+const grant = (): WorkspaceGrant => ({
+  generation: 'fixture',
+  rules: { ...presets.Developer },
+  toolRules: { edit: 'ask' },
+  overrides: { 'file.read': 'ask' },
+});
+const model = (): AccessModel => ({
+  revision: 'c'.repeat(64),
+  defaults: { rules: { ...presets.Developer }, toolRules: {}, overrides: {} },
+  shell: 'ask',
+  operations: catalog,
+  roots: [
+    { id: wid, name: 'A', generation: 'fixture', operations: catalog },
+    { id: other, name: 'B', generation: 'fixture', operations: catalog },
+  ],
+  agents: [
+    { id: first, name: 'Claude', grants: { [wid]: grant() } },
+    { id: second, name: 'ChatGPT', grants: { [other]: grant() } },
+  ],
+});
+test('persistent tool rules inherit for new operations and cannot bypass hard denies or mandatory review', () => {
+  const read = op('file.read');
+  assert.equal(effectiveRule(read, 'inherit', 'allow', 'ask', 'ask'), 'ask');
+  assert.equal(effectiveRule(read, 'allow', 'allow', 'ask', 'block'), 'block');
+  assert.equal(effectiveRule(read, 'allow', 'block', 'allow', 'allow'), 'block');
+  assert.equal(
+    effectiveRule({ ...read, id: 'future.operation' }, 'inherit', 'allow', 'ask', 'ask'),
+    'ask',
+  );
+  const shell = op('command.shell');
+  assert.equal(effectiveRule(shell, 'inherit', 'allow', 'allow', 'ask'), 'ask');
+  assert.equal(effectiveRule(shell, 'allow', 'allow', 'block', 'allow'), 'block');
+  assert.equal(
+    effectiveRule({ ...read, forceAsk: true }, 'allow', 'allow', 'allow', 'allow'),
+    'ask',
+  );
+  const process = op('job.output');
+  assert.equal(effectiveRule(process, 'inherit', 'ask', 'ask', 'ask'), 'ask');
+  assert.equal(effectiveRule(process, 'inherit', 'ask', 'ask', 'inherit'), 'allow');
+});
+test('bulk and default scope patches never add workspace grants and preserve unrelated settings', () => {
+  const m = model(),
+    patch = { ...emptyPatch(), tools: { read: 'block' as const } };
+  validatePatch(m, 'all', '*', patch);
+  assert.deepEqual(
+    targets(m, 'all', '*').map((t) => t.root),
+    [wid, other],
+  );
+  assert.deepEqual(
+    targets(m, 'all', wid).map((t) => t.agent),
+    [first],
+  );
+  assert.deepEqual(targets(m, first, other), []);
+  assert.throws(
+    () => validatePatch(m, 'all', wid, { ...patch, access: 'allow' }),
+    /Select one agent/,
+  );
+  assert.throws(
+    () => validatePatch(m, 'defaults', '*', { ...patch, access: 'allow' }),
+    /Invalid default/,
+  );
+  assert.throws(() => validatePatch(m, first, other, patch), /No existing/);
+  assert.throws(() => validatePatch(m, 'all', '*', { ...patch, shell: 'allow' }), /workspace-wide/);
+  assert.throws(
+    () => validatePatch(m, 'all', '*', { ...patch, tools: { invalid: 'allow' } }),
+    /Unknown tool/,
+  );
+  assert.throws(
+    () => validatePatch(m, 'all', '*', { ...patch, operations: { 'invented.operation': 'allow' } }),
+    /Unknown operation/,
+  );
+  const edited = applyPatch(m.agents[0].grants[wid], patch, catalog);
+  assert.equal(edited.toolRules.read, 'block');
+  assert.equal(edited.toolRules.edit, 'ask');
+  assert.equal(edited.overrides['file.read'], 'ask');
+  assert.equal(m.agents[0].grants[wid].toolRules?.read, undefined);
+  assert.deepEqual(
+    applyPatch(edited, { ...emptyPatch(), tools: { read: 'inherit' } }, catalog).toolRules,
+    { edit: 'ask' },
+  );
+  assert.equal(common(['allow', 'ask']), 'mixed');
+});
+test('tool rules survive persistence, and registry enforces scope-specific denial and approval', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'devbridge-access-'));
+  const jobs = new Jobs();
+  try {
+    const ws = await Workspace.open(root);
+    await ws.create('a.txt', 'fixture');
+    let agent: Agent;
+    let approvals = 0;
+    const router = new WorkspaceRouter(jobs, (a) => a === agent);
+    const registry = new Registry({
+      workspace: ws,
+      jobs,
+      active: (a) => router.isActive(a),
+      approve: async () => {
+        approvals++;
+        return false;
+      },
+      audit: () => {},
+    });
+    const id = rootId(ws.root);
+    router.add({ id, name: 'Fixture', workspace: ws, registry }, 'generation');
+    const grants = router.grants([id], presets.Developer);
+    grants[id].toolRules = { read: 'block', edit: 'ask' };
+    grants[id].overrides = { 'file.read': 'allow' };
+    agent = issueAgent('fixture', presets.Developer, 1, grants).agent;
+    const restored = parsePersistedAgents(JSON.parse(JSON.stringify([agent])))[0];
+    assert.deepEqual(restored.workspaces?.[id].toolRules, grants[id].toolRules);
+    agent = restored;
+    await assert.rejects(
+      router.call(agent, 'read', 'file.read', { path: 'a.txt' }, 12000, id),
+      /Blocked/,
+    );
+    assert.equal(approvals, 0);
+    assert.ok(!router.discover(agent, '', 'file.read', 0, id).length);
+    agent.workspaces![id] = { ...agent.workspaces![id], toolRules: { read: 'ask' }, overrides: {} };
+    await assert.rejects(
+      router.call(agent, 'read', 'file.read', { path: 'a.txt' }, 12000, id),
+      /Permission denied/,
+    );
+    assert.equal(approvals, 1);
+  } finally {
+    await jobs.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+test('saveAccess messages accept only typed scopes, operations and rule values', () => {
+  const payload = {
+    type: 'saveAccess',
+    revision: 'a'.repeat(64),
+    scope: 'all',
+    root: '*',
+    patch: { ...emptyPatch(), tools: { read: 'block' } },
+  };
+  assert.ok(inbound.safeParse(payload).success);
+  for (const change of [
+    { scope: 'arbitrary' },
+    { root: '../../' },
+    { revision: 'stale' },
+    { patch: { ...payload.patch, tools: { read: 'unrestricted' } } },
+    { patch: { ...payload.patch, agent: {} } },
+  ])
+    assert.equal(inbound.safeParse({ ...payload, ...change }).success, false);
+});

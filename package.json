@@ -1,7 +1,12 @@
 {
   "name": "devbridge",
   "displayName": "DevBridge",
-  "description": "Private, permission-controlled MCP access to your local development workspace.",
+  "description": "Connect ChatGPT, Claude, Gemini and other remote MCP clients to your VS Code workspace with local permission controls.",
+  "author": {
+    "name": "abdul-karim-mia",
+    "url": "https://github.com/abdul-karim-mia"
+  },
+  "icon": "media/logo.png",
   "version": "0.9.2",
   "publisher": "devbridge",
   "license": "MIT",

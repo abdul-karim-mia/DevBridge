@@ -1,5 +1,6 @@
 /** Validates webview messages and serializes local actions. Form submissions are bound to a specific request ID. */
 import * as vscode from 'vscode';
+import type { AccessPatch } from '../core/access-model';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   Form,
@@ -47,6 +48,14 @@ export class Sidebar implements vscode.WebviewViewProvider {
       next: PermissionState,
     ) => Promise<void> = async () => {
       throw Error('Permission editor unavailable');
+    },
+    private saveAccess: (
+      revision: string,
+      scope: string,
+      root: string,
+      patch: AccessPatch,
+    ) => Promise<void> = async () => {
+      throw Error('Access editor unavailable');
     },
   ) {}
   get visible() {
@@ -97,7 +106,11 @@ export class Sidebar implements vscode.WebviewViewProvider {
       this.update();
       return;
     }
-    if (msg.type === 'savePermissions' || msg.type === 'copyInspection') {
+    if (
+      msg.type === 'savePermissions' ||
+      msg.type === 'saveAccess' ||
+      msg.type === 'copyInspection'
+    ) {
       if (!this.visible || this.pending || this.running) {
         void this.view?.webview.postMessage({
           type: 'uiError',
@@ -108,7 +121,10 @@ export class Sidebar implements vscode.WebviewViewProvider {
       this.running = true;
       this.update();
       try {
-        if (msg.type === 'savePermissions') {
+        if (msg.type === 'saveAccess') {
+          await this.saveAccess(msg.revision, msg.scope, msg.root, msg.patch);
+          void this.view?.webview.postMessage({ type: 'accessSaved' });
+        } else if (msg.type === 'savePermissions') {
           await this.savePermissions(msg.base, msg.next);
           void this.view?.webview.postMessage({ type: 'permissionsSaved' });
         } else {
@@ -276,6 +292,10 @@ export class Sidebar implements vscode.WebviewViewProvider {
     if (fingerprint === this.lastPulse) return;
     this.lastPulse = fingerprint;
     void this.view?.webview.postMessage({ type: 'activity', state });
+  }
+  async navigate(page: 'Access' | 'Agents') {
+    await vscode.commands.executeCommand('devbridge.connection.focus');
+    void this.view?.webview.postMessage({ type: 'navigate', page });
   }
   update() {
     const state = { ...this.snapshot(), uiBusy: this.running };

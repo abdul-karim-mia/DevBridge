@@ -99,6 +99,7 @@ export class WorkspaceRouter {
       ...agent,
       id: agent.id + ':' + selected,
       rules: grant.rules,
+      toolRules: grant.toolRules,
       overrides: grant.overrides,
       scope: { parent: agent, workspace: selected, grant },
     };

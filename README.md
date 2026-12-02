@@ -77,14 +77,22 @@ Client support depends on the application, plan and version. The OAuth protocol 
 | Page | What it does |
 | --- | --- |
 | Home | Connect, disconnect, restart and see gateway health |
-| Agents | Create credentials, manage grants, pause, rotate or revoke |
-| Access | Select workspaces and edit default permissions |
+| Agents | Create credentials, change expiration, pause, rotate static tokens or revoke; open Access for permissions |
+| Access | Manage workspace authorization, default/all-agent/individual-agent security limits, tool groups and operation permissions |
 | Activity | Expand requests/responses, inspect process logs and stop jobs |
 | Settings | Configure providers, runtime limits and diagnostic capture |
 
 ## Permissions and privacy
 
-Start with Observer for read-only access or Developer for scoped editing. Default rules apply to new agents; existing agents have their own workspace grants. Shell execution has a separate workspace-wide rule under Access. Allow runs scripts without a per-script prompt; Ask requests review; Deny blocks scripts. Some sensitive operations always need approval.
+Start with Observer for read-only access or Developer for scoped editing. All permission management is in **Access**.
+
+1. Select **Default permissions** for new agents, **All agents** for bulk changes to existing grants, or one specific agent. For existing agents, select a workspace or all existing grants. Bulk changes never add workspace authorization.
+2. Review the six security limits and choose a preset if desired. Selecting a preset resets the selected tool and operation overrides to Inherit.
+3. Set Allow, Ask, Deny or Inherit on each expandable tool group. Expand a group to set individual operation rules, or search by operation name. Setting a whole tool resets its current operation overrides to Inherit. New operations inherit the saved tool rule. Mixed indicates differing effective decisions. Discovery and authorized workspace listing remain system functions.
+4. Select one agent and one connected workspace to authorize or block it explicitly. To remove the last grant, revoke the credential under Agents.
+5. Save permissions. Unsaved drafts are local; stale drafts must be reset. Existing requests and tracked jobs for changed grants are cancelled.
+
+A denied security limit or tool group takes precedence over individual Allow. Mandatory approvals remain enforced. Shell execution is a separate workspace-wide rule under Default permissions: Allow permits unattended scripts unless a stricter rule applies; Ask requests review; Deny blocks scripts. Some sensitive operations always need approval.
 
 **DevBridge is not an operating-system sandbox.** Commands can run with your OS privileges and access files outside the selected folders. Only connect trusted agents to trusted projects. Tunnel providers and AI clients can process the data they receive. Redaction is best effort.
 

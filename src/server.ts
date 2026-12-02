@@ -14,6 +14,7 @@ import { WorkspaceRouter } from './router';
 import { Media, isMedia } from './media';
 import { Limits, profiles, Scheduler } from './scheduler';
 import type { OAuthServer } from './core/oauth';
+import { brand } from './core/branding';
 export type TransportMode = 'Automatic' | 'JSON' | 'SSE';
 export function effectiveTransport(mode: TransportMode, provider: string): 'JSON' | 'SSE' {
   if (provider === 'Cloudflare Quick Tunnel') return 'JSON';
@@ -284,7 +285,10 @@ export class Gateway {
     streaming: boolean,
     retainMedia?: (release: () => void) => void,
   ) {
-    const mcp = new McpServer({ name: 'DevBridge', version: '0.9.2' });
+    const mcp = new McpServer(brand, {
+      instructions:
+        'DevBridge is a locally controlled development gateway. Discover operations and authorized workspaces before acting; respect local approval and permission decisions.',
+    });
     const stillActive = () =>
       !controller.signal.aborted &&
       !this.stopped &&

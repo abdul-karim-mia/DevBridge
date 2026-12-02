@@ -34,6 +34,7 @@ export type Preset = keyof typeof presets;
 export interface WorkspaceGrant {
   generation: string;
   rules: Rules;
+  toolRules?: Record<string, Decision>;
   overrides?: Record<string, Decision>;
 }
 export interface ScopedAgent extends Agent {
@@ -45,6 +46,7 @@ export interface Agent {
   digest: string;
   expires: number;
   rules: Rules;
+  toolRules?: Record<string, Decision>;
   overrides?: Record<string, Decision>;
   workspaces?: Record<string, WorkspaceGrant>;
   paused?: boolean;
@@ -82,11 +84,17 @@ function validRules(v: unknown): v is Rules {
   const r = v as Record<string, unknown>;
   return groups.every((g) => typeof r[g] === 'string' && decisionSet.has(r[g] as string));
 }
-function validOverrides(v: unknown): Record<string, Decision> | undefined {
+export function validOverrides(v: unknown): Record<string, Decision> | undefined {
   if (!v || typeof v !== 'object') return undefined;
   const out: Record<string, Decision> = {};
   for (const [k, val] of Object.entries(v as Record<string, unknown>))
-    if (typeof val === 'string' && decisionSet.has(val)) out[k] = val as Decision;
+    if (
+      /^[a-zA-Z][a-zA-Z0-9.]{0,99}$/.test(k) &&
+      !['constructor', 'prototype'].includes(k) &&
+      typeof val === 'string' &&
+      decisionSet.has(val)
+    )
+      out[k] = val as Decision;
   return Object.keys(out).length ? out : undefined;
 }
 /** Validate persisted records defensively. Reject invalid, expired, duplicated and unscoped credentials. */
@@ -120,16 +128,19 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
         )
           continue;
         const overrides = validOverrides(gr.overrides);
+        const toolRules = validOverrides(gr.toolRules);
         workspaces[wid] = {
           generation: gr.generation,
           rules: { ...gr.rules },
           ...(overrides ? { overrides } : {}),
+          ...(toolRules ? { toolRules } : {}),
         };
       }
     }
     if (!workspaces || !Object.keys(workspaces).length) continue;
     seen.add(a.id);
     const overrides = validOverrides(a.overrides);
+    const toolRules = validOverrides(a.toolRules);
     out.push({
       id: a.id,
       name: a.name,
@@ -137,6 +148,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
       expires: a.expires,
       rules: { ...a.rules },
       ...(overrides ? { overrides } : {}),
+      ...(toolRules ? { toolRules } : {}),
       ...(workspaces ? { workspaces } : {}),
       ...(a.paused === true ? { paused: true } : {}),
       authSource,

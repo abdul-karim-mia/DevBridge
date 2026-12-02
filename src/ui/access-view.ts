@@ -1,0 +1,412 @@
+import type { Summary } from './protocol';
+import type { Decision, Group, WorkspaceGrant } from '../policy';
+import {
+  type AccessPatch,
+  type OperationRule,
+  applyPatch,
+  accessOperations,
+  targets,
+  common,
+  dirtyPatch,
+  effectiveRule,
+} from '../core/access-model';
+import { el, button, section, segments, row, keyed, pill } from './components';
+export const permissionLabels: Record<Group, string> = {
+  read: 'Read & inspect',
+  edit: 'Create & edit',
+  delete: 'Delete files',
+  execute: 'Local commands',
+  gitWrite: 'Git mutations',
+  external: 'External actions',
+};
+const decisions = ['allow', 'ask', 'block'] as const;
+const allRules = ['inherit', ...decisions] as const;
+const display = (v: string) =>
+  v === 'allow'
+    ? 'Allow'
+    : v === 'ask'
+      ? 'Ask'
+      : v === 'block'
+        ? 'Deny'
+        : v === 'inherit'
+          ? 'Inherit'
+          : 'Mixed';
+export interface AccessEditor {
+  scope: string;
+  root: string;
+  revision: string;
+  patch: AccessPatch;
+  pending: boolean;
+  expanded: Set<string>;
+  filter: string;
+  select: (scope: string, root: string) => void;
+  change: (patch: AccessPatch) => void;
+  toggle: (tool: string) => void;
+  search: (text: string) => void;
+  save: () => void;
+  reset: () => void;
+}
+const tools = [
+  'context',
+  'read',
+  'search',
+  'edit',
+  'run',
+  'process',
+  'inspect',
+  'action',
+  'discover',
+];
+const title = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+function selectControl(
+  label: string,
+  options: { value: string; label: string }[],
+  value: string,
+  disabled: boolean,
+  onChange: (s: string) => void,
+) {
+  const root = el('div', 'access-select');
+  const labelNode = el('label', 'permission-label', label);
+  const select = keyed(el('select'), 'access-' + label);
+  select.dataset.focus = 'access-' + label;
+  select.setAttribute('aria-label', label);
+  for (const opt of options) {
+    const o = el('option', '', opt.label);
+    o.value = opt.value;
+    select.append(o);
+  }
+  select.value = value;
+  select.disabled = disabled;
+  select.onchange = (e) => onChange((e.currentTarget as HTMLSelectElement).value);
+  root.append(labelNode, select);
+  return root;
+}
+export function accessEditor(s: Summary, p: AccessEditor) {
+  const m = s.accessModel;
+  const root = section('Permissions');
+  if (!m) {
+    root.append(el('p', 'muted', 'Access editor is loading.'));
+    return root;
+  }
+  const dirty = dirtyPatch(p.patch),
+    stale = p.revision !== m.revision,
+    locked = p.pending || s.busy || !!s.uiBusy || s.joined;
+  const set = (patch: AccessPatch) => p.change(patch);
+  const ops = accessOperations(m, p.scope, p.root);
+  const selected = targets(m, p.scope, p.root);
+  const agent = m.agents.find((a) => a.id === p.scope);
+  const selectedRoot = m.roots.find((r) => r.id === p.root);
+  const single = !!agent && p.root !== '*';
+  const authorized =
+    !!selected.length &&
+    (!selectedRoot?.generation || selected[0].grant.generation === selectedRoot.generation);
+  const currentAccess = p.patch.access || (authorized ? 'allow' : 'block');
+  const canEdit =
+    p.scope === 'defaults' || (single ? currentAccess === 'allow' : selected.length > 0);
+  const entries: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules'>[] =
+    p.scope === 'defaults'
+      ? [m.defaults]
+      : single && p.patch.access === 'allow' && !authorized
+        ? [m.defaults]
+        : selected.map((t) => t.grant);
+  const drafts = entries.map((e) => applyPatch(e, p.patch, ops));
+  root.append(
+    selectControl(
+      'Permission scope',
+      [
+        { value: 'defaults', label: 'Default permissions' },
+        { value: 'all', label: 'All agents' },
+        ...m.agents.map((a) => ({ value: a.id, label: a.name })),
+      ],
+      p.scope,
+      locked || dirty,
+      (scope) => p.select(scope, '*'),
+    ),
+  );
+  if (p.scope !== 'defaults')
+    root.append(
+      selectControl(
+        'Workspace',
+        [
+          { value: '*', label: 'All existing grants' },
+          ...m.roots.map((r) => ({
+            value: r.id,
+            label: r.name + (r.generation ? '' : ' (offline)'),
+          })),
+        ],
+        p.root,
+        locked || dirty,
+        (r) => p.select(p.scope, r),
+      ),
+    );
+  root.append(
+    el(
+      'p',
+      'muted',
+      p.scope === 'defaults'
+        ? 'New agents inherit these settings. Existing grants are unchanged.'
+        : p.scope === 'all'
+          ? 'Bulk changes apply to existing grants only, never add workspace access.'
+          : 'Manage this agent’s existing grants, or select a connected workspace to authorize it.',
+    ),
+  );
+  if (single) {
+    const a = el('div', 'permission-edit-row');
+    a.append(
+      el('span', 'permission-label', 'Workspace access'),
+      segments(
+        'Workspace access',
+        decisions.filter((x) => x !== 'ask') as ('allow' | 'block')[],
+        currentAccess,
+        (v) => set({ ...p.patch, access: v }),
+        'workspace-access',
+        (v) => (v === 'allow' ? 'Authorized' : 'Blocked'),
+      ),
+    );
+    for (const b of a.querySelectorAll<HTMLButtonElement>('button'))
+      b.disabled =
+        locked ||
+        (b.dataset.focus?.endsWith('-allow') === true && !selectedRoot?.generation) ||
+        (b.dataset.focus?.endsWith('-block') === true && !selected.length);
+    root.append(a);
+  }
+  if (!canEdit)
+    root.append(
+      el(
+        'p',
+        'muted',
+        'No editable grant. Select an authorized workspace or explicitly authorize a connected workspace.',
+      ),
+    );
+  if (canEdit) {
+    const limits = el('div', 'access-limits');
+    limits.append(
+      el('h3', 'eyebrow', 'Security limits'),
+      el('p', 'muted', 'Hard denies take precedence over every tool and operation rule.'),
+    );
+    const presets = s.presets || {};
+    const preset =
+      Object.keys(presets).find(
+        (n) =>
+          drafts.length &&
+          drafts.every((d) =>
+            Object.keys(permissionLabels).every(
+              (k) => d.rules[k as Group] === presets[n][k as Group],
+            ),
+          ),
+      ) || 'Custom';
+    limits.append(
+      selectControl(
+        'Permission preset',
+        [
+          ...Object.keys(presets).map((n) => ({ value: n, label: n })),
+          { value: 'Custom', label: 'Custom' },
+        ],
+        preset,
+        locked,
+        (n) => {
+          if (presets[n])
+            set({
+              ...p.patch,
+              rules: { ...presets[n] },
+              tools: Object.fromEntries(
+                [...new Set(ops.map((o) => o.tool))].map((tool) => [tool, 'inherit']),
+              ),
+              operations: Object.fromEntries(ops.map((o) => [o.id, 'inherit'])),
+            });
+        },
+      ),
+    );
+    for (const key of Object.keys(permissionLabels) as Group[]) {
+      const r = keyed(el('div', 'permission-edit-row'), key);
+      const value = common(drafts.map((d) => d.rules[key]));
+      r.append(
+        el(
+          'span',
+          'permission-label',
+          permissionLabels[key] + (value === 'mixed' ? ' · Mixed' : ''),
+        ),
+        segments<Decision | 'mixed'>(
+          permissionLabels[key],
+          decisions,
+          value,
+          (v) => {
+            if (v !== 'mixed') set({ ...p.patch, rules: { ...p.patch.rules, [key]: v } });
+          },
+          'permission-' + key,
+          display,
+        ),
+      );
+      limits.append(r);
+    }
+    root.append(limits);
+    const toolSection = el('div', 'access-tools');
+    toolSection.append(
+      el('h3', 'eyebrow', 'Tool & operation permissions'),
+      el(
+        'p',
+        'muted',
+        'Set a persistent rule for a tool, or expand it to customize individual operations. Inherit follows the tool rule; a denied tool or security limit cannot be bypassed.',
+      ),
+    );
+    const search = keyed(el('input'), 'access-search');
+    search.type = 'search';
+    search.placeholder = 'Filter tools or operations';
+    search.setAttribute('aria-label', 'Filter operations');
+    search.dataset.focus = 'access-search';
+    search.value = p.filter;
+    search.oninput = (e) => p.search((e.currentTarget as HTMLInputElement).value);
+    toolSection.append(search);
+    const q = p.filter.trim().toLowerCase(),
+      shell = p.patch.shell || m.shell;
+    for (const tool of [...new Set([...tools, ...ops.map((o) => o.tool)])]) {
+      const all = ops.filter((o) => o.tool === tool);
+      const visible = all.filter(
+        (o) => !q || [tool, o.id, o.description].some((v) => v.toLowerCase().includes(q)),
+      );
+      if (q && !visible.length) continue;
+      if (!all.length && tool !== 'discover') continue;
+      const card = keyed(el('article', 'access-tool-card'), 'tool-' + tool);
+      const values = all.flatMap((o) =>
+        drafts.map((d) =>
+          effectiveRule(
+            o,
+            d.overrides[o.id] || 'inherit',
+            d.rules[o.group],
+            shell,
+            d.toolRules[o.tool] || 'inherit',
+          ),
+        ),
+      );
+      const state = common(values),
+        expanded = p.expanded.has(tool) || !!q;
+      const head = button(
+        '',
+        () => p.toggle(tool),
+        'access-tool-heading',
+        false,
+        'tool-' + tool + '-toggle',
+      );
+      head.append(
+        el('strong', '', title(tool)),
+        el('span', 'muted', all.length + ' operations'),
+        pill(all.length ? display(state) : 'System'),
+        el('span', '', expanded ? '−' : '+'),
+      );
+      head.setAttribute('aria-expanded', String(expanded));
+      card.append(head);
+      if (!all.length) {
+        card.append(
+          el(
+            'p',
+            'muted',
+            'Discovery and workspace listing are system functions. They reveal only authorized scopes and permitted operations.',
+          ),
+        );
+        toolSection.append(card);
+        continue;
+      }
+      const overrides = common(drafts.map((d) => d.toolRules[tool] || 'inherit'));
+      card.append(
+        segments<OperationRule | 'mixed'>(
+          title(tool) + ' group',
+          allRules,
+          overrides,
+          (v) => {
+            if (v !== 'mixed')
+              set({
+                ...p.patch,
+                tools: { ...p.patch.tools, [tool]: v },
+                operations: {
+                  ...p.patch.operations,
+                  ...Object.fromEntries(all.map((o) => [o.id, 'inherit'])),
+                },
+              });
+          },
+          'tool-' + tool,
+          display,
+        ),
+      );
+      if (expanded)
+        for (const op of visible) {
+          const item = keyed(el('div', 'access-operation'), op.id);
+          const value = common(drafts.map((d) => d.overrides[op.id] || 'inherit'));
+          const effective = common(
+            drafts.map((d) =>
+              effectiveRule(
+                op,
+                d.overrides[op.id] || 'inherit',
+                d.rules[op.group],
+                shell,
+                d.toolRules[op.tool] || 'inherit',
+              ),
+            ),
+          );
+          item.append(
+            row(el('strong', '', op.id), pill(display(effective))),
+            el('p', 'muted', op.description),
+            el(
+              'p',
+              'muted',
+              permissionLabels[op.group] +
+                (op.forceAsk ? ' · Mandatory approval' : '') +
+                (op.id === 'command.shell' ? ' · Global shell policy' : ''),
+            ),
+            segments<OperationRule | 'mixed'>(
+              op.id,
+              allRules,
+              value,
+              (v) => {
+                if (v !== 'mixed')
+                  set({ ...p.patch, operations: { ...p.patch.operations, [op.id]: v } });
+              },
+              'op-' + op.id,
+              display,
+            ),
+          );
+          card.append(item);
+        }
+      toolSection.append(card);
+    }
+    root.append(toolSection);
+  }
+  if (p.scope === 'defaults') {
+    const shell = keyed(el('div', 'permission-edit-row'), 'shell');
+    shell.append(
+      el('span', 'permission-label', 'Shell execution (all agents)'),
+      segments(
+        'Shell execution',
+        decisions,
+        p.patch.shell || m.shell,
+        (v) => set({ ...p.patch, shell: v }),
+        'permission-shell',
+        display,
+      ),
+      el(
+        'p',
+        'muted',
+        'Allow runs scripts with your OS privileges. This global policy never overrides a hard deny.',
+      ),
+    );
+    root.append(shell);
+  }
+  if (stale && dirty)
+    root.append(el('p', 'error', 'Permissions changed. Reset the draft before saving.'));
+  if (dirty)
+    root.append(el('p', 'muted', 'Unsaved changes. Reset or save before switching scope.'));
+  for (const b of root.querySelectorAll<HTMLButtonElement>('.segment'))
+    if (locked) b.disabled = true;
+  root.append(
+    row(
+      button('Reset', p.reset, 'small', p.pending || !dirty, 'permission-reset'),
+      button(
+        p.pending ? 'Saving...' : 'Save permissions',
+        p.save,
+        'primary',
+        locked || !dirty || stale,
+        'permission-save',
+      ),
+    ),
+  );
+  return root;
+}

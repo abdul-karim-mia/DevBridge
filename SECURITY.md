@@ -8,7 +8,7 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 
 ## Boundaries
 
-- Blocked operation groups take precedence over individual overrides. Local approval is mandatory for explicit executable commands, stdin and Git mutations. Shell scripts follow the dedicated local Shell execution policy (default Ask), plus workspace execute and operation blocks. Per-operation Allow cannot override the dedicated Ask/Deny policy. Only the explicitly saved Shell execution Allow rule in the Access permission matrix permits unattended scripts.
+- Blocked security groups and tool-group rules take precedence over individual overrides. Tool-group rules are persistent and apply to new operations in that tool; old grants without a tool rule inherit existing behavior. Local approval is mandatory for explicit executable commands, stdin and Git mutations. Shell scripts follow the dedicated local Shell execution policy (default Ask), plus workspace execute and operation blocks. Per-operation Allow cannot override the dedicated Ask/Deny policy. Only the explicitly saved Shell execution Allow rule in the Access permission matrix permits unattended scripts.
 - Approved commands run with the extension host's OS permissions and can read or modify outside the selected workspace, launch descendants and access networks. Process termination is best-effort.
 - Native file path checks reject known unsafe paths and links; they do not provide OS-enforced isolation from a malicious process racing filesystem operations.
 - The MCP gateway is bound to loopback. Public tunnel providers route authenticated requests; they can process traffic. AI clients receive tool outputs.
@@ -17,7 +17,7 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 
 ## Multi-agent, multi-workspace and streaming controls (v0.2)
 
-- Each credential has explicit per-root grants and operation rules; adding a root grants no existing agent access. Workspace IDs are required when multiple roots are allowed. Root registration generations invalidate stale grants after removal/re-add.
+- Each credential has explicit per-root grants, tool-group and operation rules; adding a root grants no existing agent access. All-agent edits affect only existing grants. Only explicit individual-agent/workspace authorization can create a grant. The Access editor checks the current permission snapshot revision before saving; group and operation keys are validated against the registry. Replaced grants invalidate in-flight authorization. Workspace IDs are required when multiple roots are allowed. Root registration generations invalidate stale grants after removal/re-add.
 - The request scheduler is bounded by global and per-agent limits. Jobs and result references are agent-and-root scoped. Pause/revoke invalidates queued work and stops tracked jobs; external effects already started may continue.
 - File and repository locks coordinate DevBridge's own operations. Other editors/programs, Git worktrees, hooks and unrestricted commands may bypass those locks. File hashes and dirty-editor checks reduce conflicts but do not establish a race-free OS sandbox.
 - Modern SSE is request-scoped; legacy SSE is opt-in, manual-bearer only and checks credentials on both stream and message endpoints. Legacy message session IDs are not authentication credentials. Quick Tunnel disables streaming.
@@ -33,7 +33,7 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 - The webview uses local bundled assets, a restrictive CSP and text rendering rather than inserting untrusted HTML. Only the selected navigation tab is persisted by the webview; no credentials or forms.
 - Manual tokens and local pairing codes are copied by the extension host. Approval details may contain sensitive arguments and are displayed locally only as needed; they are not audit events.
 - Remote operation approvals use a bounded internal queue (16) and a shared sidebar modal with exact arguments and a two-minute expiry. Administrative forms and confirmations use the same request-bound component. Escape, closing a prompt, timeout and disconnect deny pending approvals; concurrent unrelated prompts fail closed. OAuth approval requires explicit confirmation of the browser comparison code. Manual OAuth credentials are copied by host-side allowlisted callbacks bound to the active form ID, never rendered in the webview. Only the OS folder picker remains native.
-- Automated Chromium fixtures cover major UI interactions at 180, 260 and 480 px. Full interactive VS Code/multi-window, high-contrast and independent security review remain necessary.
+- Automated Chromium fixtures cover major UI interactions at 180, 260, 480 and 640 px, including dark, light and high-contrast layouts. Full interactive VS Code/multi-window and independent security review remain necessary.
 
 ## Direct URL authentication (v0.5.0)
 

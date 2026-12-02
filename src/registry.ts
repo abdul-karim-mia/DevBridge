@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
 import { Agent, Decision, Group, redact } from './policy';
+import { effectiveRule } from './core/access-model';
 import { Workspace } from './workspace';
 import { Jobs } from './jobs';
 import { Locks } from './locks';
@@ -735,23 +736,48 @@ export class Registry {
   private lockKey(target: string) {
     return ['win32', 'darwin'].includes(process.platform) ? target.toLowerCase() : target;
   }
+  /** Catalog from the same registration path, without executing operations or touching files. */
+  static templateCatalog() {
+    const unavailable = async (): Promise<never> => {
+      throw Error('Catalog only');
+    };
+    return new Registry({
+      workspace: { root: '' } as Workspace,
+      jobs: new Jobs(),
+      active: () => false,
+      approve: async () => false,
+      audit: () => {},
+      projectGet: () => undefined,
+      projectSet: unavailable,
+      diagnostics: () => undefined,
+      symbols: unavailable,
+      intelligence: unavailable,
+    }).catalog();
+  }
   catalog() {
-    return [...this.operations].map(([id, o]) => ({ id, group: o.group, forceAsk: !!o.forceAsk }));
+    return [...this.operations].map(([id, o]) => ({
+      id,
+      tool: o.category,
+      group: o.group,
+      forceAsk: !!o.forceAsk,
+      description: o.description,
+    }));
   }
   /** Apply hard group blocks first, then overrides and mandatory review. A separate shell policy cannot be weakened by an Allow override. */
   private decision(agent: Agent, id: string, op: Operation): Decision {
-    const base = agent.rules[op.group];
-    const rule = base === 'block' ? 'block' : (agent.overrides?.[id] ?? base);
-    if (rule === 'block') return 'block';
-    if (id === 'command.shell') {
-      const shell = this.host.shellPermission?.() ?? 'ask';
-      if (shell === 'block') return 'block';
-      if (shell !== 'allow' || agent.overrides?.[id] === 'ask') return 'ask';
-      return 'allow';
-    }
-    if (op.forceAsk) return 'ask';
-    if (id.startsWith('job.') && !agent.overrides?.[id]) return 'allow';
-    return rule;
+    return effectiveRule(
+      {
+        id,
+        tool: op.category,
+        group: op.group,
+        forceAsk: !!op.forceAsk,
+        description: op.description,
+      },
+      agent.overrides?.[id] ?? 'inherit',
+      agent.rules[op.group],
+      this.host.shellPermission?.() ?? 'ask',
+      agent.toolRules?.[op.category] ?? 'inherit',
+    );
   }
   /** Expose only currently available operations; detailed schemas are returned on demand. */
   discover(agent: Agent, query = '', operation?: string, offset = 0) {
@@ -781,7 +807,11 @@ export class Registry {
       const decision = this.decision(agent, id, op);
       if (decision === 'block') throw Error('Blocked by local permission policy');
       const parsed = op.schema.parse(args);
-      const jobControl = id.startsWith('job.') && !op.forceAsk && !agent.overrides?.[id];
+      const jobControl =
+        id.startsWith('job.') &&
+        !op.forceAsk &&
+        !agent.overrides?.[id] &&
+        !agent.toolRules?.[op.category];
       if (
         !jobControl &&
         (decision === 'ask' || op.forceAsk) &&

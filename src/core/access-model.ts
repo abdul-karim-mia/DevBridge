@@ -1,0 +1,127 @@
+/** Local Access editor model. Patches never grant a workspace implicitly. */
+import type { Decision, Group, Rules, WorkspaceGrant } from '../policy';
+export type OperationRule = Decision | 'inherit';
+export interface AccessOperation {
+  id: string;
+  tool: string;
+  group: Group;
+  forceAsk: boolean;
+  description: string;
+}
+export interface AccessRoot {
+  id: string;
+  name: string;
+  generation?: string;
+  operations: AccessOperation[];
+}
+export interface AccessAgent {
+  id: string;
+  name: string;
+  grants: Record<string, WorkspaceGrant>;
+}
+export interface AccessModel {
+  revision: string;
+  defaults: {
+    rules: Rules;
+    overrides: Record<string, Decision>;
+    toolRules: Record<string, Decision>;
+  };
+  shell: Decision;
+  roots: AccessRoot[];
+  agents: AccessAgent[];
+  operations: AccessOperation[];
+}
+export interface AccessPatch {
+  rules: Partial<Rules>;
+  tools: Record<string, OperationRule>;
+  operations: Record<string, OperationRule>;
+  shell?: Decision;
+  access?: 'allow' | 'block';
+}
+export const emptyPatch = (): AccessPatch => ({ rules: {}, tools: {}, operations: {} });
+export const dirtyPatch = (p: AccessPatch) =>
+  !!(
+    Object.keys(p.rules).length ||
+    Object.keys(p.tools).length ||
+    Object.keys(p.operations).length ||
+    p.shell ||
+    p.access
+  );
+export function targets(m: AccessModel, scope: string, root: string) {
+  if (scope === 'defaults') return [];
+  return m.agents
+    .filter((a) => scope === 'all' || a.id === scope)
+    .flatMap((a) =>
+      Object.entries(a.grants)
+        .filter(([id]) => root === '*' || root === id)
+        .map(([id, grant]) => ({ agent: a.id, root: id, grant })),
+    );
+}
+export function accessOperations(m: AccessModel, scope: string, root: string) {
+  if (scope === 'defaults' || root === '*') return m.operations;
+  return m.roots.find((r) => r.id === root)?.operations || m.operations;
+}
+export function applyPatch(
+  grant: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules'>,
+  patch: AccessPatch,
+  ops: AccessOperation[],
+) {
+  const rules = { ...grant.rules, ...patch.rules };
+  const overrides = { ...grant.overrides };
+  const toolRules = { ...grant.toolRules };
+  for (const [tool, rule] of Object.entries(patch.tools)) {
+    if (!ops.some((o) => o.tool === tool)) continue;
+    if (rule === 'inherit') delete toolRules[tool];
+    else toolRules[tool] = rule;
+  }
+  const known = new Set(ops.map((o) => o.id));
+  for (const [id, rule] of Object.entries(patch.operations)) {
+    if (!known.has(id)) continue;
+    if (rule === 'inherit') delete overrides[id];
+    else overrides[id] = rule;
+  }
+  return { rules, overrides, toolRules };
+}
+export function validatePatch(m: AccessModel, scope: string, root: string, patch: AccessPatch) {
+  if (!dirtyPatch(patch)) throw Error('No permission changes');
+  if (scope === 'defaults') {
+    if (root !== '*' || patch.access) throw Error('Invalid default scope');
+  } else {
+    if (patch.shell) throw Error('Shell policy is workspace-wide; change it under Defaults');
+    if (scope !== 'all' && !m.agents.some((a) => a.id === scope)) throw Error('Agent unavailable');
+    if (root !== '*' && !m.roots.some((r) => r.id === root)) throw Error('Workspace unavailable');
+    const selected = targets(m, scope, root);
+    if (patch.access) {
+      if (scope === 'all' || root === '*')
+        throw Error('Select one agent and workspace to change access');
+      if (patch.access === 'allow' && !m.roots.find((r) => r.id === root)?.generation)
+        throw Error('Workspace is not connected');
+      if (patch.access === 'block' && !selected.length) throw Error('Workspace is already blocked');
+    } else if (!selected.length) throw Error('No existing workspace grants in this selection');
+  }
+  const catalog = accessOperations(m, scope, root);
+  const known = new Set(catalog.map((o) => o.id));
+  if (Object.keys(patch.tools).some((tool) => !catalog.some((o) => o.tool === tool)))
+    throw Error('Unknown tool group');
+  if (Object.keys(patch.operations).some((id) => !known.has(id))) throw Error('Unknown operation');
+}
+export function common<T extends string>(values: T[]): T | 'mixed' {
+  return values.length && values.every((v) => v === values[0]) ? values[0] : 'mixed';
+}
+export function effectiveRule(
+  op: AccessOperation,
+  rule: OperationRule,
+  base: Decision,
+  shell: Decision,
+  toolRule: OperationRule = 'inherit',
+): Decision {
+  if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
+  const explicit = rule !== 'inherit' ? rule : toolRule;
+  if (op.id === 'command.shell') {
+    if (shell === 'block') return 'block';
+    return shell !== 'allow' || explicit === 'ask' ? 'ask' : 'allow';
+  }
+  if (op.forceAsk) return 'ask';
+  if (op.id.startsWith('job.') && explicit === 'inherit') return 'allow';
+  return explicit === 'inherit' ? base : explicit;
+}
