@@ -35,7 +35,7 @@ async function main() {
         const assert=(v,m)=>{if(!v)throw Error(m)};
         assert(document.querySelectorAll('h1').length===1,'one page title');
         assert(document.querySelectorAll('nav a[aria-current="page"]').length===1,'active navigation');
-        assert(document.querySelectorAll('nav a').length===6,'all pages linked');
+        assert(document.querySelectorAll('#navigation a').length===6,'all pages linked');
         assert([...document.images].every(i=>i.complete&&i.naturalWidth>0),'missing SVG');
         assert(document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,'horizontal overflow '+document.documentElement.scrollWidth+'/'+document.documentElement.clientWidth);
         const before=document.documentElement.dataset.theme;
@@ -45,6 +45,21 @@ async function main() {
         if(innerWidth<=860){const m=document.querySelector('.menu-toggle');m.click();assert(m.getAttribute('aria-expanded')==='true','mobile menu open');document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));assert(m.getAttribute('aria-expanded')==='false','mobile menu close');}
         const tabs=[...document.querySelectorAll('[data-demo-tab]')];
         if(tabs.length){for(const b of tabs){b.click();assert(b.getAttribute('aria-pressed')==='true','demo selection');assert(document.querySelector('[data-demo-panel="'+b.dataset.demoTab+'"]').hidden===false,'demo panel');}}
+        const walks=[...document.querySelectorAll('[data-walkthrough]')];
+        if(walks.length){
+          assert(walks.length===4,'four client walkthroughs');
+          assert(getComputedStyle(document.querySelector('.client-jump')).display!=='none','client jump navigation visible');
+          for(const frame of walks){
+            const row=frame.closest('.client-walkthrough'),steps=[...row.querySelectorAll('[data-walk-select]')],prev=frame.querySelector('[data-walk-prev]'),next=frame.querySelector('[data-walk-next]'),play=frame.querySelector('[data-walk-play]');
+            assert(steps.length===4&&prev.disabled,'initial walkthrough state');
+            if(innerWidth<=860)assert(row.querySelector('.walk-copy-text').getBoundingClientRect().bottom<=frame.getBoundingClientRect().top,'mobile stacking');
+            for(let i=0;i<4;i++){steps[i].click();assert(frame.dataset.step===String(i)&&steps[i].getAttribute('aria-pressed')==='true','step selection');}
+            assert(next.disabled,'last step boundary');prev.click();assert(frame.dataset.step==='2','previous step');next.click();assert(frame.dataset.step==='3','next step');
+            if(!play.disabled){play.click();assert(frame.dataset.step==='0'&&play.getAttribute('aria-pressed')==='true','replay');play.click();assert(play.getAttribute('aria-pressed')==='false','pause');}
+            steps[0].click();
+          }
+          assert(document.documentElement.scrollWidth<=document.documentElement.clientWidth+1,'walkthrough overflow');
+        }
         const search=document.querySelector('#tool-search');
         if(search){search.value='file.read';search.dispatchEvent(new Event('input'));assert(document.querySelectorAll('[data-tool]:not([hidden])').length===1,'tool filter');search.value='impossible-match';search.dispatchEvent(new Event('input'));assert(!document.querySelector('#tool-empty').hidden,'empty filter');search.value='';search.dispatchEvent(new Event('input'));assert(document.querySelectorAll('[data-tool]:not([hidden])').length===9,'restore tools');}
         const detail=document.querySelector('details');if(detail){detail.querySelector('summary').click();assert(detail.open,'FAQ expands');}

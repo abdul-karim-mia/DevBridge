@@ -82,6 +82,89 @@
     });
   });
 
+  // Each guide has an independent camera position; only one may play at once.
+  let activePlayback;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  document.querySelectorAll('[data-walkthrough]').forEach((frame) => {
+    const article = frame.closest('.client-walkthrough');
+    const steps = Array.from(article.querySelectorAll('[data-walk-select]'));
+    const indicators = Array.from(frame.querySelectorAll('.walk-progress i'));
+    const prev = frame.querySelector('[data-walk-prev]');
+    const next = frame.querySelector('[data-walk-next]');
+    const play = frame.querySelector('[data-walk-play]');
+    const counter = frame.querySelector('[data-walk-counter]');
+    const title = frame.querySelector('[data-walk-title]');
+    const client = article.querySelector('h3').textContent.replace(/^Connect /, '');
+    const caption = frame.querySelector('.walk-caption');
+    caption.setAttribute('aria-live', 'polite');
+    let index = 0;
+    let timer;
+    function select(value) {
+      index = Math.max(0, Math.min(steps.length - 1, value));
+      frame.dataset.step = String(index);
+      steps.forEach((step, i) => step.setAttribute('aria-pressed', String(i === index)));
+      indicators.forEach((indicator, i) => indicator.classList.toggle('active', i <= index));
+      counter.textContent =
+        String(index + 1).padStart(2, '0') + ' / ' + String(steps.length).padStart(2, '0');
+      title.textContent = steps[index].querySelector('strong').textContent;
+      prev.disabled = index === 0;
+      next.disabled = index === steps.length - 1;
+      if (!timer) play.textContent = index === steps.length - 1 ? 'Replay' : 'Play';
+    }
+    function pause() {
+      clearInterval(timer);
+      timer = undefined;
+      if (activePlayback === pause) activePlayback = undefined;
+      play.setAttribute('aria-pressed', 'false');
+      play.setAttribute(
+        'aria-label',
+        (index === steps.length - 1 ? 'Replay ' : 'Play ') + client + ' walkthrough',
+      );
+      play.textContent = index === steps.length - 1 ? 'Replay' : 'Play';
+      caption.setAttribute('aria-live', 'polite');
+    }
+    function jump(value) {
+      pause();
+      select(value);
+      pause();
+    }
+    steps.forEach((step, i) => step.addEventListener('click', () => jump(i)));
+    prev.addEventListener('click', () => jump(index - 1));
+    next.addEventListener('click', () => jump(index + 1));
+    play.addEventListener('click', () => {
+      if (timer) {
+        pause();
+        return;
+      }
+      if (motion.matches) return;
+      activePlayback?.();
+      if (index === steps.length - 1) select(0);
+      activePlayback = pause;
+      play.textContent = 'Pause';
+      play.setAttribute('aria-pressed', 'true');
+      play.setAttribute('aria-label', 'Pause ' + client + ' walkthrough');
+      caption.setAttribute('aria-live', 'off');
+      timer = setInterval(() => {
+        if (index === steps.length - 1) {
+          pause();
+          return;
+        }
+        select(index + 1);
+      }, 3800);
+    });
+    const updateMotion = () => {
+      if (motion.matches) pause();
+      play.disabled = motion.matches;
+      play.title = motion.matches ? 'Use the step controls with reduced motion enabled' : '';
+    };
+    motion.addEventListener('change', updateMotion);
+    select(0);
+    updateMotion();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) activePlayback?.();
+  });
+
   const search = document.getElementById('tool-search');
   const entries = Array.from(document.querySelectorAll('[data-tool]'));
   search?.addEventListener('input', () => {
