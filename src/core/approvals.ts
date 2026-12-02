@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+export type ApprovalDecision = boolean | 'always';
 export interface ApprovalItem {
+  rememberable?: boolean;
   id: string;
   agentId: string;
   agent: string;
@@ -14,7 +16,7 @@ type Entry = {
   detail: string;
   active: () => boolean;
   controller: AbortController;
-  finish: (allow: boolean) => void;
+  finish: (allow: ApprovalDecision) => void;
 };
 /** Bounded queue of expiring local reviews, not reusable authorization grants. */
 export class ApprovalManager {
@@ -36,18 +38,24 @@ export class ApprovalManager {
   ) {
     if (this.entries.size >= this.max || signal?.aborted || !active())
       return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
+    return new Promise<ApprovalDecision>((resolve) => {
       const controller = new AbortController();
       const created = Date.now(),
         id = randomUUID(),
         item = { ...info, id, created, expires: created + timeout, reviewing: false };
       const cancel = () => finish(false);
-      const finish = (allow: boolean) => {
+      const finish = (allow: ApprovalDecision) => {
         if (!this.entries.delete(id)) return;
         controller.abort();
         clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
-        resolve(allow && !signal?.aborted && Date.now() < item.expires && active());
+        resolve(
+          allow && !signal?.aborted && Date.now() < item.expires && active()
+            ? allow === 'always' && !item.rememberable
+              ? false
+              : allow
+            : false,
+        );
         this.changed();
       };
       const timer = setTimeout(cancel, timeout);
@@ -59,7 +67,7 @@ export class ApprovalManager {
   /** Bind the review to the original arguments and identity; prevent concurrent reviews of the same request. */
   async review(
     id: string,
-    show: (title: string, detail: string, signal: AbortSignal) => Promise<boolean>,
+    show: (title: string, detail: string, signal: AbortSignal) => Promise<ApprovalDecision>,
   ) {
     const entry = this.entries.get(id);
     if (!entry || entry.item.reviewing) return;

@@ -62,7 +62,7 @@ export function accessOperations(m: AccessModel, scope: string, root: string) {
   return m.roots.find((r) => r.id === root)?.operations || m.operations;
 }
 export function applyPatch(
-  grant: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules'>,
+  grant: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules' | 'rememberedPush'>,
   patch: AccessPatch,
   ops: AccessOperation[],
 ) {
@@ -80,7 +80,13 @@ export function applyPatch(
     if (rule === 'inherit') delete overrides[id];
     else overrides[id] = rule;
   }
-  return { rules, overrides, toolRules };
+  // An Access edit of the operation, action tool, or external limit clears the special opt-in.
+  const rememberedPush =
+    grant.rememberedPush === true &&
+    !Object.hasOwn(patch.operations, 'git.push') &&
+    !Object.hasOwn(patch.tools, 'action') &&
+    !Object.hasOwn(patch.rules, 'external');
+  return { rules, overrides, toolRules, ...(rememberedPush ? { rememberedPush: true } : {}) };
 }
 export function validatePatch(m: AccessModel, scope: string, root: string, patch: AccessPatch) {
   if (!dirtyPatch(patch)) throw Error('No permission changes');
@@ -114,6 +120,7 @@ export function effectiveRule(
   base: Decision,
   shell: Decision,
   toolRule: OperationRule = 'inherit',
+  rememberedPush = false,
 ): Decision {
   if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
   const explicit = rule !== 'inherit' ? rule : toolRule;
@@ -121,7 +128,7 @@ export function effectiveRule(
     if (shell === 'block') return 'block';
     return shell !== 'allow' || explicit === 'ask' ? 'ask' : 'allow';
   }
-  if (op.forceAsk) return 'ask';
+  if (op.forceAsk && !(op.id === 'git.push' && rememberedPush && rule === 'allow')) return 'ask';
   if (op.id.startsWith('job.') && explicit === 'inherit') return 'allow';
   return explicit === 'inherit' ? base : explicit;
 }

@@ -365,6 +365,21 @@ function settings(c: Context) {
     ),
   );
   if (s.connected) network.append(el('p', 'muted', 'Disconnect to change provider settings.'));
+  network.append(row(button('DevBridge setup guide', () => c.send('projectGuide'), 'small')));
+  if (s.provider === 'ngrok')
+    network.append(
+      row(
+        button('Get Authtoken', () => c.send('ngrokToken'), 'small'),
+        button('Get HTTPS domain', () => c.send('ngrokDomains'), 'small'),
+      ),
+    );
+  if (s.provider.startsWith('Cloudflare'))
+    network.append(
+      row(
+        button('Cloudflare dashboard', () => c.send('cloudflareDashboard'), 'small'),
+        button('Named tunnel guide', () => c.send('cloudflareSetup'), 'small'),
+      ),
+    );
   root.append(network);
   const runtime = section('Runtime');
   if (s.runtime) {

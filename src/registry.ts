@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
-import { Agent, Decision, Group, redact } from './policy';
+import { Agent, Decision, Group, redact, type ScopedAgent } from './policy';
+import type { ApprovalDecision } from './core/approvals';
 import { effectiveRule } from './core/access-model';
 import { Workspace } from './workspace';
 import { Jobs } from './jobs';
@@ -17,7 +18,14 @@ const empty = z.object({}).strict();
 export interface Host {
   workspace: Workspace;
   jobs: Jobs;
-  approve: (agent: Agent, op: string, args: unknown, signal?: AbortSignal) => Promise<boolean>;
+  approve: (
+    agent: Agent,
+    op: string,
+    args: unknown,
+    signal?: AbortSignal,
+    rememberable?: boolean,
+  ) => Promise<ApprovalDecision>;
+  rememberApproval?: (agent: Agent, op: string, signal?: AbortSignal) => Promise<void>;
   active: (agent: Agent) => boolean;
   audit: (agent: Agent, op: string, status: string, ms: number) => void;
   diagnostics?: () => unknown;
@@ -777,6 +785,7 @@ export class Registry {
       agent.rules[op.group],
       this.host.shellPermission?.() ?? 'ask',
       agent.toolRules?.[op.category] ?? 'inherit',
+      (agent as ScopedAgent).scope?.grant.rememberedPush === true,
     );
   }
   /** Expose only currently available operations; detailed schemas are returned on demand. */
@@ -812,12 +821,16 @@ export class Registry {
         !op.forceAsk &&
         !agent.overrides?.[id] &&
         !agent.toolRules?.[op.category];
-      if (
-        !jobControl &&
-        (decision === 'ask' || op.forceAsk) &&
-        !(await this.host.approve(agent, id, parsed, signal))
-      )
-        throw Error('Permission denied');
+      let remember = false;
+      if (!jobControl && decision === 'ask') {
+        const rememberable =
+          !!this.host.rememberApproval &&
+          (!op.forceAsk || id === 'git.push') &&
+          (id !== 'command.shell' || this.host.shellPermission?.() === 'allow');
+        const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
+        if (!approval || (approval === 'always' && !rememberable)) throw Error('Permission denied');
+        remember = approval === 'always';
+      }
       if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)
         throw Error('Session or permissions changed; retry');
       const execute = async () => {
@@ -851,6 +864,15 @@ export class Registry {
         );
         value = await this.locks.with(this.lockKey(target), execute);
       } else value = await execute();
+      // Save only after the exact locally approved operation was accepted; the current call retains its original grant identity.
+      if (
+        remember &&
+        !signal?.aborted &&
+        this.host.active(agent) &&
+        this.decision(agent, id, op) === decision
+      ) {
+        await this.host.rememberApproval?.(agent, id, signal);
+      }
       status = 'ok';
       return value;
     } catch (e) {

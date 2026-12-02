@@ -48,8 +48,17 @@ import { Sidebar } from './ui/sidebar';
 import { Action, TargetAction, Field, Summary, PermissionState } from './ui/protocol';
 import { ConnectionState } from './core/connection-state';
 import { ActivityManager } from './core/activity';
-import { ApprovalManager } from './core/approvals';
+import { ApprovalManager, type ApprovalDecision } from './core/approvals';
 import { credentialText, rotateDigest } from './core/credential-format';
+import {
+  setupLinks,
+  clientLink,
+  connectionMethods,
+  methodGuide,
+  methodLabels,
+  type SetupLink,
+  type Method,
+} from './core/setup-guide';
 import {
   OAuthServer,
   webClients,
@@ -387,29 +396,14 @@ class Controller {
     this.sidebar.update();
   }
   private async dispatch(action: Action) {
-    const links = {
-      ngrokDashboard: 'https://dashboard.ngrok.com/',
-      ngrokToken: 'https://dashboard.ngrok.com/get-started/your-authtoken',
-      ngrokDownload: 'https://ngrok.com/download',
-      cloudflareDownload:
-        'https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/',
-    };
-    if (
-      action === 'ngrokDashboard' ||
-      action === 'ngrokToken' ||
-      action === 'ngrokDownload' ||
-      action === 'cloudflareDownload'
-    ) {
-      await vscode.env.openExternal(vscode.Uri.parse(links[action]));
+    if (Object.hasOwn(setupLinks, action)) {
+      await vscode.env.openExternal(vscode.Uri.parse(setupLinks[action as SetupLink].url));
       return;
     }
     this.error = '';
     this.notice = '';
     this.recovery = undefined;
-    const handlers: Record<
-      Exclude<Action, 'ngrokDashboard' | 'ngrokToken' | 'ngrokDownload' | 'cloudflareDownload'>,
-      () => unknown
-    > = {
+    const handlers: Record<Exclude<Action, SetupLink>, () => unknown> = {
       connect: () => this.connect(),
       restart: () => this.restart(),
       disconnect: () => this.disconnect(),
@@ -464,7 +458,7 @@ class Controller {
         this.notice = 'Local activity cleared.';
       },
     };
-    return handlers[action]();
+    return handlers[action as Exclude<Action, SetupLink>]();
   }
   private scheduleApproval() {
     if (this.approvalTimer || this.presentingApproval || !this.approvals.list().length) return;
@@ -485,22 +479,31 @@ class Controller {
     try {
       await this.approvals.review(
         entry.id,
-        async (title, detail, signal) =>
-          !!(await this.sidebar.ask(
+        async (title, detail, signal): Promise<ApprovalDecision> => {
+          const result = await this.sidebar.ask(
             {
+              kind: 'operation',
               title,
               detail,
-              description: 'This operation is configured to Ask or requires explicit approval.',
+              description:
+                entry.operation === 'git.push'
+                  ? 'Git push sends local commits to the configured upstream. Always allow permits future pushes without another review for this agent and workspace.'
+                  : entry.rememberable
+                    ? 'Review the request. You can allow it once or save a scoped permission.'
+                    : 'This operation requires explicit approval each time.',
               fields: [],
               initial: {},
               submit: 'Allow once',
               cancelLabel: 'Deny',
               danger: true,
+              alwaysAllow: entry.rememberable === true,
             },
-            120000,
+            Math.max(0, entry.expires - Date.now()),
             undefined,
             signal,
-          )),
+          );
+          return result?.remember === true && entry.rememberable ? 'always' : !!result;
+        },
       );
     } finally {
       this.presentingApproval = false;
@@ -731,6 +734,7 @@ class Controller {
         ? 'direct'
         : await this.sidebar.pick(
             [
+              'Authorization header value',
               'MCP JSON configuration',
               'Bearer token',
               ...(this.legacyEnabled ? ['Legacy SSE configuration'] : []),
@@ -763,11 +767,13 @@ class Controller {
         token,
         format === 'direct'
           ? 'direct'
-          : format === 'Bearer token'
-            ? 'bearer'
-            : format === 'Legacy SSE configuration'
-              ? 'legacy'
-              : 'json',
+          : format === 'Authorization header value'
+            ? 'header'
+            : format === 'Bearer token'
+              ? 'bearer'
+              : format === 'Legacy SSE configuration'
+                ? 'legacy'
+                : 'json',
       ),
     );
     if (this.endpoint !== endpoint || !this.agents.includes(agent) || agent.expires <= Date.now())
@@ -1010,11 +1016,15 @@ class Controller {
             label: 'ngrok HTTPS domain (optional)',
             kind: 'text',
             when: { key: 'provider', values: ['ngrok'] },
-            description: 'Leave blank to use the account default.',
+            description:
+              'Use your account dev domain from the ngrok Domains page, or leave blank for the default. Enter the HTTPS origin, without /mcp.',
+            link: 'ngrokDomains',
           },
           {
             key: 'tunnelName',
-            label: 'Existing tunnel name or ID',
+            label: 'Existing locally managed tunnel name or ID',
+            description: 'Create and authenticate a locally managed tunnel with cloudflared first.',
+            link: 'cloudflareSetup',
             kind: 'text',
             required: true,
             when: { key: 'provider', values: ['Cloudflare Named Tunnel'] },
@@ -1022,6 +1032,9 @@ class Controller {
           {
             key: 'tunnelUrl',
             label: 'Public HTTPS hostname',
+            description:
+              'Use the hostname already routed to your named tunnel; do not include /mcp.',
+            link: 'cloudflareDashboard',
             kind: 'text',
             required: true,
             when: { key: 'provider', values: ['Cloudflare Named Tunnel'] },
@@ -1722,7 +1735,7 @@ class Controller {
         vscode.workspace.getConfiguration('devbridge').inspect<string>('shell')?.globalValue ||
         'auto',
       active: (a) => router.isActive(a),
-      approve: (a, op, args, signal) => {
+      approve: (a, op, args, signal, rememberable) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;
         const detail =
           workspace.root +
@@ -1730,11 +1743,45 @@ class Controller {
           JSON.stringify(args, null, 2) +
           '\nCommands and Git hooks run as your OS user and may access files outside the workspace.';
         return this.approvals.request(
-          { agentId: parent.id, agent: a.name, workspace: name, operation: op },
+          { agentId: parent.id, agent: a.name, workspace: name, operation: op, rememberable },
           detail,
           () => router.isActive(a),
           signal,
         );
+      },
+      rememberApproval: async (a, op, signal) => {
+        const scope = (a as import('./policy').ScopedAgent).scope;
+        if (!scope || signal?.aborted || !router.isActive(a) || this.router !== router) return;
+        const grant = scope.grant;
+        const before = grant.overrides,
+          push = grant.rememberedPush;
+        const next = { ...before, [op]: 'allow' as const };
+        // Only escalate the exact operation approved locally. Do not replace the live grant object mid-call.
+        grant.overrides = next;
+        if (op === 'git.push') grant.rememberedPush = true;
+        try {
+          await this.saveAgents();
+          if (
+            !router.isActive(a) ||
+            (this.oauthStorageFailed && scope.parent.authSource === 'oauth')
+          )
+            return;
+          this.notice =
+            'Always allow saved for ' +
+            scope.parent.name +
+            ' · ' +
+            name +
+            ' · ' +
+            op +
+            '. Change it in Access.';
+        } catch {
+          if (grant.overrides === next) {
+            grant.overrides = before;
+            grant.rememberedPush = push;
+          }
+          this.error = 'Operation allowed once; could not save the permanent permission.';
+        }
+        this.render();
       },
       audit: (a, op, status, ms) => {
         const entry =
@@ -2087,31 +2134,21 @@ class Controller {
     if (!roots.length) throw Error('Authorize a workspace first.');
     const configuredHours = vscode.workspace.getConfiguration('devbridge').get('sessionHours', 8);
     const oauth = this.oauth;
-    const profileOptions = (Object.keys(webClients) as ClientProfile[]).map((id) => ({
-      value: id,
-      label: webClients[id].name,
-      description: webClients[id].instructions,
-    }));
+    const profileOptions = (Object.keys(webClients) as ClientProfile[])
+      .filter((id) => connectionMethods(id, !!oauth, this.legacyEnabled).length)
+      .map((id) => ({
+        value: id,
+        label: webClients[id].name,
+        description: webClients[id].instructions,
+      }));
     const fields: Field[] = [
       { key: 'client', label: 'Web AI client', kind: 'tabs', options: profileOptions },
       ...profileOptions.flatMap(({ value }): Field[] => {
-        const modes = [
-          ...(oauth
-            ? webClients[value].methods.map((m) => ({
-                value: m,
-                label:
-                  m === 'cimd'
-                    ? 'OAuth · Published identity'
-                    : m === 'dcr'
-                      ? 'OAuth · Automatic registration'
-                      : 'OAuth · Own client ID',
-              }))
-            : []),
-          { value: 'direct', label: 'Token · Private MCP URL' },
-          { value: 'json', label: 'Token · Bearer JSON' },
-          { value: 'bearer', label: 'Token · Bearer token only' },
-          ...(this.legacyEnabled ? [{ value: 'legacy', label: 'Token · Legacy SSE' }] : []),
-        ];
+        const modes = connectionMethods(value, !!oauth, this.legacyEnabled).map((m) => ({
+          value: m,
+          label: methodLabels[m],
+          description: methodGuide(value, m),
+        }));
         const key = 'method_' + value;
         const redirectModes = value === 'token' ? ['manual', 'dcr'] : ['manual'];
         return [
@@ -2120,6 +2157,7 @@ class Controller {
             label: 'Authentication',
             kind: 'select',
             options: modes,
+            link: clientLink(value),
             when: { key: 'client', values: [value] },
           },
           {
@@ -2204,17 +2242,14 @@ class Controller {
             : ''),
         fields,
         initial: {
-          client: this.context.workspaceState.get('lastAgentClient', 'claude'),
+          client: profileOptions.some(
+            (p) => p.value === this.context.workspaceState.get('lastAgentClient', 'claude'),
+          )
+            ? this.context.workspaceState.get('lastAgentClient', 'claude')
+            : profileOptions[0].value,
           ...Object.fromEntries(
             profileOptions.flatMap(({ value }) => [
-              [
-                'method_' + value,
-                oauth
-                  ? webClients[value].methods[0]
-                  : value === 'claude' || value === 'token'
-                    ? 'json'
-                    : 'direct',
-              ],
+              ['method_' + value, connectionMethods(value, !!oauth, this.legacyEnabled)[0]],
               [
                 'redirect_' + value,
                 value === 'claude'
@@ -2246,7 +2281,9 @@ class Controller {
     const rules = this.rules;
     const hours = result.lifetime === 'until-revoked' ? 0 : Number(result.hours || configuredHours);
     const profile = result.client as ClientProfile;
-    const method = String(result['method_' + profile]);
+    const method = String(result['method_' + profile]) as Method;
+    if (!connectionMethods(profile, !!oauth, this.legacyEnabled).includes(method))
+      throw Error('Unsupported client authentication method');
     const customName = String(result.name || '').trim();
     const name =
       customName ||
@@ -2346,7 +2383,8 @@ class Controller {
         {
           kind: 'oauth-setup',
           title: 'Connect ' + webClients[profile].name,
-          description: webClients[profile].instructions,
+          description: methodGuide(profile, method),
+          links: [clientLink(profile)],
           detail:
             'The pairing window is open for 15 minutes. Complete the web client setup, then approve the matching verification code in DevBridge. Closing these instructions does not cancel the pairing window.',
           copyActions: [
@@ -2392,9 +2430,9 @@ class Controller {
       );
       return;
     }
-    const format = method as 'direct' | 'json' | 'bearer' | 'legacy';
+    const format = method as 'direct' | 'json' | 'bearer' | 'header' | 'legacy';
     if (
-      !['direct', 'json', 'bearer', 'legacy'].includes(format) ||
+      !['direct', 'json', 'bearer', 'header', 'legacy'].includes(format) ||
       (format === 'legacy' && !this.legacyEnabled)
     )
       throw Error('Unsupported connection format');
@@ -2418,10 +2456,62 @@ class Controller {
       ? 'Private connection URL copied. Paste into your compatible MCP client with No authentication.'
       : format === 'bearer'
         ? 'Bearer token copied. Use as an Authorization: Bearer header.'
-        : format === 'legacy'
-          ? 'Legacy SSE configuration copied.'
-          : 'MCP JSON configuration copied. Paste into your client configuration.';
+        : format === 'header'
+          ? 'Authorization header value copied.'
+          : format === 'legacy'
+            ? 'Legacy SSE configuration copied.'
+            : 'MCP JSON configuration copied. Paste into your client configuration.';
     this.render();
+    const endpoint = this.endpoint;
+    await this.sidebar.ask(
+      {
+        kind: 'form',
+        title: 'Connect ' + webClients[profile].name,
+        description: methodGuide(profile, method),
+        links: [clientLink(profile)],
+        copyActions: [
+          ...(direct
+            ? []
+            : [
+                {
+                  key: 'endpoint' as const,
+                  label: 'MCP URL',
+                  description: 'Clean URL without a credential.',
+                },
+              ]),
+          {
+            key: 'credential',
+            label: direct
+              ? 'Private MCP URL'
+              : format === 'header'
+                ? 'Authorization value (Bearer …)'
+                : format === 'json' || format === 'legacy'
+                  ? 'MCP configuration'
+                  : 'Raw bearer token',
+            description: 'Private credential. Copy only into the client.',
+          },
+        ],
+        fields: [],
+        initial: {},
+        submit: 'Done',
+        cancelLabel: 'Close',
+      },
+      120000,
+      undefined,
+      undefined,
+      async (key) => {
+        if (
+          this.endpoint !== endpoint ||
+          !this.agents.includes(agent) ||
+          agent.paused ||
+          agent.expires <= Date.now()
+        )
+          throw Error('Credential unavailable');
+        await vscode.env.clipboard.writeText(
+          key === 'endpoint' ? endpoint : credentialText(endpoint, token, format),
+        );
+      },
+    );
   }
   /** Invalidate the credential and cancel pending approvals, queued work and tracked jobs. */
   private revoke(agent: Agent) {

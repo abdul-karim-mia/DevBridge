@@ -3,7 +3,7 @@ import type { Agent } from '../policy';
 export function credentialText(
   endpoint: string,
   token: string,
-  format: 'direct' | 'json' | 'bearer' | 'legacy',
+  format: 'direct' | 'json' | 'bearer' | 'header' | 'legacy',
 ) {
   if (format === 'direct') {
     const url = new URL(endpoint);
@@ -11,10 +11,15 @@ export function credentialText(
     return url.href;
   }
   if (format === 'bearer') return token;
+  if (format === 'header') return 'Bearer ' + token;
   const headers = { Authorization: 'Bearer ' + token };
   if (format === 'legacy')
     return JSON.stringify({ url: new URL('/sse', endpoint).href, headers }, null, 2);
-  return JSON.stringify({ mcpServers: { devbridge: { url: endpoint, headers } } }, null, 2);
+  return JSON.stringify(
+    { mcpServers: { devbridge: { type: 'http', url: endpoint, headers } } },
+    null,
+    2,
+  );
 }
 /** Preserve scope and expiry while replacing the digest and invalidating old grant references. */
 export function rotateDigest(agent: Agent, digest: string) {

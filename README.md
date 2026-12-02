@@ -49,7 +49,7 @@ Open a trusted local project and select DevBridge in the VS Code Activity Bar. C
 | Cloudflare Quick Tunnel | Temporary remote testing without a fixed hostname |
 | Cloudflare Named Tunnel | Remote access with your own configured tunnel |
 
-Remote providers may have account requirements, usage limits or costs. DevBridge itself is free. Temporary endpoints may change after reconnecting.
+Get an ngrok [Authtoken](https://dashboard.ngrok.com/get-started/your-authtoken) (not an API key) and find your [HTTPS domain](https://dashboard.ngrok.com/domains) in the dashboard. For a named Cloudflare tunnel, follow the [locally managed tunnel guide](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/) to authenticate cloudflared, create the tunnel and route a public hostname. Enter its name/ID and HTTPS origin in DevBridge; do not append /mcp. These links are available inside Connection setup. Remote providers may have account requirements, usage limits or costs. DevBridge itself is free. Temporary endpoints may change after reconnecting.
 
 ### 3. Set permissions and connect
 
@@ -61,16 +61,22 @@ Select **Connect agent**, choose ChatGPT Web, Claude Web, Gemini Web or Other, s
 
 | Web client | OAuth registration | Existing token options |
 | --- | --- | --- |
-| ChatGPT | Published identity (CIMD), automatic (DCR), own client | Private MCP URL; other formats if supported |
-| Claude | Published identity (CIMD), automatic (DCR), own client | Private MCP URL, bearer JSON or header if supported |
-| Gemini | Automatic (DCR), own client | Token formats remain available in DevBridge; use only if the web client supports them |
-| Other | Automatic (DCR) or own client, exact HTTPS redirect required | Private URL, bearer JSON, token, optional legacy SSE |
+| ChatGPT Web | Published identity (CIMD), automatic (DCR), own client | Private MCP URL with No authentication |
+| Claude Web | Published identity (CIMD), automatic (DCR), own client | Authorization request header, private MCP URL where accepted |
+| Gemini Web | Automatic (DCR) where supported, own client ID and secret | No static-token option advertised for Gemini Web |
+| Other | Automatic (DCR) or own client, exact HTTPS redirect required | Private URL, full Authorization value, HTTP JSON, raw token, optional legacy SSE |
 
 **OAuth (recommended for compatible web clients):** a public HTTPS gateway is required. Copy the clean MCP URL and add it to the web client's MCP settings using the corresponding OAuth registration option. For manual registration, enter the exact redirect URI in DevBridge first, then copy the generated client ID and optional secret into the web client. Complete authorization within the 15-minute pairing window. Compare the code shown in your browser with the DevBridge authorization popup, confirm the matching code, review permissions and approve only if you initiated the connection. Registration itself does not grant access. Access tokens expire within an hour and can be refreshed until the approved grant expires or is revoked. Completed OAuth grants, associated client registrations and token validation state are saved in workspace-scoped VS Code SecretStorage. Reconnecting to the same verified HTTPS URL restores access until the original grant expires, is paused or is revoked. Use a stable ngrok or Cloudflare Named Tunnel URL for persistent connections. Changing the public HTTPS endpoint invalidates prior OAuth grants. Temporary Cloudflare Quick Tunnel URLs normally change after restart, so they require a new authorization. If pairing expires, start Connect agent again. CIMD fetches only the allowlisted published ChatGPT/Claude metadata documents. Public PKCE clients and client secrets are supported; private_key_jwt and OIDC login are not supported.
 
-**Token mode (unchanged):** copy a private URL, JSON configuration, bearer token, or legacy SSE configuration as appropriate. For a private MCP URL, choose No authentication if available in the client (the URL itself contains a credential). Existing token credentials keep their previous persistence and revocation behavior. Never share a private URL, access token or client secret.
+**ChatGPT Web:** open [Plugins](https://chatgpt.com/plugins), choose + → Add custom MCP server, enter DevBridge and the clean HTTPS MCP URL, select OAuth, and choose the matching registration mode when offered. For private URL mode, paste the entire private URL and select No authentication. Confirm the risk notice, create and install the personal plugin, then select DevBridge in chat. Do not publish a private URL. Mixed authentication and custom request headers are not supported by this integration.
 
-Client support depends on the application, plan and version. The OAuth protocol implementation is tested with synthetic clients; actual web-client interoperability must be verified separately. See [ChatGPT authentication](https://developers.openai.com/plugins/build/auth), [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), and [Gemini OAuth](https://developers.google.com/connected-apps/mcp/oauth).
+**Claude Web:** open Customize → Connectors → Add custom connector. Enter DevBridge and the clean MCP URL. Under OAuth client, choose published identity, automatic registration or own client as selected in DevBridge. For a static token, select Token · Authorization header in DevBridge. Copy MCP URL and Authorization value separately; in Claude's Request headers select authorization, paste the entire value including the Bearer prefix and mark Required. Leave OAuth credentials empty. Do not paste JSON into the web connector.
+
+**Gemini Web:** open Settings → Connected Apps → add a custom app / connect to an MCP server. For own-client registration, copy the redirect URI in Additional settings into DevBridge before generating credentials. Copy the clean URL, client ID and optional secret into Gemini. Automatic registration works only if the client supports DCR. Match the browser verification code and authorize locally. Gemini Web does not advertise a fixed bearer header field in the connection dialog.
+
+**Other clients:** choose a supported OAuth option or static token format. Header mode copies the complete Authorization value; raw bearer mode copies only the token; JSON is for clients accepting HTTP MCP configuration; private URL includes a secret query parameter; legacy SSE uses the /sse endpoint and header for both stream and message requests. Localhost only works with clients on the same host. All static credentials retain their previous expiration and revocation behavior. Never share a credential or commit it to Git.
+
+Client support depends on the application, plan and version. The OAuth protocol implementation is tested with synthetic clients; actual web-client interoperability must be verified separately. See [ChatGPT authentication](https://developers.openai.com/plugins/build/auth), [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), and [Gemini Connected Apps](https://support.google.com/gemini/answer/17209137).
 
 ## Your control center
 
@@ -92,7 +98,7 @@ Start with Observer for read-only access or Developer for scoped editing. All pe
 4. Select one agent and one connected workspace to authorize or block it explicitly. To remove the last grant, revoke the credential under Agents.
 5. Save permissions. Unsaved drafts are local; stale drafts must be reset. Existing requests and tracked jobs for changed grants are cancelled.
 
-A denied security limit or tool group takes precedence over individual Allow. Mandatory approvals remain enforced. Shell execution is a separate workspace-wide rule under Default permissions: Allow permits unattended scripts unless a stricter rule applies; Ask requests review; Deny blocks scripts. Some sensitive operations always need approval.
+A denied security limit or tool group takes precedence over individual Allow. Mandatory approvals remain enforced. Shell execution is a separate workspace-wide rule under Default permissions: Allow permits unattended scripts unless a stricter rule applies; Ask requests review; Deny blocks scripts. Some sensitive operations always need approval. Eligible reviews offer **Always allow**, which saves a rule for that exact agent, workspace and operation after the accepted call. Git push is reviewed by default; only an explicit Always allow decision on a push can opt that grant into unattended pushes. Editing the push rule, Action tool group or External actions security limit in Access clears the opt-in. Git commit, explicit commands, stdin and mandatory standalone-folder writes continue to require review. Client-side confirmation is independent.
 
 **DevBridge is not an operating-system sandbox.** Commands can run with your OS privileges and access files outside the selected folders. Only connect trusted agents to trusted projects. Tunnel providers and AI clients can process the data they receive. Redaction is best effort.
 

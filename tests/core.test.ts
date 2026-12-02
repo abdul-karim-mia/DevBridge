@@ -95,6 +95,12 @@ test('real MCP HTTP client: authentication, compact tools, approval and revocati
         requestInit: { headers: { Authorization: 'Bearer ' + token } },
       }),
     );
+    const metadata = client.getServerVersion();
+    assert.equal(metadata?.name, 'DevBridge');
+    assert.equal(metadata?.title, 'DevBridge');
+    assert.match(metadata?.description || '', /web AI agents/);
+    assert.match(metadata?.websiteUrl || '', /^https:\/\//);
+    assert.match(metadata?.icons?.[0]?.src || '', /^data:image\/png;base64,/);
     const tools = await client.listTools();
     assert.equal(tools.tools.length, 9);
     const result = await client.callTool({

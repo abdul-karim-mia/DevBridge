@@ -2,6 +2,7 @@
 import type { Inspection, ActivityViewState } from './activity-view';
 import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from './components';
 import { mount } from './reconcile';
+import { setupLinks } from '../core/setup-guide';
 import { createPopup, reviewContent, copyControls } from './popup';
 import { permissionState, samePermissions } from './permissions-view';
 import type { PermissionState } from './protocol';
@@ -407,6 +408,14 @@ function renderForm(f: FormRequest) {
         api.postMessage({ type: 'copyForm', id: f.id, key });
       }),
     );
+  for (const link of f.links || [])
+    page.append(
+      button(
+        setupLinks[link].label,
+        () => api.postMessage({ type: 'link', id: f.id, link }),
+        'back',
+      ),
+    );
   if (f.entries) {
     const entries = section('Recent activity');
     for (const entry of f.entries) entries.append(el('div', 'event', entry));
@@ -470,11 +479,7 @@ function renderForm(f: FormRequest) {
       const link = field.link;
       wrap.append(
         button(
-          link === 'ngrokToken'
-            ? 'Get Authtoken'
-            : link === 'ngrokDownload'
-              ? 'Official ngrok installation'
-              : 'Official Cloudflare installation',
+          setupLinks[link].label,
           () => api.postMessage({ type: 'link', id: f.id, link }),
           'back',
         ),
@@ -579,10 +584,13 @@ function renderForm(f: FormRequest) {
         input.append(opt);
       }
       input.addEventListener('change', () => update(field, input.value));
+      const hint = el('p', 'muted field-help');
       refresh = () => {
         input.value = String(draft[field.key]);
+        hint.textContent = field.options?.find((o) => o.value === input.value)?.description || '';
+        hint.hidden = !hint.textContent;
       };
-      wrap.append(input);
+      wrap.append(input, hint);
     } else if (field.kind === 'checkbox') {
       const input = el('input');
       input.id = id;
@@ -639,10 +647,34 @@ function renderForm(f: FormRequest) {
   body.id = 'popup-form';
   submit.setAttribute('form', body.id);
   popup.controls.append(submit);
+  if (f.kind === 'operation' && f.alwaysAllow) {
+    const always = button(
+      'Always allow',
+      () => {
+        if (submit.disabled || (f.expiresAt ?? 0) <= Date.now()) return;
+        submit.disabled = true;
+        always.disabled = true;
+        api.postMessage({ type: 'alwaysAllow', id: f.id });
+      },
+      'secondary',
+    );
+    popup.controls.append(always);
+    popup.controls.classList.add('three-actions');
+    page.append(
+      el(
+        'p',
+        'muted',
+        'Always allow saves permission for this operation, agent and workspace until you change it in Access or revoke the credential.',
+      ),
+    );
+  }
   body.addEventListener('submit', (event) => {
     event.preventDefault();
     if (submit.disabled || (f.expiresAt !== undefined && f.expiresAt <= Date.now())) return;
     submit.disabled = true;
+    popup.controls.querySelectorAll<HTMLButtonElement>('button').forEach((b) => {
+      if (b !== popup.deny) b.disabled = true;
+    });
     submit.textContent = 'Working...';
     submit.setAttribute('aria-busy', 'true');
     api.postMessage({ type: 'submit', id: f.id, values: draft });

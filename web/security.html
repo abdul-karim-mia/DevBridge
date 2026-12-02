@@ -82,7 +82,10 @@
         <p>
           Default rules apply to new agents. Existing agents retain separate workspace grants. The
           workspace-wide Shell rule is independent of presets; an Allow override cannot weaken its
-          Ask or Deny setting. Explicit commands and Git mutations require mandatory review.
+          Ask or Deny setting. Explicit commands, Git commit and stdin require mandatory review. Git
+          push requires review by default; an explicit Always allow selection can remember that
+          operation for the requesting agent and workspace. Hard denies still apply. Change the
+          operation or its enclosing Action/External rule in Access to clear the saved push opt-in.
         </p>
       </section>
       <section class="section wrap">

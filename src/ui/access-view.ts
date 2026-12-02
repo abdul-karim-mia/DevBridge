@@ -103,7 +103,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   const currentAccess = p.patch.access || (authorized ? 'allow' : 'block');
   const canEdit =
     p.scope === 'defaults' || (single ? currentAccess === 'allow' : selected.length > 0);
-  const entries: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules'>[] =
+  const entries: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules' | 'rememberedPush'>[] =
     p.scope === 'defaults'
       ? [m.defaults]
       : single && p.patch.access === 'allow' && !authorized
@@ -275,6 +275,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
             d.rules[o.group],
             shell,
             d.toolRules[o.tool] || 'inherit',
+            d.rememberedPush === true,
           ),
         ),
       );
@@ -339,6 +340,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
                 d.rules[op.group],
                 shell,
                 d.toolRules[op.tool] || 'inherit',
+                d.rememberedPush === true,
               ),
             ),
           );
@@ -349,7 +351,11 @@ export function accessEditor(s: Summary, p: AccessEditor) {
               'p',
               'muted',
               permissionLabels[op.group] +
-                (op.forceAsk ? ' · Mandatory approval' : '') +
+                (op.forceAsk
+                  ? op.id === 'git.push'
+                    ? ' · Review unless explicitly remembered in the approval popup'
+                    : ' · Mandatory approval'
+                  : '') +
                 (op.id === 'command.shell' ? ' · Global shell policy' : ''),
             ),
             segments<OperationRule | 'mixed'>(

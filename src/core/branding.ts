@@ -3,7 +3,7 @@ export const brand = {
   name: manifest.displayName,
   title: manifest.displayName,
   version: manifest.version,
-  description: manifest.description,
+  description: manifest.description + ' Developed by ' + manifest.author.name + '.',
   websiteUrl: manifest.homepage,
   icons: [
     {

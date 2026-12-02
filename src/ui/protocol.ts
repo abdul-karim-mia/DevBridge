@@ -3,6 +3,7 @@ import type { ConnectionState } from '../core/connection-state';
 import { z } from 'zod';
 import type { Rules, Decision } from '../policy';
 import type { AccessModel } from '../core/access-model';
+import { setupLinkKeys, type SetupLink } from '../core/setup-guide';
 export const permissionSchema = z
   .object({
     read: z.enum(['allow', 'ask', 'block']),
@@ -40,7 +41,7 @@ export interface Field {
     | 'segments'
     | 'tabs';
   description?: string;
-  link?: 'ngrokToken' | 'ngrokDownload' | 'cloudflareDownload';
+  link?: SetupLink;
   placeholder?: string;
   options?: Option[];
   required?: boolean;
@@ -48,7 +49,7 @@ export interface Field {
   max?: number;
   when?: { key: string; values: string[] } | { key: string; values: string[] }[];
 }
-export const formCopyKeys = ['endpoint', 'clientId', 'clientSecret'] as const;
+export const formCopyKeys = ['endpoint', 'clientId', 'clientSecret', 'credential'] as const;
 export type FormCopyKey = (typeof formCopyKeys)[number];
 export interface OAuthReview {
   client: string;
@@ -73,6 +74,8 @@ export interface Form {
   initial: Values;
   submit: string;
   danger?: boolean;
+  alwaysAllow?: boolean;
+  links?: SetupLink[];
   cancelLabel?: string;
 }
 export interface FormRequest extends Form {
@@ -140,6 +143,13 @@ export const actions = [
   'connect',
   'restart',
   'ngrokDashboard',
+  'ngrokDomains',
+  'cloudflareSetup',
+  'cloudflareDashboard',
+  'chatgptSetup',
+  'claudeSetup',
+  'geminiSetup',
+  'projectGuide',
   'disconnect',
   'revokeAll',
   'copyEndpoint',
@@ -177,6 +187,7 @@ const value = z.union([
 ]);
 export const inbound = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ready') }).strict(),
+  z.object({ type: z.literal('alwaysAllow'), id: z.string().uuid() }).strict(),
   z
     .object({
       type: z.literal('saveAccess'),
@@ -230,7 +241,7 @@ export const inbound = z.discriminatedUnion('type', [
     .object({
       type: z.literal('link'),
       id: z.string().uuid(),
-      link: z.enum(['ngrokToken', 'ngrokDownload', 'cloudflareDownload']),
+      link: z.enum(setupLinkKeys),
     })
     .strict(),
   z.object({ type: z.literal('action'), action: z.enum(actions) }).strict(),

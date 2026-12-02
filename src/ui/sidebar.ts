@@ -166,7 +166,10 @@ export class Sidebar implements vscode.WebviewViewProvider {
     if (msg.type === 'link') {
       if (
         this.pending?.form.id === msg.id &&
-        this.pending.form.fields.some((f) => f.link === msg.link)
+        this.visible &&
+        (this.pending.form.expiresAt ?? 0) > Date.now() &&
+        (this.pending.form.fields.some((f) => f.link === msg.link) ||
+          this.pending.form.links?.includes(msg.link))
       ) {
         try {
           await this.onAction(msg.link);
@@ -207,6 +210,20 @@ export class Sidebar implements vscode.WebviewViewProvider {
       } finally {
         pending.copying = false;
       }
+      return;
+    }
+    if (msg.type === 'alwaysAllow') {
+      const p = this.pending;
+      if (
+        this.visible &&
+        p?.form.id === msg.id &&
+        p.form.kind === 'operation' &&
+        p.form.alwaysAllow === true &&
+        p.form.fields.length === 0 &&
+        !p.copying &&
+        (p.form.expiresAt ?? 0) > Date.now()
+      )
+        this.finish({ remember: true });
       return;
     }
     if (msg.type === 'submit' || msg.type === 'cancel') {

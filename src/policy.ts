@@ -33,6 +33,7 @@ export const presets = {
 export type Preset = keyof typeof presets;
 export interface WorkspaceGrant {
   generation: string;
+  rememberedPush?: boolean;
   rules: Rules;
   toolRules?: Record<string, Decision>;
   overrides?: Record<string, Decision>;
@@ -131,6 +132,9 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
         const toolRules = validOverrides(gr.toolRules);
         workspaces[wid] = {
           generation: gr.generation,
+          ...(gr.rememberedPush === true && overrides?.['git.push'] === 'allow'
+            ? { rememberedPush: true }
+            : {}),
           rules: { ...gr.rules },
           ...(overrides ? { overrides } : {}),
           ...(toolRules ? { toolRules } : {}),

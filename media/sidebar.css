@@ -1456,3 +1456,10 @@ button:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+.popup-actions.three-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.popup-actions.three-actions > button:last-child {
+  grid-column: 1 / -1;
+}
