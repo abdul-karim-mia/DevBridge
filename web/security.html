@@ -82,10 +82,11 @@
         <p>
           Default rules apply to new agents. Existing agents retain separate workspace grants. The
           workspace-wide Shell rule is independent of presets; an Allow override cannot weaken its
-          Ask or Deny setting. Explicit commands, Git commit and stdin require mandatory review. Git
-          push requires review by default; an explicit Always allow selection can remember that
-          operation for the requesting agent and workspace. Hard denies still apply. Change the
-          operation or its enclosing Action/External rule in Access to clear the saved push opt-in.
+          Ask or Deny setting. Sensitive operations ask by default. A new explicit Allow at the
+          operation, tool or all-tools level can enable unattended execution. Always allow remembers
+          the exact operation for the requesting agent and workspace. Existing permissions do not
+          silently gain privileges. Hard denies and mandatory standalone-folder write reviews still
+          apply.
         </p>
       </section>
       <section class="section wrap">

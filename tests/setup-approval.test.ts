@@ -140,6 +140,7 @@ test('real registry saves only accepted operations; later calls use remembered p
         saves++;
         const g = (a as ScopedAgent).scope.grant;
         g.overrides = { ...g.overrides, [op]: 'allow' };
+        g.reviewAllows = [...new Set([...(g.reviewAllows || []), op])];
       },
       audit: () => {},
     });
@@ -157,18 +158,12 @@ test('real registry saves only accepted operations; later calls use remembered p
     await router.call(agent, 'read', 'file.read', { path: 'a.txt' }, 12000, id);
     assert.equal(calls, 2);
     assert.equal(saves, 1);
-    await assert.rejects(
-      router.call(
-        agent,
-        'run',
-        'command.run',
-        { executable: process.execPath, args: ['--version'] },
-        12000,
-        id,
-      ),
-      /Permission denied/,
-    );
-    assert.equal(saves, 1);
+    const args = { executable: process.execPath, args: ['--version'], waitMs: 3000 };
+    await router.call(agent, 'run', 'command.run', args, 12000, id);
+    assert.equal(saves, 2);
+    await router.call(agent, 'run', 'command.run', args, 12000, id);
+    assert.equal(calls, 3);
+    assert.equal(saves, 2);
   } finally {
     await jobs.stopAll();
     await rm(root, { recursive: true, force: true });

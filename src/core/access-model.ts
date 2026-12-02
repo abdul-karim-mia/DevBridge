@@ -6,6 +6,7 @@ export interface AccessOperation {
   tool: string;
   group: Group;
   forceAsk: boolean;
+  lockedReview?: boolean;
   description: string;
 }
 export interface AccessRoot {
@@ -25,6 +26,7 @@ export interface AccessModel {
     rules: Rules;
     overrides: Record<string, Decision>;
     toolRules: Record<string, Decision>;
+    reviewAllows?: string[];
   };
   shell: Decision;
   roots: AccessRoot[];
@@ -62,7 +64,10 @@ export function accessOperations(m: AccessModel, scope: string, root: string) {
   return m.roots.find((r) => r.id === root)?.operations || m.operations;
 }
 export function applyPatch(
-  grant: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules' | 'rememberedPush'>,
+  grant: Pick<
+    WorkspaceGrant,
+    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows'
+  >,
   patch: AccessPatch,
   ops: AccessOperation[],
 ) {
@@ -86,7 +91,29 @@ export function applyPatch(
     !Object.hasOwn(patch.operations, 'git.push') &&
     !Object.hasOwn(patch.tools, 'action') &&
     !Object.hasOwn(patch.rules, 'external');
-  return { rules, overrides, toolRules, ...(rememberedPush ? { rememberedPush: true } : {}) };
+  // Opt-ins apply only to known operations. Existing saved Allow rules do not silently disable review.
+  const reviewAllows = new Set(grant.reviewAllows || []);
+  for (const op of ops) {
+    const changed = patch.operations[op.id] ?? patch.tools[op.tool];
+    if (Object.hasOwn(patch.rules, op.group) || changed !== undefined) reviewAllows.delete(op.id);
+    const explicit = overrides[op.id] ?? toolRules[op.tool];
+    if (
+      op.forceAsk &&
+      !op.lockedReview &&
+      (changed === 'allow' || (changed === 'inherit' && patch.tools[op.tool] === 'allow')) &&
+      explicit === 'allow' &&
+      rules[op.group] !== 'block' &&
+      toolRules[op.tool] !== 'block'
+    )
+      reviewAllows.add(op.id);
+  }
+  return {
+    rules,
+    overrides,
+    toolRules,
+    reviewAllows: [...reviewAllows],
+    ...(rememberedPush ? { rememberedPush: true } : {}),
+  };
 }
 export function validatePatch(m: AccessModel, scope: string, root: string, patch: AccessPatch) {
   if (!dirtyPatch(patch)) throw Error('No permission changes');
@@ -111,6 +138,28 @@ export function validatePatch(m: AccessModel, scope: string, root: string, patch
     throw Error('Unknown tool group');
   if (Object.keys(patch.operations).some((id) => !known.has(id))) throw Error('Unknown operation');
 }
+/** Bulk control intentionally sets both security limits and tool rules. Never adds workspace grants. */
+export function bulkPatch(
+  p: AccessPatch,
+  ops: AccessOperation[],
+  decision: Decision,
+  defaults: boolean,
+): AccessPatch {
+  return {
+    ...p,
+    rules: {
+      read: decision,
+      edit: decision,
+      delete: decision,
+      execute: decision,
+      gitWrite: decision,
+      external: decision,
+    },
+    tools: Object.fromEntries([...new Set(ops.map((o) => o.tool))].map((tool) => [tool, decision])),
+    operations: Object.fromEntries(ops.map((o) => [o.id, 'inherit'])),
+    ...(defaults ? { shell: decision } : {}),
+  };
+}
 export function common<T extends string>(values: T[]): T | 'mixed' {
   return values.length && values.every((v) => v === values[0]) ? values[0] : 'mixed';
 }
@@ -121,6 +170,7 @@ export function effectiveRule(
   shell: Decision,
   toolRule: OperationRule = 'inherit',
   rememberedPush = false,
+  reviewAllowed = false,
 ): Decision {
   if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
   const explicit = rule !== 'inherit' ? rule : toolRule;
@@ -128,7 +178,15 @@ export function effectiveRule(
     if (shell === 'block') return 'block';
     return shell !== 'allow' || explicit === 'ask' ? 'ask' : 'allow';
   }
-  if (op.forceAsk && !(op.id === 'git.push' && rememberedPush && rule === 'allow')) return 'ask';
+  if (
+    op.lockedReview ||
+    (op.forceAsk &&
+      !(
+        explicit === 'allow' &&
+        (reviewAllowed || (op.id === 'git.push' && rememberedPush && rule === 'allow'))
+      ))
+  )
+    return 'ask';
   if (op.id.startsWith('job.') && explicit === 'inherit') return 'allow';
   return explicit === 'inherit' ? base : explicit;
 }

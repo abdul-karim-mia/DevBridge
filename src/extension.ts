@@ -163,6 +163,7 @@ class Controller {
   private rules: Rules;
   private defaultOverrides: Record<string, Decision> = {};
   private defaultToolRules: Record<string, Decision> = {};
+  private defaultReviewAllows: string[] = [];
   private permissionCatalog = Registry.templateCatalog();
   private shellPermission: Decision = 'ask';
   private preset: string;
@@ -198,6 +199,10 @@ class Controller {
         .filter((tool) => ['allow', 'ask', 'block'].includes(savedTools?.[tool]))
         .map((tool) => [tool, savedTools[tool]]),
     );
+    const savedReviews = context.workspaceState.get<unknown>('defaultReviewAllows', []);
+    this.defaultReviewAllows = this.permissionCatalog
+      .filter((o) => Array.isArray(savedReviews) && savedReviews.includes(o.id))
+      .map((o) => o.id);
     this.loadPersistedAgents();
     const shell = context.workspaceState.get<string>('shellPermission', 'ask');
     this.shellPermission = shell === 'allow' || shell === 'block' ? shell : 'ask';
@@ -627,6 +632,7 @@ class Controller {
         rules: { ...this.rules },
         overrides: { ...this.defaultOverrides },
         toolRules: { ...this.defaultToolRules },
+        reviewAllows: [...this.defaultReviewAllows],
       },
       shell: this.shellPermission,
       roots,
@@ -659,6 +665,7 @@ class Controller {
       await this.context.workspaceState.update('rules', next.rules);
       await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
       await this.context.workspaceState.update('defaultToolRules', next.toolRules);
+      await this.context.workspaceState.update('defaultReviewAllows', next.reviewAllows);
       await this.context.workspaceState.update('preset', preset);
       if (shell !== this.shellPermission) {
         await this.context.workspaceState.update('shellPermission', shell);
@@ -672,6 +679,7 @@ class Controller {
       this.rules = next.rules;
       this.defaultOverrides = next.overrides;
       this.defaultToolRules = next.toolRules;
+      this.defaultReviewAllows = next.reviewAllows;
       this.preset = preset;
     } else {
       const router = this.router;
@@ -728,7 +736,13 @@ class Controller {
           .filter((op) => Object.hasOwn(this.defaultOverrides, op.id))
           .map((op) => [op.id, this.defaultOverrides[op.id]]),
       );
-    for (const id of ids) grants[id].toolRules = { ...this.defaultToolRules };
+    for (const id of ids) {
+      grants[id].toolRules = { ...this.defaultToolRules };
+      grants[id].reviewAllows = router
+        .catalog(id)
+        .filter((o) => !o.lockedReview && this.defaultReviewAllows.includes(o.id))
+        .map((o) => o.id);
+    }
     return grants;
   }
   private async changeExpiration(agent: Agent) {
@@ -1079,10 +1093,12 @@ class Controller {
     await this.context.workspaceState.update('preset', name);
     await this.context.workspaceState.update('defaultOperationOverrides', {});
     await this.context.workspaceState.update('defaultToolRules', {});
+    await this.context.workspaceState.update('defaultReviewAllows', []);
     this.rules = { ...presets[name] };
     this.preset = name;
     this.defaultOverrides = {};
     this.defaultToolRules = {};
+    this.defaultReviewAllows = [];
     await this.chooseProvider();
   }
   private async showSavedAudit() {
@@ -1171,6 +1187,7 @@ class Controller {
     this.rules = { ...presets.Developer };
     this.preset = 'Developer';
     this.defaultToolRules = {};
+    this.defaultReviewAllows = [];
     this.defaultOverrides = {};
     this.shellPermission = 'ask';
     this.provider = 'Localhost';
@@ -2136,7 +2153,22 @@ class Controller {
           workspace.root +
           '\n' +
           JSON.stringify(args, null, 2) +
-          '\nCommands and Git hooks run as your OS user and may access files outside the workspace.';
+          (op.startsWith('command.') ||
+          op.startsWith('git.') ||
+          [
+            'project.test',
+            'project.build',
+            'project.lint',
+            'project.typecheck',
+            'project.dev',
+            'environment.info',
+          ].includes(op)
+            ? '\nCommands and Git hooks run as your OS user and may access files outside the workspace.'
+            : op === 'checkpoint.restore'
+              ? '\nRestore affects only the checkpoint files whose current hashes match.'
+              : op === 'http.request'
+                ? '\nThe request can affect the verified local service.'
+                : '');
         return this.approvals.request(
           { agentId: parent.id, agent: a.name, workspace: name, operation: op, rememberable },
           detail,
@@ -2154,10 +2186,12 @@ class Controller {
         if (!scope || signal?.aborted || !router.isActive(a) || this.router !== router) return;
         const grant = scope.grant;
         const before = grant.overrides,
-          push = grant.rememberedPush;
+          push = grant.rememberedPush,
+          previousReviews = grant.reviewAllows;
         const next = { ...before, [op]: 'allow' as const };
         // Only escalate the exact operation approved locally. Do not replace the live grant object mid-call.
         grant.overrides = next;
+        grant.reviewAllows = [...new Set([...(grant.reviewAllows || []), op])];
         if (op === 'git.push') grant.rememberedPush = true;
         try {
           await this.saveAgents();
@@ -2178,6 +2212,7 @@ class Controller {
           if (grant.overrides === next) {
             grant.overrides = before;
             grant.rememberedPush = push;
+            grant.reviewAllows = previousReviews;
           }
           this.error = 'Operation allowed once; could not save the permanent permission.';
         }
@@ -2712,7 +2747,11 @@ class Controller {
       if (!oauth || this.oauth !== oauth) throw Error('OAuth requires a connected HTTPS gateway');
       const endpoint = this.endpoint;
       const grants = this.grantsWithDefaults(router, ids, rules);
-      const overrideSnapshot = JSON.stringify([this.defaultOverrides, this.defaultToolRules]);
+      const overrideSnapshot = JSON.stringify([
+        this.defaultOverrides,
+        this.defaultToolRules,
+        this.defaultReviewAllows,
+      ]);
       const snapshot = structuredClone(rules);
       const shell = this.shellPermission;
       const registered = oauth.arm(
@@ -2741,6 +2780,16 @@ class Controller {
                     decision,
                   })),
                   ...ids.flatMap((id) =>
+                    (grants[id].reviewAllows || []).map((op) => ({
+                      label:
+                        (roots.find((r) => r.id === id)?.name || 'Workspace') +
+                        ' · ' +
+                        op +
+                        ' (unattended opt-in)',
+                      decision: 'allow' as const,
+                    })),
+                  ),
+                  ...ids.flatMap((id) =>
                     Object.entries(grants[id].overrides || {}).map(([op, decision]) => ({
                       label:
                         (roots.find((r) => r.id === id)?.name || 'Workspace') +
@@ -2753,8 +2802,9 @@ class Controller {
                 ],
                 lifetime: hours === 0 ? 'Until revoked' : hours + ' hours',
                 warning:
-                  shell === 'allow' && snapshot.execute !== 'block'
-                    ? 'Shell scripts can run with your OS permissions without individual review. Only authorize a trusted agent.'
+                  (shell === 'allow' && snapshot.execute !== 'block') ||
+                  ids.some((id) => grants[id].reviewAllows?.length)
+                    ? 'Selected permissions may allow commands, file changes and other operations without individual review. Only authorize a trusted agent.'
                     : undefined,
               },
               fields: [
@@ -2778,7 +2828,11 @@ class Controller {
             this.router !== router ||
             !vscode.workspace.isTrusted ||
             JSON.stringify(this.rules) !== JSON.stringify(snapshot) ||
-            JSON.stringify([this.defaultOverrides, this.defaultToolRules]) !== overrideSnapshot ||
+            JSON.stringify([
+              this.defaultOverrides,
+              this.defaultToolRules,
+              this.defaultReviewAllows,
+            ]) !== overrideSnapshot ||
             this.shellPermission !== shell ||
             !ids.every((id) =>
               router.all().some((r) => r.id === id && r.generation === grants[id]?.generation),

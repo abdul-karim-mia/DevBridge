@@ -553,7 +553,7 @@ export class Registry {
     add(
       'file.patch',
       'edit',
-      'Apply strict unified diff hunks to up to eight existing versioned text files. No create/delete or fuzzy matches; local approval required.',
+      'Apply strict unified diff hunks to up to eight existing versioned text files. No create/delete or fuzzy matches; review by default.',
       'edit',
       preparePatchSchema,
       (a, agent, signal) =>
@@ -577,7 +577,7 @@ export class Registry {
     add(
       'checkpoint.restore',
       'edit',
-      'Restore your existing-file checkpoint only when every current hash matches. Local approval required.',
+      'Restore your existing-file checkpoint only when every current hash matches. Review by default.',
       'edit',
       z.object({ id: z.string().uuid() }).strict(),
       async (a, agent, signal) => {
@@ -687,7 +687,7 @@ export class Registry {
     add(
       'environment.info',
       'context',
-      'Report host OS, architecture and installed runtime versions (runs bounded version probes; local approval required).',
+      'Report host OS, architecture and installed runtime versions (runs bounded version probes; review by default).',
       'execute',
       empty,
       () => runtimeInfo(),
@@ -707,7 +707,7 @@ export class Registry {
         'run',
         'Run the detected project ' +
           action +
-          ' command. Project scripts execute as your OS user; local approval required.',
+          ' command. Project scripts execute as your OS user; review by default.',
         'execute',
         z
           .object({
@@ -756,7 +756,7 @@ export class Registry {
     add(
       'command.run',
       'run',
-      'Start a command with explicit arguments; local approval required.',
+      'Start a command with explicit arguments; review by default.',
       'execute',
       z
         .object({
@@ -848,7 +848,7 @@ export class Registry {
     add(
       'http.request',
       'run',
-      'Send a bounded HTTP request to a verified port of your own managed job on 127.0.0.1. No redirects, cookies or arbitrary hosts. Local approval required.',
+      'Send a bounded HTTP request to a verified port of your own managed job on 127.0.0.1. No redirects, cookies or arbitrary hosts. Review by default.',
       'execute',
       serverTarget
         .extend({
@@ -888,7 +888,7 @@ export class Registry {
     add(
       'job.input',
       'process',
-      'Send stdin to your running job; local approval required.',
+      'Send stdin to your running job; review by default.',
       'execute',
       z.object({ id: z.string().uuid(), text: z.string().min(1).max(8000) }).strict(),
       (a, agent) => j.input(agent.id, a.id, a.text),
@@ -1121,8 +1121,16 @@ export class Registry {
       tool: o.category,
       group: o.group,
       forceAsk: !!o.forceAsk,
+      lockedReview: this.lockedReview(o),
       description: o.description,
     }));
+  }
+  private lockedReview(op: Operation) {
+    return !!(
+      this.host.forceWriteApproval &&
+      op.forceAsk &&
+      (op.group === 'edit' || op.group === 'delete')
+    );
   }
   /** Apply hard group blocks first, then overrides and mandatory review. A separate shell policy cannot be weakened by an Allow override. */
   private decision(agent: Agent, id: string, op: Operation): Decision {
@@ -1132,6 +1140,7 @@ export class Registry {
         tool: op.category,
         group: op.group,
         forceAsk: !!op.forceAsk,
+        lockedReview: this.lockedReview(op),
         description: op.description,
       },
       agent.overrides?.[id] ?? 'inherit',
@@ -1139,6 +1148,7 @@ export class Registry {
       this.host.shellPermission?.() ?? 'ask',
       agent.toolRules?.[op.category] ?? 'inherit',
       (agent as ScopedAgent).scope?.grant.rememberedPush === true,
+      (agent as ScopedAgent).scope?.grant.reviewAllows?.includes(id) === true,
     );
   }
   /** Expose only currently available operations; detailed schemas are returned on demand. */
@@ -1178,7 +1188,7 @@ export class Registry {
       if (!jobControl && decision === 'ask') {
         const rememberable =
           !!this.host.rememberApproval &&
-          (!op.forceAsk || id === 'git.push') &&
+          !this.lockedReview(op) &&
           (id !== 'command.shell' || this.host.shellPermission?.() === 'allow');
         const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
         if (!approval || (approval === 'always' && !rememberable)) throw Error('Permission denied');

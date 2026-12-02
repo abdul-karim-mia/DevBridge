@@ -2,6 +2,7 @@ import type { Summary } from './protocol';
 import type { Decision, Group, WorkspaceGrant } from '../policy';
 import {
   type AccessPatch,
+  type AccessOperation,
   type OperationRule,
   applyPatch,
   accessOperations,
@@ -9,6 +10,7 @@ import {
   common,
   dirtyPatch,
   effectiveRule,
+  bulkPatch,
 } from '../core/access-model';
 import { el, button, section, segments, row, keyed, pill } from './components';
 export const permissionLabels: Record<Group, string> = {
@@ -103,13 +105,40 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   const currentAccess = p.patch.access || (authorized ? 'allow' : 'block');
   const canEdit =
     p.scope === 'defaults' || (single ? currentAccess === 'allow' : selected.length > 0);
-  const entries: Pick<WorkspaceGrant, 'rules' | 'overrides' | 'toolRules' | 'rememberedPush'>[] =
+  const entries: Pick<
+    WorkspaceGrant,
+    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows'
+  >[] =
     p.scope === 'defaults'
       ? [m.defaults]
       : single && p.patch.access === 'allow' && !authorized
         ? [m.defaults]
         : selected.map((t) => t.grant);
-  const drafts = entries.map((e) => applyPatch(e, p.patch, ops));
+  const catalogs = entries.map((_, i) =>
+    p.scope === 'defaults'
+      ? ops
+      : single && p.patch.access === 'allow' && !authorized
+        ? ops
+        : m.roots.find((r) => r.id === selected[i]?.root)?.operations || ops,
+  );
+  const drafts = entries.map((e, i) => applyPatch(e, p.patch, catalogs[i]));
+  const effectiveValues = (o: AccessOperation) =>
+    drafts.flatMap((d, i) => {
+      const actual = catalogs[i].find((item) => item.id === o.id);
+      return actual
+        ? [
+            effectiveRule(
+              actual,
+              d.overrides[o.id] || 'inherit',
+              d.rules[actual.group],
+              p.patch.shell || m.shell,
+              d.toolRules[actual.tool] || 'inherit',
+              d.rememberedPush === true,
+              d.reviewAllows?.includes(o.id) === true,
+            ),
+          ]
+        : [];
+    });
   root.append(
     selectControl(
       'Permission scope',
@@ -179,6 +208,31 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       ),
     );
   if (canEdit) {
+    const master = el('div', 'permission-edit-row');
+    const globalRule = common(ops.flatMap(effectiveValues));
+    master.append(
+      el(
+        'span',
+        'permission-label',
+        'All tools & operations' + (globalRule === 'mixed' ? ' · Mixed' : ''),
+      ),
+      segments<Decision | 'mixed'>(
+        'All tools & operations',
+        decisions,
+        globalRule,
+        (v) => {
+          if (v !== 'mixed') set(bulkPatch(p.patch, ops, v, p.scope === 'defaults'));
+        },
+        'permission-all',
+        display,
+      ),
+      el(
+        'p',
+        'muted',
+        'Sets security limits and every tool in the selected scope. Allow explicitly enables unattended operations. Standalone-folder write reviews and global shell restrictions still apply. Save to apply.',
+      ),
+    );
+    root.append(master);
     const limits = el('div', 'access-limits');
     limits.append(
       el('h3', 'eyebrow', 'Security limits'),
@@ -257,28 +311,21 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     search.value = p.filter;
     search.oninput = (e) => p.search((e.currentTarget as HTMLInputElement).value);
     toolSection.append(search);
-    const q = p.filter.trim().toLowerCase(),
-      shell = p.patch.shell || m.shell;
+    const q = p.filter.trim().toLowerCase();
     for (const tool of [...new Set([...tools, ...ops.map((o) => o.tool)])]) {
       const all = ops.filter((o) => o.tool === tool);
       const visible = all.filter(
         (o) => !q || [tool, o.id, o.description].some((v) => v.toLowerCase().includes(q)),
       );
-      if (q && !visible.length) continue;
-      if (!all.length && tool !== 'discover') continue;
+      if (
+        q &&
+        !visible.length &&
+        !tool.includes(q) &&
+        !(tool === 'context' && 'workspace.list'.includes(q))
+      )
+        continue;
       const card = keyed(el('article', 'access-tool-card'), 'tool-' + tool);
-      const values = all.flatMap((o) =>
-        drafts.map((d) =>
-          effectiveRule(
-            o,
-            d.overrides[o.id] || 'inherit',
-            d.rules[o.group],
-            shell,
-            d.toolRules[o.tool] || 'inherit',
-            d.rememberedPush === true,
-          ),
-        ),
-      );
+      const values = all.flatMap(effectiveValues);
       const state = common(values),
         expanded = p.expanded.has(tool) || !!q;
       const head = button(
@@ -291,7 +338,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       head.append(
         el('strong', '', title(tool)),
         el('span', 'muted', all.length + ' operations'),
-        pill(all.length ? display(state) : 'System'),
+        pill(all.length ? display(state) : tool === 'discover' ? 'System' : 'Unavailable'),
         el('span', '', expanded ? '−' : '+'),
       );
       head.setAttribute('aria-expanded', String(expanded));
@@ -301,7 +348,9 @@ export function accessEditor(s: Summary, p: AccessEditor) {
           el(
             'p',
             'muted',
-            'Discovery and workspace listing are system functions. They reveal only authorized scopes and permitted operations.',
+            tool === 'discover'
+              ? 'Discovery is a protected system function: it reveals only authorized scopes and permitted operations. It does not execute an operation.'
+              : 'No operations available for this workspace.',
           ),
         );
         toolSection.append(card);
@@ -328,22 +377,15 @@ export function accessEditor(s: Summary, p: AccessEditor) {
           display,
         ),
       );
+      if (expanded && tool === 'context')
+        card.append(
+          el('p', 'muted', 'workspace.list · System · Lists only authorized workspace IDs.'),
+        );
       if (expanded)
         for (const op of visible) {
           const item = keyed(el('div', 'access-operation'), op.id);
           const value = common(drafts.map((d) => d.overrides[op.id] || 'inherit'));
-          const effective = common(
-            drafts.map((d) =>
-              effectiveRule(
-                op,
-                d.overrides[op.id] || 'inherit',
-                d.rules[op.group],
-                shell,
-                d.toolRules[op.tool] || 'inherit',
-                d.rememberedPush === true,
-              ),
-            ),
-          );
+          const effective = common(effectiveValues(op));
           item.append(
             row(el('strong', '', op.id), pill(display(effective))),
             el('p', 'muted', op.description),
@@ -351,11 +393,11 @@ export function accessEditor(s: Summary, p: AccessEditor) {
               'p',
               'muted',
               permissionLabels[op.group] +
-                (op.forceAsk
-                  ? op.id === 'git.push'
-                    ? ' · Review unless explicitly remembered in the approval popup'
-                    : ' · Mandatory approval'
-                  : '') +
+                (catalogs.some((c) => c.some((o) => o.id === op.id && o.lockedReview))
+                  ? ' · Standalone-folder review required'
+                  : op.forceAsk
+                    ? ' · Ask by default; explicit Allow enables unattended use'
+                    : '') +
                 (op.id === 'command.shell' ? ' · Global shell policy' : ''),
             ),
             segments<OperationRule | 'mixed'>(

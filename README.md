@@ -25,12 +25,12 @@ Alternatively, run `code --install-extension path/to/devbridge.vsix`.
 
 DevBridge uses one VSIX for Windows, macOS and Linux (desktop VS Code 1.96 or newer). Git and project-specific runtimes must be installed to use their respective operations.
 
-| Platform | Managed cloudflared | Managed ngrok |
-| --- | --- | --- |
-| Windows x64 | Verified release | Microsoft Store via winget |
-| Windows ARM64 | Native release if available, otherwise x64 on Windows 11 emulation | Microsoft Store via winget |
-| macOS Intel / Apple Silicon | Verified release | Pinned, checksum-verified archive; signature checked |
-| Linux x64 / ARM64 | Verified release | Pinned, checksum-verified archive |
+| Platform                    | Managed cloudflared                                                | Managed ngrok                                        |
+| --------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------- |
+| Windows x64                 | Verified release                                                   | Microsoft Store via winget                           |
+| Windows ARM64               | Native release if available, otherwise x64 on Windows 11 emulation | Microsoft Store via winget                           |
+| macOS Intel / Apple Silicon | Verified release                                                   | Pinned, checksum-verified archive; signature checked |
+| Linux x64 / ARM64           | Verified release                                                   | Pinned, checksum-verified archive                    |
 
 Unix downloads require tar; other architectures can use manually installed provider binaries configured in VS Code Settings. The ngrok archive version is maintained in src/installer.ts and should be refreshed for security updates. Unix orphan recovery is restricted to the same OS user, verified process identity and exact matching metadata or explicitly confirmed loopback domain; POSIX PID signalling has a residual identity race, and ambiguous or uninspectable processes must be handled manually.
 
@@ -42,12 +42,12 @@ Remote SSH, WSL and Dev Containers run workspace operations in the extension hos
 
 Open a trusted local project and select DevBridge in the VS Code Activity Bar. Choose a provider in **Settings → Connection setup**.
 
-| Provider | When to use it |
-| --- | --- |
-| Localhost | A client running on your own computer |
-| ngrok | Remote access with a configured stable hostname |
+| Provider                | When to use it                                    |
+| ----------------------- | ------------------------------------------------- |
+| Localhost               | A client running on your own computer             |
+| ngrok                   | Remote access with a configured stable hostname   |
 | Cloudflare Quick Tunnel | Temporary remote testing without a fixed hostname |
-| Cloudflare Named Tunnel | Remote access with your own configured tunnel |
+| Cloudflare Named Tunnel | Remote access with your own configured tunnel     |
 
 Get an ngrok [Authtoken](https://dashboard.ngrok.com/get-started/your-authtoken) (not an API key) and find your [HTTPS domain](https://dashboard.ngrok.com/domains) in the dashboard. For a named Cloudflare tunnel, follow the [locally managed tunnel guide](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/) to authenticate cloudflared, create the tunnel and route a public hostname. Enter its name/ID and HTTPS origin in DevBridge; do not append /mcp. These links are available inside Connection setup. Remote providers may have account requirements, usage limits or costs. DevBridge itself is free. Temporary endpoints may change after reconnecting.
 
@@ -59,12 +59,12 @@ Go to **Access** and select a permission preset or customize the rules. Select *
 
 Select **Connect agent**, choose ChatGPT Web, Claude Web, Gemini Web or Other, select the authentication method, workspace grants and lifetime, then select **Connect & copy**.
 
-| Web client | OAuth registration | Existing token options |
-| --- | --- | --- |
-| ChatGPT Web | Published identity (CIMD), automatic (DCR), own client | Private MCP URL with No authentication |
-| Claude Web | Published identity (CIMD), automatic (DCR), own client | Authorization request header, private MCP URL where accepted |
-| Gemini Web | Automatic (DCR) where supported, own client ID and secret | No static-token option advertised for Gemini Web |
-| Other | Automatic (DCR) or own client, exact HTTPS redirect required | Private URL, full Authorization value, HTTP JSON, raw token, optional legacy SSE |
+| Web client  | OAuth registration                                           | Existing token options                                                           |
+| ----------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| ChatGPT Web | Published identity (CIMD), automatic (DCR), own client       | Private MCP URL with No authentication                                           |
+| Claude Web  | Published identity (CIMD), automatic (DCR), own client       | Authorization request header, private MCP URL where accepted                     |
+| Gemini Web  | Automatic (DCR) where supported, own client ID and secret    | No static-token option advertised for Gemini Web                                 |
+| Other       | Automatic (DCR) or own client, exact HTTPS redirect required | Private URL, full Authorization value, HTTP JSON, raw token, optional legacy SSE |
 
 **OAuth (recommended for compatible web clients):** a public HTTPS gateway is required. Copy the clean MCP URL and add it to the web client's MCP settings using the corresponding OAuth registration option. For manual registration, enter the exact redirect URI in DevBridge first, then copy the generated client ID and optional secret into the web client. Complete authorization within the 15-minute pairing window. Compare the code shown in your browser with the DevBridge authorization popup, confirm the matching code, review permissions and approve only if you initiated the connection. Registration itself does not grant access. Access tokens expire within an hour and can be refreshed until the approved grant expires or is revoked. Completed OAuth grants, associated client registrations and token validation state are saved in workspace-scoped VS Code SecretStorage. Reconnecting to the same verified HTTPS URL restores access until the original grant expires, is paused or is revoked. Use a stable ngrok or Cloudflare Named Tunnel URL for persistent connections. Changing the public HTTPS endpoint invalidates prior OAuth grants. Temporary Cloudflare Quick Tunnel URLs normally change after restart, so they require a new authorization. If pairing expires, start Connect agent again. CIMD fetches only the allowlisted published ChatGPT/Claude metadata documents. Public PKCE clients and client secrets are supported; private_key_jwt and OIDC login are not supported.
 
@@ -80,26 +80,26 @@ Client support depends on the application, plan and version. The OAuth protocol 
 
 ## Your control center
 
-| Page | What it does |
-| --- | --- |
-| Home | Connect, disconnect, restart and see gateway health |
-| Agents | Create credentials, change expiration, pause, rotate static tokens or revoke; open Access for permissions |
-| Access | Manage workspace authorization, default/all-agent/individual-agent security limits, tool groups and operation permissions |
-| Activity | Expand requests/responses, inspect process logs and stop jobs |
-| Project | Shared project memory, tasks, decisions and handoffs |
-| Settings | Configure providers, runtime limits and diagnostic capture |
+| Page     | What it does                                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Home     | Connect, disconnect, restart and see gateway health                                                                       |
+| Agents   | Create credentials, change expiration, pause, rotate static tokens or revoke; open Access for permissions                 |
+| Access   | Manage workspace authorization, default/all-agent/individual-agent security limits, tool groups and operation permissions |
+| Activity | Expand requests/responses, inspect process logs and stop jobs                                                             |
+| Project  | Shared project memory, tasks, decisions and handoffs                                                                      |
+| Settings | Configure providers, runtime limits and diagnostic capture                                                                |
 
 ## Permissions and privacy
 
 Start with Observer for read-only access or Developer for scoped editing. All permission management is in **Access**.
 
 1. Select **Default permissions** for new agents, **All agents** for bulk changes to existing grants, or one specific agent. For existing agents, select a workspace or all existing grants. Bulk changes never add workspace authorization.
-2. Review the six security limits and choose a preset if desired. Selecting a preset resets the selected tool and operation overrides to Inherit.
+2. Use **All tools & operations** to set Allow, Ask or Deny across the selected scope, including its security limits. Or review the six limits and choose a preset. Presets reset tool and operation overrides to Inherit.
 3. Set Allow, Ask, Deny or Inherit on each expandable tool group. Expand a group to set individual operation rules, or search by operation name. Setting a whole tool resets its current operation overrides to Inherit. New operations inherit the saved tool rule. Mixed indicates differing effective decisions. Discovery and authorized workspace listing remain system functions.
 4. Select one agent and one connected workspace to authorize or block it explicitly. To remove the last grant, revoke the credential under Agents.
 5. Save permissions. Unsaved drafts are local; stale drafts must be reset. Existing requests and tracked jobs for changed grants are cancelled.
 
-A denied security limit or tool group takes precedence over individual Allow. Mandatory approvals remain enforced. Shell execution is a separate workspace-wide rule under Default permissions: Allow permits unattended scripts unless a stricter rule applies; Ask requests review; Deny blocks scripts. Some sensitive operations always need approval. Eligible reviews offer **Always allow**, which saves a rule for that exact agent, workspace and operation after the accepted call. Git push is reviewed by default; only an explicit Always allow decision on a push can opt that grant into unattended pushes. Editing the push rule, Action tool group or External actions security limit in Access clears the opt-in. Git commit, explicit commands, stdin and mandatory standalone-folder writes continue to require review. Client-side confirmation is independent.
+A denied security limit or tool group takes precedence over individual Allow. Commands, Git mutations, HTTP requests and checkpoint restores ask by default, but an explicit new Allow choice at the operation, tool or all-tools level opts known eligible operations into unattended execution. Existing grants retain their former review defaults until edited. Eligible reviews offer **Always allow**, saved for that agent, workspace and operation after the accepted call. Standalone-folder write reviews remain mandatory. Shell execution is a separate workspace-wide rule under Default permissions: its Ask or Deny cannot be bypassed by operation-level Allow. All-tools changes in Defaults also set the shell rule. Changing an existing agent does not change global shell policy. Discovery and workspace listing remain protected system functions. Client-side confirmation is independent.
 
 **DevBridge is not an operating-system sandbox.** Commands can run with your OS privileges and access files outside the selected folders. Only connect trusted agents to trusted projects. Tunnel providers and AI clients can process the data they receive. Redaction is best effort.
 
