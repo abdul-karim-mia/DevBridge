@@ -6,8 +6,9 @@ DevBridge runs in the VS Code extension host. The webview is a local control cen
 - `src/server.ts`: authenticated loopback MCP gateway, Streamable HTTP and optional legacy SSE.
 - `src/router.ts`, `src/registry.ts`: workspace routing, operation schemas and permission checks.
 - `src/policy.ts`, `src/workspace.ts`: rules, path checks, versioned edits and redaction.
-- `src/jobs.ts`, `src/scheduler.ts`, `src/locks.ts`: bounded execution, owner isolation and coordination.
-- `src/tunnel.ts`, `src/core/tunnel-ownership.ts`: provider lifecycle and Windows process ownership.
+- `src/jobs.ts`, `src/core/execution.ts`, `src/scheduler.ts`, `src/locks.ts`: bounded execution, shared process-tree cancellation, owner isolation and coordination.
+- `src/core/access-model.ts`, `src/core/retention.ts`: shared effective permission calculation and cross-root cache budgeting.
+- `src/tunnel.ts`, `src/core/tunnel-ownership.ts`: provider lifecycle and cross-platform process ownership.
 - `src/ui/`: validated webview messages, components, local form rendering and DOM reconciliation.
 - `src/core/`: connection state, approvals, activity, recovery, OAuth and vault, developer detection, local HTTP listener verification, edit checkpoints, revisioned project memory, environment policy and saved audit.
 

@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { executeBounded } from './execution';
 import { readFile, stat } from 'node:fs/promises';
 import { Workspace } from '../workspace';
-const exec = promisify(execFile);
 export type ProjectAction = 'test' | 'build' | 'lint' | 'typecheck' | 'dev';
 export interface CommandPlan {
   executable: string;
@@ -67,7 +65,7 @@ export async function detectProject(w: Workspace, cwd = '.') {
     for (const action of ['test', 'build', 'lint', 'typecheck', 'dev'] as const) {
       const script =
         action === 'typecheck'
-          ? ['typecheck', 'type-check', 'check:types'].find(
+          ? ['typecheck', 'type-check', 'check:types', 'check'].find(
               (k) => typeof pkg.scripts?.[k] === 'string',
             )
           : typeof pkg.scripts?.[action] === 'string'
@@ -105,7 +103,7 @@ export async function detectProject(w: Workspace, cwd = '.') {
   return { kind, manager, markers: [...markers.keys()], plans };
 }
 /** No environment variable values or project-controlled PATH entries in this read-only report. */
-export async function runtimeInfo() {
+export async function runtimeInfo(signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env) {
   const probes = [
     'git',
     'node',
@@ -124,31 +122,44 @@ export async function runtimeInfo() {
     'docker',
     'pwsh',
   ];
-  const versions = await Promise.all(
-    probes.map(async (name) => {
-      try {
-        const { stdout, stderr } = await exec(
-          name,
-          [name === 'java' ? '-version' : name === 'go' ? 'version' : '--version'],
-          {
-            cwd: process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/',
-            timeout: 1800,
-            maxBuffer: 4096,
-            windowsHide: true,
-            env: {
-              PATH: process.env.PATH,
-              Path: process.env.Path,
-              SystemRoot: process.env.SystemRoot,
-              LANG: 'C',
-            },
+  const probe = async (name: string) => {
+    try {
+      const args = [name === 'java' ? '-version' : name === 'go' ? 'version' : '--version'];
+      const shim =
+        process.platform === 'win32' && ['npm', 'pnpm', 'yarn', 'mvn', 'gradle'].includes(name);
+      signal?.throwIfAborted();
+      const { stdout, stderr } = await executeBounded(
+        shim ? 'cmd.exe' : name,
+        shim ? ['/d', '/s', '/c', name + ' ' + args.join(' ')] : args,
+        {
+          cwd: process.platform === 'win32' ? process.env.SystemRoot || 'C:\\Windows' : '/',
+          timeout: 5000,
+          maxBuffer: 4096,
+          windowsHide: true,
+          signal,
+          env: {
+            PATH: env.PATH || env.Path,
+            SystemRoot: env.SystemRoot || env.SYSTEMROOT,
+            PATHEXT: env.PATHEXT,
+            ComSpec: env.ComSpec || env.COMSPEC,
+            TEMP: env.TEMP,
+            USERPROFILE: env.USERPROFILE,
+            HOME: env.HOME,
+            LANG: 'C',
           },
-        );
-        return [name, (stdout || stderr).trim().split(/\r?\n/)[0].slice(0, 160)];
-      } catch {
-        return [name, null];
-      }
-    }),
-  );
+        },
+      );
+      return [name, (stdout || stderr).trim().split(/\r?\n/)[0].slice(0, 160)];
+    } catch {
+      signal?.throwIfAborted();
+      return [name, null];
+    }
+  };
+  const versions = [];
+  for (let i = 0; i < probes.length; i += 4) {
+    signal?.throwIfAborted();
+    versions.push(...(await Promise.all(probes.slice(i, i + 4).map(probe))));
+  }
   return {
     os: process.platform,
     arch: process.arch,

@@ -4,8 +4,6 @@ import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from '.
 import { mount } from './reconcile';
 import { setupLinks } from '../core/setup-guide';
 import { createPopup, reviewContent, copyControls } from './popup';
-import { permissionState, samePermissions } from './permissions-view';
-import type { PermissionState } from './protocol';
 import { emptyPatch, dirtyPatch, type AccessPatch } from '../core/access-model';
 import { pages, renderView, type Page } from './views';
 import type { TargetAction } from './protocol';
@@ -38,9 +36,6 @@ let activityMode: 'calls' | 'jobs' = 'calls',
   detailTab: 'request' | 'response' | 'info' = 'response';
 let frozen: Summary['records'] | undefined,
   expandedAgents = new Set<string>(),
-  permissionBase: PermissionState | undefined,
-  permissionDraft: PermissionState | undefined,
-  permissionPending = false,
   localMessage = '',
   submitButton: HTMLButtonElement | undefined,
   formDeadline: HTMLElement | undefined;
@@ -89,33 +84,6 @@ function navigate(page: Page) {
   localMessage = '';
   overview();
   window.scrollTo(0, 0);
-}
-/** Keep a dirty local draft across snapshots; refresh it automatically only when no unsaved changes remain. */
-function syncPermissions() {
-  if (!state) return;
-  const current = permissionState(state);
-  if (
-    !permissionBase ||
-    !permissionDraft ||
-    (!permissionPending && samePermissions(permissionBase, permissionDraft))
-  ) {
-    permissionBase = structuredClone(current);
-    permissionDraft = structuredClone(current);
-  }
-}
-function resetPermissions() {
-  if (!state) return;
-  permissionBase = permissionState(state);
-  permissionDraft = structuredClone(permissionBase);
-  localMessage = '';
-  overview();
-}
-function savePermissions() {
-  if (!permissionBase || !permissionDraft || permissionPending) return;
-  permissionPending = true;
-  localMessage = '';
-  api.postMessage({ type: 'savePermissions', base: permissionBase, next: permissionDraft });
-  overview();
 }
 function syncAccess() {
   const m = state?.accessModel;
@@ -183,7 +151,6 @@ setInterval(() => {
 /** Reconcile keyed nodes and restore the visible scroll anchor during live updates. */
 function overview() {
   if (!state) return;
-  syncPermissions();
   syncAccess();
   const previous = app.firstElementChild;
   const samePage = previous instanceof HTMLElement && previous.dataset.page === selected;
@@ -275,17 +242,6 @@ function overview() {
     filter: (value) => {
       query = value;
       overview();
-    },
-    permissions: {
-      base: permissionBase!,
-      draft: permissionDraft!,
-      pending: permissionPending,
-      change: (next) => {
-        permissionDraft = next;
-        overview();
-      },
-      save: savePermissions,
-      reset: resetPermissions,
     },
     access: {
       scope: accessScope,
@@ -728,14 +684,7 @@ window.addEventListener('message', (event) => {
     localMessage = 'Permissions saved.';
     return;
   }
-  if (message.type === 'permissionsSaved') {
-    permissionPending = false;
-    permissionBase = permissionDraft ? structuredClone(permissionDraft) : undefined;
-    localMessage = 'Permissions saved.';
-    return;
-  }
   if (message.type === 'uiError' || message.type === 'copied') {
-    permissionPending = false;
     accessPending = false;
     localMessage = message.type === 'copied' ? 'Copied retained content.' : message.message;
     if (!form) overview();

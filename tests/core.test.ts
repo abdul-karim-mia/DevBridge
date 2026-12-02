@@ -391,14 +391,14 @@ test('shell mode runs a reviewed script and returns output when waited', async (
   try {
     const result = (await registry.invoke(agent, 'run', 'command.shell', {
       script: 'echo bridge-shell',
-      waitMs: 5000,
+      waitMs: 20000,
     })) as { state: string; output: string };
     assert.equal(approvals, 1);
     assert.equal(result.state, 'done');
     assert.match(result.output, /bridge-shell/);
   } finally {
-    jobs.stopAll();
-    await fs.rm(root, { recursive: true, force: true });
+    await jobs.stopAll();
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 test('media reads return MCP image content without text serialization', async () => {

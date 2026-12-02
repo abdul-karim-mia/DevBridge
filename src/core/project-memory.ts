@@ -37,6 +37,8 @@ const stateSchema = z
     handoff: text(6000),
     tasks: z.array(taskSchema).max(60),
     decisions: z.array(decisionSchema).max(60),
+    archivedTasks: z.array(taskSchema).max(60).default([]),
+    archivedDecisions: z.array(decisionSchema).max(60).default([]),
     history: z.array(historySchema).max(100),
   })
   .strict();
@@ -51,6 +53,8 @@ export const blankProject = (): ProjectState => ({
   handoff: '',
   tasks: [],
   decisions: [],
+  archivedTasks: [],
+  archivedDecisions: [],
   history: [],
 });
 export const memoryPatch = z
@@ -138,6 +142,45 @@ export class ProjectMemory {
       if (p.id && !s.tasks.some((t) => t.id === id)) throw Error('Unknown task');
       return { ...s, tasks: [...s.tasks.filter((t) => t.id !== id), { ...p, id }] };
     });
+  }
+  archive(
+    revision: number,
+    actor: string,
+    kind: 'task' | 'decision',
+    id: string,
+    restore: boolean,
+    active: () => boolean,
+  ) {
+    return this.mutate(
+      revision,
+      actor,
+      (restore ? 'restored ' : 'archived ') + kind,
+      active,
+      (s) => {
+        if (kind === 'task') {
+          const from = restore ? s.archivedTasks : s.tasks;
+          const item = from.find((x) => x.id === id);
+          if (!item) throw Error('Unknown task');
+          return {
+            ...s,
+            tasks: restore ? [...s.tasks, item] : s.tasks.filter((x) => x.id !== id),
+            archivedTasks: restore
+              ? s.archivedTasks.filter((x) => x.id !== id)
+              : [...s.archivedTasks, item],
+          };
+        }
+        const from = restore ? s.archivedDecisions : s.decisions;
+        const item = from.find((x) => x.id === id);
+        if (!item) throw Error('Unknown decision');
+        return {
+          ...s,
+          decisions: restore ? [...s.decisions, item] : s.decisions.filter((x) => x.id !== id),
+          archivedDecisions: restore
+            ? s.archivedDecisions.filter((x) => x.id !== id)
+            : [...s.archivedDecisions, item],
+        };
+      },
+    );
   }
   decision(revision: number, actor: string, patch: unknown, active: () => boolean) {
     const p = clean(decisionPatch.parse(patch));

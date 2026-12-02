@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { redact } from './policy';
+import type { RetentionBudget } from './core/retention';
 interface Stored {
   owner: string;
   operation: string;
   text: string;
   expires: number;
   partial: boolean;
+  release?: () => void;
 }
 const MAX_TOTAL = 4_000_000,
   MAX_ITEM = 500_000;
@@ -13,10 +15,12 @@ const MAX_TOTAL = 4_000_000,
 export class Results {
   private items = new Map<string, Stored>();
   private size = 0;
+  constructor(private budget?: RetentionBudget) {}
   private remove(id: string) {
     const item = this.items.get(id);
     if (item) {
       this.size -= item.text.length;
+      item.release?.();
       this.items.delete(id);
     }
   }
@@ -47,6 +51,7 @@ export class Results {
       text: saved,
       expires: Date.now() + 300000,
       partial: saved.length < text.length,
+      release: this.budget?.reserve(saved.length * 2 + 256, () => this.remove(id)),
     });
     this.size += saved.length;
     return JSON.stringify(this.page(owner, id, 0, max));

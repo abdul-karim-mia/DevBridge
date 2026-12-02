@@ -447,9 +447,10 @@ export class Workspace {
     const temp = p.join(p.dirname(target), '.devbridge-write-' + randomUUID());
     try {
       await fs.writeFile(temp, result, { flag: 'wx', mode: mode & 0o777 });
-      await this.resolve(path);
-      if (hash(await fs.readFile(target)) !== expected) throw Error('File changed; read it again');
       for (let attempt = 0; ; attempt++) {
+        await this.resolve(path);
+        if (hash(await fs.readFile(target)) !== expected)
+          throw Error('File changed; read it again');
         try {
           await fs.rename(temp, target);
           break;

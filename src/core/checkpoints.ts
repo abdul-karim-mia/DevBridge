@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { RetentionBudget } from './retention';
 export interface ChangeSnapshot {
   path: string;
   before: string;
@@ -12,17 +13,37 @@ interface Checkpoint {
   changes: ChangeSnapshot[];
   bytes: number;
   restored: boolean;
+  release?: () => void;
 }
 /** Session-local, bounded, workspace-scoped snapshots. Never return source text in history metadata. */
 export class Checkpoints {
   private entries: Checkpoint[] = [];
+  constructor(private budget?: RetentionBudget) {}
+  private remove(id: string) {
+    const i = this.entries.findIndex((e) => e.id === id);
+    if (i >= 0) {
+      const [entry] = this.entries.splice(i, 1);
+      entry.release?.();
+    }
+  }
   add(owner: string, changes: ChangeSnapshot[]) {
     const bytes = changes.reduce((n, c) => n + Buffer.byteLength(c.before), 0);
     if (!changes.length || bytes > 8_000_000) return undefined;
-    const entry = { id: randomUUID(), owner, time: Date.now(), changes, bytes, restored: false };
+    const entry: Checkpoint = {
+      id: randomUUID(),
+      owner,
+      time: Date.now(),
+      changes,
+      bytes,
+      restored: false,
+    };
+    entry.release = this.budget?.reserve(
+      changes.reduce((n, c) => n + c.before.length * 2 + c.path.length * 2 + 256, 0),
+      () => this.remove(entry.id),
+    );
     this.entries.push(entry);
     while (this.entries.length > 24 || this.entries.reduce((n, e) => n + e.bytes, 0) > 16_000_000)
-      this.entries.shift();
+      this.remove(this.entries[0].id);
     return entry.id;
   }
   list(owner: string) {
@@ -46,7 +67,7 @@ export class Checkpoints {
     return e;
   }
   clear(owner?: string) {
-    this.entries = owner ? this.entries.filter((e) => e.owner !== owner) : [];
+    for (const e of [...this.entries]) if (!owner || e.owner === owner) this.remove(e.id);
   }
 }
 /** Strict unified diff hunks for one existing file. No filename directives, fuzzy offsets or newline markers.
@@ -58,12 +79,17 @@ export function applyHunks(original: string, patch: string) {
   const trailing = original.endsWith('\n');
   const source = original ? original.split(/\r?\n/) : [];
   if (trailing) source.pop();
+  const endings = Array.from(original.matchAll(/\r?\n/g), (m) => m[0]);
+  const sourceLine = (i: number) => ({ value: source[i], ending: endings[i] || '' });
   const lines = patch.replace(/\r\n/g, '\n').split('\n');
   if (lines.at(-1) === '') lines.pop();
   let cursor = 0,
     i = 0,
     hunks = 0;
-  const result: string[] = [];
+  const result: { value: string; ending: string }[] = [];
+  const copy = (end: number) => {
+    for (; cursor < end; cursor++) result.push(sourceLine(cursor));
+  };
   while (i < lines.length) {
     const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$/.exec(lines[i++]);
     if (!header) throw Error('Expected unified diff hunk header');
@@ -77,8 +103,8 @@ export function applyHunks(original: string, patch: string) {
       Number(header[3]) !== result.length + start - cursor + (newCount === 0 ? 0 : 1)
     )
       throw Error('Invalid hunk position');
-    result.push(...source.slice(cursor, start));
-    cursor = start;
+    copy(start);
+    const insertedEnding = endings[start] || endings[start - 1] || eol;
     let consumed = 0,
       produced = 0;
     while (i < lines.length && !lines[i].startsWith('@@ ')) {
@@ -87,11 +113,15 @@ export function applyHunks(original: string, patch: string) {
         value = l.slice(1);
       if (prefix === ' ' || prefix === '-') {
         if (source[cursor] !== value) throw Error('Patch context does not match');
+        if (prefix === ' ') {
+          result.push(sourceLine(cursor));
+          produced++;
+        }
         cursor++;
         consumed++;
       }
-      if (prefix === ' ' || prefix === '+') {
-        result.push(value);
+      if (prefix === '+') {
+        result.push({ value, ending: insertedEnding });
         produced++;
       }
       if (![' ', '-', '+'].includes(prefix)) throw Error('Unsupported patch directive');
@@ -100,8 +130,10 @@ export function applyHunks(original: string, patch: string) {
       throw Error('Patch hunk line counts do not match');
   }
   if (!hunks) throw Error('No patch hunks');
-  result.push(...source.slice(cursor));
-  const value = result.join(eol) + (trailing && result.length ? eol : '');
+  copy(source.length);
+  const value = result
+    .map((l, i) => l.value + (i === result.length - 1 && !trailing ? '' : l.ending || eol))
+    .join('');
   if (Buffer.byteLength(value) > 2_000_000) throw Error('Patched file exceeds limit');
   return value;
 }

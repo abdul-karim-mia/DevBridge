@@ -180,11 +180,11 @@ export class WorkspaceRouter {
     return this.roots.get(id)?.registry.catalog() || [];
   }
   /** Remove owner-scoped state for the specified root or all roots. */
-  clearOwner(agent: Agent, id?: string) {
+  clearOwner(agent: Agent, id?: string, keepCheckpoints = false) {
     for (const root of this.all()) {
       if (id && root.id !== id) continue;
       const owner = agent.id + ':' + root.id;
-      root.registry.clearResults(owner);
+      root.registry.clearResults(owner, keepCheckpoints);
       this.jobs.stopOwner(owner);
     }
   }

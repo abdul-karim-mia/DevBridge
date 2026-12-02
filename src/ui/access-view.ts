@@ -10,6 +10,8 @@ import {
   common,
   dirtyPatch,
   effectiveRule,
+  withDependencies,
+  operationDependencies,
   bulkPatch,
 } from '../core/access-model';
 import { el, button, section, segments, row, keyed, pill } from './components';
@@ -125,19 +127,24 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   const effectiveValues = (o: AccessOperation) =>
     drafts.flatMap((d, i) => {
       const actual = catalogs[i].find((item) => item.id === o.id);
-      return actual
-        ? [
-            effectiveRule(
-              actual,
-              d.overrides[o.id] || 'inherit',
-              d.rules[actual.group],
-              p.patch.shell || m.shell,
-              d.toolRules[actual.tool] || 'inherit',
-              d.rememberedPush === true,
-              d.reviewAllows?.includes(o.id) === true,
-            ),
-          ]
-        : [];
+      const lookup = (id: string): Decision => {
+        const actual = catalogs[i].find((x) => x.id === id);
+        if (!actual) return 'block';
+        return withDependencies(
+          id,
+          effectiveRule(
+            actual,
+            d.overrides[id] || 'inherit',
+            d.rules[actual.group],
+            p.patch.shell || m.shell,
+            d.toolRules[actual.tool] || 'inherit',
+            d.rememberedPush === true,
+            d.reviewAllows?.includes(id) === true,
+          ),
+          lookup,
+        );
+      };
+      return actual ? [lookup(o.id)] : [];
     });
   root.append(
     selectControl(
@@ -398,7 +405,10 @@ export function accessEditor(s: Summary, p: AccessEditor) {
                   : op.forceAsk
                     ? ' · Ask by default; explicit Allow enables unattended use'
                     : '') +
-                (op.id === 'command.shell' ? ' · Global shell policy' : ''),
+                (op.id === 'command.shell' ? ' · Global shell policy' : '') +
+                ((operationDependencies[op.id] || []).length
+                  ? ' · Also requires: ' + operationDependencies[op.id].join(', ')
+                  : ''),
             ),
             segments<OperationRule | 'mixed'>(
               op.id,

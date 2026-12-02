@@ -240,6 +240,11 @@
     "ignore": "7.0.5",
     "zod": "4.6.7"
   },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "11.0.10"
+    }
+  },
   "devDependencies": {
     "@iconify-json/logos": "1.2.21",
     "@iconify-json/ri": "1.2.10",

@@ -17,6 +17,8 @@ required = {
     "extension/changelog.md", "extension/SECURITY.md",
     "extension/dist/extension.cjs", "extension/dist/sidebar.js",
     "extension/media/sidebar.css", "extension/media/bridge.svg",
+    "extension/media/logo.png",
+    "extension/THIRD_PARTY_LICENSES/ignore-MIT.txt",
     "extension/THIRD_PARTY_NOTICES.md",
     "extension/THIRD_PARTY_LICENSES/Apache-2.0.txt",
     "extension/THIRD_PARTY_LICENSES/CC0-1.0.txt",
@@ -24,6 +26,7 @@ required = {
 allowed = required | {
     "extension/SUPPORT.md", "extension/dist/extension.cjs.LEGAL.txt",
     "extension/docs/ARCHITECTURE.md", "extension/docs/RELEASING.md",
+    "extension/docs/DEVELOPER_TOOLS.md", "extension/docs/NGROK_SDK.md",
 }
 with ZipFile(asset) as archive:
     names = archive.namelist()

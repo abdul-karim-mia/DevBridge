@@ -1,9 +1,11 @@
 /** Owner-scoped child process lifecycle and bounded output retention. Cancellation waits for observed exit where possible. */
-import { spawn, ChildProcess, execFile } from 'node:child_process';
+import { spawn, ChildProcess } from 'node:child_process';
+import { terminateProcessTree, executeBounded, type ExecutionOptions } from './core/execution';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { redactSlice } from './policy';
 import { diagnosticText } from './core/activity';
+import { RetentionBudget } from './core/retention';
 import { advertisedPorts, ownsListener, localHttp, type LocalHttpInput } from './core/local-server';
 interface Job {
   id: string;
@@ -11,6 +13,9 @@ interface Job {
   child: ChildProcess;
   output: string;
   dropped: number;
+  streams: Record<'stdout' | 'stderr', { text: string; dropped: number }>;
+  ports: Set<number>;
+  health: Map<number, { status: number; checkedAt: number }>;
   exitCode: number | null;
   state: 'running' | 'stopping' | 'done' | 'failed' | 'cancelled';
   started: number;
@@ -19,6 +24,7 @@ interface Job {
   revision: number;
   resource?: string;
   done: Promise<void>;
+  stopTask?: Promise<void>;
 }
 export function shellInvocation(script: string, preference = 'auto', platform = process.platform) {
   const shell = preference === 'auto' ? (platform === 'win32' ? 'powershell' : 'sh') : preference;
@@ -44,10 +50,17 @@ export function shellInvocation(script: string, preference = 'auto', platform = 
 }
 export class Jobs {
   private jobs = new Map<string, Job>();
+  readonly retention = new RetentionBudget();
   constructor(
     private limit = 4,
     private environment: () => NodeJS.ProcessEnv = () => process.env,
   ) {}
+  commandEnvironment() {
+    return this.environment();
+  }
+  execute(executable: string, args: string[], options: ExecutionOptions) {
+    return executeBounded(executable, args, { ...options, env: this.environment() });
+  }
   get maxRunning() {
     return this.limit;
   }
@@ -110,6 +123,9 @@ export class Jobs {
       child,
       output: '',
       dropped: 0,
+      streams: { stdout: { text: '', dropped: 0 }, stderr: { text: '', dropped: 0 } },
+      ports: new Set(),
+      health: new Map(),
       exitCode: null,
       state: 'running',
       started: Date.now(),
@@ -122,24 +138,41 @@ export class Jobs {
     this.jobs.set(job.id, job);
     const outDec = new StringDecoder('utf8'),
       errDec = new StringDecoder('utf8');
-    const append = (text: string) => {
+    const append = (text: string, stream: 'stdout' | 'stderr' = 'stderr') => {
       if (!text) return;
+      const tail = job.streams[stream];
+      tail.text += text;
+      if (tail.text.length > 100000) {
+        tail.dropped += tail.text.length - 100000;
+        tail.text = tail.text.slice(-100000);
+      }
       job.output += text;
+      for (const port of advertisedPorts(
+        job.output.slice(-Math.min(job.output.length, text.length + 256)),
+      )) {
+        job.ports.add(port);
+        if (job.ports.size > 16) {
+          const oldest = job.ports.values().next().value!;
+          job.ports.delete(oldest);
+          job.health.delete(oldest);
+        }
+      }
       job.revision++;
       if (job.output.length > 100_000) {
         job.dropped += job.output.length - 100_000;
         job.output = job.output.slice(-100_000);
       }
     };
-    child.stdout?.on('data', (c: Buffer) => append(outDec.write(c)));
+    child.stdout?.on('data', (c: Buffer) => append(outDec.write(c), 'stdout'));
     child.stderr?.on('data', (c: Buffer) => append(errDec.write(c)));
     child.stdin?.on('error', () => {});
     const timer = setTimeout(() => {
-      void this.stop(owner, job.id);
+      void this.stop(owner, job.id).catch(() => {});
     }, timeout);
     const finish = () => {
       if (job.settled) return;
-      append(outDec.end() + errDec.end());
+      append(outDec.end(), 'stdout');
+      append(errDec.end(), 'stderr');
       job.settled = true;
       job.revision++;
       clearTimeout(timer);
@@ -204,22 +237,18 @@ export class Jobs {
     return [...this.jobs.values()]
       .filter((j) => j.owner === owner && j.state === 'running' && !j.settled)
       .flatMap((j) =>
-        advertisedPorts(j.output).map((port) => ({
+        [...j.ports].map((port) => ({
           jobId: j.id,
           port,
           address: '127.0.0.1',
           status: 'candidate' as const,
+          ...(j.health.has(port) ? { lastHealth: j.health.get(port) } : {}),
         })),
       );
   }
   async verifyServer(owner: string, id: string, port: number) {
     const job = this.get(owner, id);
-    if (
-      job.state !== 'running' ||
-      job.settled ||
-      !job.child.pid ||
-      !advertisedPorts(job.output).includes(port)
-    )
+    if (job.state !== 'running' || job.settled || !job.child.pid || !job.ports.has(port))
       throw Error('No running managed server candidate');
     const pid = job.child.pid;
     if (
@@ -241,31 +270,45 @@ export class Jobs {
     await this.verifyServer(owner, id, input.port);
     check();
     signal?.throwIfAborted();
-    return localHttp(input, signal);
+    const result = await localHttp(input, signal);
+    const job = this.get(owner, id);
+    if (job.state === 'running' && job.ports.has(input.port))
+      job.health.set(input.port, { status: result.status, checkedAt: Date.now() });
+    return result;
   }
-  output(owner: string, id: string, offset = 0) {
+  output(
+    owner: string,
+    id: string,
+    offset = 0,
+    stream: 'combined' | 'stdout' | 'stderr' = 'combined',
+  ) {
     const j = this.get(owner, id);
-    const start = Math.max(offset, j.dropped);
-    const rel = start - j.dropped;
-    let end = Math.min(j.output.length, rel + 8000);
-    if (end < j.output.length) {
-      const nl = j.output.lastIndexOf('\n', end - 1);
+    const { text, dropped } =
+      stream === 'combined' ? { text: j.output, dropped: j.dropped } : j.streams[stream];
+    const start = Math.min(Math.max(offset, dropped), dropped + text.length);
+    const rel = start - dropped;
+    let end = Math.min(text.length, rel + 8000);
+    if (end < text.length) {
+      const nl = text.lastIndexOf('\n', end - 1);
       if (nl >= Math.max(rel, end - 512)) end = nl + 1;
     }
-    const safe = redactSlice(j.output, rel, end);
+    const safe = redactSlice(text, rel, end);
     return {
       id,
       state: j.state,
       exitCode: j.exitCode,
       output: safe,
       nextOffset: start + (end - rel),
-      dropped: j.dropped,
+      dropped,
+      ...(stream === 'combined' ? {} : { stream }),
     };
   }
   input(owner: string, id: string, text: string) {
     const j = this.get(owner, id);
     if (j.state !== 'running' || j.settled) throw Error('Job is not running');
     if (!j.child.stdin) throw Error('Job input unavailable');
+    if (j.child.stdin.writableLength + Buffer.byteLength(text) > 65536)
+      throw Error('Job input buffer full; retry later');
     j.child.stdin.write(text);
     return { id, written: true };
   }
@@ -294,31 +337,16 @@ export class Jobs {
   /** Request termination and report actual settlement; stopping is distinct from confirmed closure. */
   async stop(owner: string, id: string) {
     const j = this.get(owner, id);
-    if (j.state === 'running') {
-      j.state = 'stopping';
-      j.revision++;
-      const pid = j.child.pid;
-      if (pid && j.child.exitCode === null && j.child.signalCode === null) {
-        if (process.platform === 'win32') {
-          await new Promise<void>((resolve) =>
-            execFile(
-              'taskkill.exe',
-              ['/PID', String(pid), '/T', '/F'],
-              { windowsHide: true, timeout: 5000 },
-              () => {
-                if (j.child.exitCode === null && j.child.signalCode === null) j.child.kill();
-                resolve();
-              },
-            ),
-          );
-        } else {
-          try {
-            process.kill(-pid, 'SIGKILL');
-          } catch {
-            j.child.kill();
-          }
-        }
+    if (j.state === 'running' || (j.state === 'stopping' && !j.settled)) {
+      if (j.state === 'running') {
+        j.state = 'stopping';
+        j.revision++;
       }
+      if (!j.stopTask)
+        j.stopTask = terminateProcessTree(j.child).finally(() => {
+          j.stopTask = undefined;
+        });
+      await j.stopTask;
     }
     if (!j.settled) await this.wait(owner, id, 5000);
     return { id, state: j.state, settled: j.settled, exitCode: j.exitCode };
@@ -328,6 +356,7 @@ export class Jobs {
     for (const [id, j] of this.jobs)
       if (j.owner === owner) {
         j.output = '';
+        j.streams = { stdout: { text: '', dropped: 0 }, stderr: { text: '', dropped: 0 } };
         pending.push(this.stop(owner, id));
         if (j.settled) this.jobs.delete(id);
         else void j.done.then(() => this.jobs.delete(id));

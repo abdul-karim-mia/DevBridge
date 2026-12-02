@@ -86,7 +86,9 @@
           operation, tool or all-tools level can enable unattended execution. Always allow remembers
           the exact operation for the requesting agent and workspace. Existing permissions do not
           silently gain privileges. Hard denies and mandatory standalone-folder write reviews still
-          apply.
+          apply. Compound operations follow the strictest underlying permission. Broad unattended
+          access requires a local confirmation. The Shell rule is not an OS sandbox: other
+          authorized executables and project scripts can launch processes.
         </p>
       </section>
       <section class="section wrap">

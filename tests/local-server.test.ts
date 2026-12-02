@@ -58,7 +58,13 @@ test('HTTP request is bounded, loopback-only, has no redirect and hides cookies'
       /Invalid/,
     );
     assert.equal(await ownsListener(2147483647, port), false);
-    if (process.platform === 'win32') assert.equal(await ownsListener(process.pid, port), true);
+    if (process.platform === 'win32') {
+      assert.equal(
+        await ownsListener(process.pid, port, Date.now() - process.uptime() * 1000),
+        true,
+      );
+      assert.equal(await ownsListener(process.pid, port, 1), false);
+    }
     const jobs = new Jobs();
     await assert.rejects(jobs.verifyServer('wrong', 'missing', port), /Unknown job/);
   } finally {

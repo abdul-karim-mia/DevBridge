@@ -32,8 +32,7 @@ export async function ownsListener(pid: number, port: number, started?: number):
           ids.push(Number(owner));
       }
       if (!ids.length) return false;
-      if (ids.every((x) => x === pid)) return true;
-      // Check parent chain and creation time; refuse stale/reused PIDs and ambiguous results.
+      // Check creation time even for a direct listener. Check parent chain and creation time; refuse stale/reused PIDs and ambiguous results.
       if (started === undefined) return false;
       const { stdout: table } = await exec(
         'powershell.exe',

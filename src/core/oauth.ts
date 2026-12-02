@@ -291,6 +291,9 @@ export class OAuthServer {
   private codes = new Map<string, Code>();
   private sessions = new Map<string, Session>();
   private fetching = false;
+  private registrationTimes = new Map<string, number>();
+  private requestWindows = new Map<string, { started: number; count: number }>();
+  private inFlight = 0;
   private closed = false;
   constructor(
     endpoint: string,
@@ -393,6 +396,7 @@ export class OAuthServer {
       method: confidential ? 'client_secret_post' : 'none',
       secret: secret && digest(secret),
     });
+    this.registrationTimes.set(id, Date.now());
     this.pair.manualId = id;
     return { clientId: id, clientSecret: secret };
   }
@@ -410,6 +414,17 @@ export class OAuthServer {
       }
     for (const [k, s] of this.sessions)
       if (!this.active(s.agent) || s.agent.expires <= now) this.sessions.delete(k);
+    const used = new Set([...this.sessions.values()].map((s) => s.client.id));
+    for (const p of this.pending.values()) used.add(p.client.id);
+    for (const c of this.codes.values()) used.add(c.request.client.id);
+    if (this.pair?.expires && this.pair.expires > now && this.pair.manualId)
+      used.add(this.pair.manualId);
+    for (const id of this.clients.keys())
+      if (!used.has(id) && now - (this.registrationTimes.get(id) || 0) >= 15 * 60000) {
+        this.clients.delete(id);
+        this.registrationTimes.delete(id);
+      }
+    if (this.pair && this.pair.expires <= now) this.pair = undefined;
   }
   private pairing() {
     if (this.closed || !this.pair || this.pair.expires <= Date.now())
@@ -485,6 +500,7 @@ export class OAuthServer {
         method: 'none',
       };
       this.clients.set(id, client);
+      this.registrationTimes.set(id, Date.now());
       return client;
     } catch {
       throw new OAuthError('invalid_client');
@@ -552,6 +568,8 @@ export class OAuthServer {
     this.closed = true;
     this.pair = undefined;
     this.clients.clear();
+    this.registrationTimes.clear();
+    this.requestWindows.clear();
     this.pending.clear();
     this.codes.clear();
     this.sessions.clear();
@@ -575,6 +593,19 @@ export class OAuthServer {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Per-route global limits do not trust spoofable proxy headers. Browser polling has its own budget.
+    const now = Date.now();
+    const window = this.requestWindows.get(path);
+    const budget = window && now - window.started < 60000 ? window : { started: now, count: 0 };
+    this.requestWindows.set(path, budget);
+    const limit = path === '/oauth/pending' || path.startsWith('/.well-known/') ? 180 : 60;
+    if (budget.count >= limit || this.inFlight >= 16) {
+      res.setHeader('Retry-After', '60');
+      json(res, 429, { error: 'temporarily_unavailable' });
+      return true;
+    }
+    budget.count++;
+    this.inFlight++;
     try {
       if (this.closed || req.headers.origin) throw new OAuthError('invalid_request', 403);
       this.prune();
@@ -644,6 +675,7 @@ export class OAuthServer {
           method,
           secret: secret && digest(secret),
         });
+        this.registrationTimes.set(id, Date.now());
         json(res, 201, {
           client_id: id,
           ...(secret ? { client_secret: secret, client_secret_expires_at: 0 } : {}),
@@ -838,6 +870,8 @@ export class OAuthServer {
           error: e instanceof OAuthError ? e.code : 'invalid_request',
         });
       else res.end();
+    } finally {
+      this.inFlight--;
     }
     return true;
   }

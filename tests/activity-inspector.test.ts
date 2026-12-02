@@ -194,18 +194,14 @@ test('inline permission messages require exact known rules and reject unknown fi
     gitWrite: 'ask',
     external: 'ask',
   };
-  const base = { rules, shell: 'ask' },
-    next = { rules, shell: 'allow' };
-  assert.ok(inbound.safeParse({ type: 'savePermissions', base, next }).success);
+  const base = { type: 'saveAccess', revision: 'a'.repeat(64), scope: 'defaults', root: '*' },
+    next = { rules, tools: {}, operations: {}, shell: 'allow' };
+  assert.ok(inbound.safeParse({ ...base, patch: next }).success);
   assert.ok(
     !inbound.safeParse({
-      type: 'savePermissions',
-      base,
-      next: { ...next, rules: { ...rules, unknown: 'allow' } },
+      ...base,
+      patch: { ...next, rules: { ...rules, unknown: 'allow' } },
     }).success,
   );
-  assert.ok(
-    !inbound.safeParse({ type: 'savePermissions', base, next: { ...next, shell: 'unrestricted' } })
-      .success,
-  );
+  assert.ok(!inbound.safeParse({ ...base, patch: { ...next, shell: 'unrestricted' } }).success);
 });

@@ -35,6 +35,7 @@ import {
   registerEditPreview,
   previewableEdits,
   showEditPreview,
+  showPreparedPreview,
 } from './editor';
 import { Gateway, TransportMode, effectiveTransport, probeTransport } from './server';
 import { verifyEndpoint } from './endpoint-check';
@@ -51,7 +52,7 @@ import {
 } from './ipc';
 import { z } from 'zod';
 import { Sidebar } from './ui/sidebar';
-import { Action, TargetAction, Field, Summary, PermissionState } from './ui/protocol';
+import { Action, TargetAction, Field, Summary } from './ui/protocol';
 import { ConnectionState } from './core/connection-state';
 import { ActivityManager } from './core/activity';
 import { ProjectMemory } from './core/project-memory';
@@ -182,7 +183,15 @@ class Controller {
     this.statusBar.text = '$(plug) DevBridge: Offline';
     this.statusBar.show();
     this.preset = context.workspaceState.get<string>('preset', 'Developer');
-    this.rules = context.workspaceState.get<Rules>('rules', { ...presets.Developer });
+    const savedRules = context.workspaceState.get<Partial<Rules>>('rules', {});
+    this.rules = Object.fromEntries(
+      groups.map((g) => [
+        g,
+        ['allow', 'ask', 'block'].includes(savedRules?.[g] || '')
+          ? savedRules[g]
+          : presets.Developer[g],
+      ]),
+    ) as Rules;
     const saved = context.workspaceState.get<Record<string, Decision>>(
       'defaultOperationOverrides',
       {},
@@ -192,7 +201,15 @@ class Controller {
         .filter((o) => ['allow', 'ask', 'block'].includes(saved?.[o.id]))
         .map((o) => [o.id, saved[o.id]]),
     );
-    this.provider = context.workspaceState.get<Provider>('provider', 'Localhost');
+    const storedProvider = context.workspaceState.get<Provider>('provider', 'Localhost');
+    this.provider = [
+      'Localhost',
+      'ngrok',
+      'Cloudflare Quick Tunnel',
+      'Cloudflare Named Tunnel',
+    ].includes(storedProvider)
+      ? storedProvider
+      : 'Localhost';
     const savedTools = context.workspaceState.get<Record<string, Decision>>('defaultToolRules', {});
     this.defaultToolRules = Object.fromEntries(
       [...new Set(this.permissionCatalog.map((o) => o.tool))]
@@ -207,7 +224,7 @@ class Controller {
     const shell = context.workspaceState.get<string>('shellPermission', 'ask');
     this.shellPermission = shell === 'allow' || shell === 'block' ? shell : 'ask';
     this.activityManager.setCapture(
-      context.workspaceState.get('captureToolDetails', true) === true,
+      context.workspaceState.get<boolean>('captureToolDetails', false) === true,
     );
     this.sidebar = new Sidebar(
       context,
@@ -220,7 +237,6 @@ class Controller {
       (action, id) => this.dispatchTarget(action, id),
       (kind, id) =>
         kind === 'trace' ? this.activityManager.detail(Number(id)) : this.jobs.localLog(String(id)),
-      (base, next) => this.savePermissionState(base, next),
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
     );
     context.subscriptions.push(this.log, this.sidebar, this.statusBar);
@@ -293,15 +309,23 @@ class Controller {
     }
   }
   /** Persist credential metadata through workspace state, never raw issued tokens. */
-  private async saveAgents() {
+  private agentSaveTail: Promise<void> = Promise.resolve();
+  private saveAgents() {
+    const work = this.agentSaveTail.then(() => this.persistAgents());
+    this.agentSaveTail = work.catch(() => {});
+    return work;
+  }
+  private async persistAgents() {
     const staticSave = this.context.workspaceState.update(
       'persistedAgents',
-      this.agents.filter(
-        (a) =>
-          a.authSource !== 'oauth' &&
-          a.expires > Date.now() &&
-          a.workspaces &&
-          Object.keys(a.workspaces).length > 0,
+      structuredClone(
+        this.agents.filter(
+          (a) =>
+            a.authSource !== 'oauth' &&
+            a.expires > Date.now() &&
+            a.workspaces &&
+            Object.keys(a.workspaces).length > 0,
+        ),
       ),
     );
     const state = this.oauth?.snapshot() || this.oauthState;
@@ -387,7 +411,7 @@ class Controller {
       setupComplete: this.context.workspaceState.get('setupComplete', false),
       savedAuditCount: this.savedAudit.list().length,
       persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
-      projects: roots.map((r) => {
+      projects: (roots.length ? roots : this.offlineProjects).map((r) => {
         try {
           const s = this.projectMemory(r.id).read();
           return {
@@ -401,6 +425,7 @@ class Controller {
             decisions: s.decisions.slice(-10),
             taskCount: s.tasks.length,
             decisionCount: s.decisions.length,
+            archivedCount: s.archivedTasks.length + s.archivedDecisions.length,
           };
         } catch {
           return { id: r.id, name: r.name, error: 'Project memory unavailable' };
@@ -508,6 +533,7 @@ class Controller {
       projectMemory: () => this.editProject('memory'),
       projectTask: () => this.editProject('task'),
       projectDecision: () => this.editProject('decision'),
+      projectArchive: () => this.editProject('archive'),
       savedAudit: () => this.showSavedAudit(),
       resetWorkspace: () => this.resetWorkspace(),
       setupWizard: () => this.setupWizard(),
@@ -654,6 +680,24 @@ class Controller {
     if (model.revision !== revision)
       throw Error('Permissions or workspaces changed. Reset and try again.');
     validatePatch(model, scope, rootId, patch);
+    if (
+      Object.entries(patch.tools).some(
+        ([tool, v]) =>
+          v === 'allow' && model.operations.some((o) => o.tool === tool && o.group !== 'read'),
+      ) ||
+      Object.values(patch.rules).filter((v) => v === 'allow').length >= 5 ||
+      patch.shell === 'allow'
+    ) {
+      const accepted = await this.sidebar.confirm(
+        'Enable unattended permissions?',
+        'These changes may allow commands, file edits, Git operations and external actions without individual review. Only allow trusted agents.',
+        'Confirm Allow',
+        true,
+      );
+      if (!accepted) throw Error('Permission changes cancelled');
+      if (this.accessModel().revision !== revision)
+        throw Error('Permissions changed; reset and retry');
+    }
     if (scope === 'defaults') {
       const next = applyPatch(model.defaults, patch, model.operations);
       const shell = patch.shell || this.shellPermission;
@@ -720,7 +764,7 @@ class Controller {
         else delete p.agent.workspaces[p.id];
         this.approvals.cancelAgent(p.agent.id);
         this.gateway?.cancelOwner(p.agent.id);
-        router?.clearOwner(p.agent, p.id);
+        router?.clearOwner(p.agent, p.id, !!p.grant);
       }
       await this.saveAgents();
     }
@@ -1174,6 +1218,7 @@ class Controller {
     this.expiryTimers.clear();
     this.agents = [];
     this.oauthState = undefined;
+    await this.agentSaveTail;
     await this.context.workspaceState.update('persistedAgents', []);
     await this.context.workspaceState.update('oauthStorageBlocked', true);
     await this.oauthVault?.flush();
@@ -1194,15 +1239,37 @@ class Controller {
     this.activity = [];
     this.activityManager.clear();
     this.log.clear();
-    this.activityManager.setCapture(true);
+    this.activityManager.setCapture(false);
     await this.initializeOAuth();
     this.notice = 'DevBridge workspace data reset.';
     this.render();
   }
-  private async editProject(kind: 'memory' | 'task' | 'decision') {
+  private offlineProjects: { id: string; name: string; generation?: string }[] = [];
+  async initializeLocalProjects() {
+    await this.refreshOfflineProjects();
+    this.render();
+  }
+  private async refreshOfflineProjects() {
+    const folders = vscode.workspace.workspaceFolders || [];
+    const roots = await Promise.all(
+      folders
+        .filter((f) => f.uri.scheme === 'file')
+        .map(async (f) => {
+          try {
+            return { id: rootId((await Workspace.open(f.uri.fsPath)).root), name: f.name };
+          } catch {
+            return undefined;
+          }
+        }),
+    );
+    this.offlineProjects = roots.filter((r): r is { id: string; name: string } => !!r);
+  }
+  private async editProject(kind: 'memory' | 'task' | 'decision' | 'archive') {
+    if (!vscode.workspace.isTrusted || this.joined) throw Error('Project memory unavailable');
+    await this.refreshOfflineProjects();
     const router = this.router,
-      roots = router?.all() || [];
-    if (!router || !roots.length) throw Error('Connect a workspace to manage project memory');
+      roots = router?.all() || this.offlineProjects;
+    if (!roots.length) throw Error('Open a trusted workspace to manage project memory');
     const root =
       roots.length === 1
         ? roots[0]
@@ -1217,7 +1284,10 @@ class Controller {
       state = store.read(),
       active = () =>
         this.router === router &&
-        router.all().some((r) => r.id === root.id && r.generation === root.generation);
+        vscode.workspace.isTrusted &&
+        (router
+          ? router.all().some((r) => r.id === root.id && r.generation === root.generation)
+          : this.offlineProjects.some((r) => r.id === root.id));
     if (kind === 'memory') {
       const fields = ['summary', 'objective', 'architecture', 'conventions', 'handoff'] as const;
       const result = await this.sidebar.ask({
@@ -1300,6 +1370,45 @@ class Controller {
           },
           active,
         );
+    } else if (kind === 'archive') {
+      const options = [
+        ...state.tasks.map((x) => ({
+          label: 'Archive task: ' + x.title,
+          kind: 'task' as const,
+          id: x.id,
+          restore: false,
+        })),
+        ...state.decisions.map((x) => ({
+          label: 'Archive decision: ' + x.title,
+          kind: 'decision' as const,
+          id: x.id,
+          restore: false,
+        })),
+        ...state.archivedTasks.map((x) => ({
+          label: 'Restore task: ' + x.title,
+          kind: 'task' as const,
+          id: x.id,
+          restore: true,
+        })),
+        ...state.archivedDecisions.map((x) => ({
+          label: 'Restore decision: ' + x.title,
+          kind: 'decision' as const,
+          id: x.id,
+          restore: true,
+        })),
+      ];
+      const choice = await this.sidebar.pick(options, {
+        title: 'Archive or restore project records',
+      });
+      if (choice)
+        await store.archive(
+          state.revision,
+          'Local user',
+          choice.kind,
+          choice.id,
+          choice.restore,
+          active,
+        );
     } else {
       const result = await this.sidebar.ask({
         title: 'Record project decision',
@@ -1317,9 +1426,11 @@ class Controller {
   }
 
   async editNotes() {
-    const roots = this.router?.all() || [];
+    if (!vscode.workspace.isTrusted || this.joined) throw Error('Project notes unavailable');
+    await this.refreshOfflineProjects();
+    const roots = this.router?.all() || this.offlineProjects;
     if (!roots.length) {
-      this.notice = 'Connect to select project notes.';
+      this.notice = 'Open a trusted workspace to edit project notes.';
       this.render();
       return;
     }
@@ -1528,29 +1639,6 @@ class Controller {
     this.notice = 'Connection settings saved.';
     this.render();
     if (result.connectNow) await this.connect();
-  }
-  /** Reject stale drafts and persist defaults separately from the workspace-wide shell rule. Existing grants are not overwritten. */
-  private async savePermissionState(base: PermissionState, next: PermissionState) {
-    if (this.busy || this.shutdown || this.reconnectAbort)
-      throw Error('Wait for the connection operation to finish');
-    if (base.shell !== this.shellPermission || groups.some((g) => base.rules[g] !== this.rules[g]))
-      throw Error('Permissions changed. Reset the draft and try again.');
-    const preset =
-      Object.keys(presets).find((name) =>
-        groups.every((g) => presets[name as Preset][g] === next.rules[g]),
-      ) || 'Custom';
-    if (next.shell !== this.shellPermission) {
-      await this.context.workspaceState.update('shellPermission', next.shell);
-      this.shellPermission = next.shell;
-    }
-    await this.context.workspaceState.update('rules', next.rules);
-    this.rules = { ...next.rules };
-    await this.context.workspaceState.update('preset', preset);
-    this.preset = preset;
-    this.notice =
-      'Permissions saved. Shell policy applies to all agents; preset rules apply to new agents.';
-    this.error = '';
-    this.render();
   }
   async permissions() {
     await this.sidebar.navigate('Access');
@@ -2130,7 +2218,7 @@ class Controller {
       (kind === 'editor'
         ? editorServices(workspace)
         : { beforeWrite: async (target: string) => rejectDirty(target) });
-    const registry = new Registry({
+    const registry: Registry = new Registry({
       workspace,
       jobs: this.jobs,
       ...editor,
@@ -2152,7 +2240,16 @@ class Controller {
         const detail =
           workspace.root +
           '\n' +
-          JSON.stringify(args, null, 2) +
+          JSON.stringify(
+            op === 'checkpoint.restore'
+              ? {
+                  ...(args as object),
+                  files: registry.checkpointDetails(a, (args as { id: string }).id),
+                }
+              : args,
+            null,
+            2,
+          ) +
           (op.startsWith('command.') ||
           op.startsWith('git.') ||
           [
@@ -2175,10 +2272,16 @@ class Controller {
           () => router.isActive(a),
           signal,
           120000,
-          kind === 'editor' && previewableEdits.has(op)
-            ? () =>
-                showEditPreview(workspace, op, args, () => router.isActive(a) && !signal?.aborted)
-            : undefined,
+          kind === 'editor' && op === 'checkpoint.restore'
+            ? async () =>
+                showPreparedPreview(
+                  await registry.prepareCheckpointPreview(a, (args as { id: string }).id),
+                  () => router.isActive(a) && !signal?.aborted,
+                )
+            : kind === 'editor' && previewableEdits.has(op)
+              ? () =>
+                  showEditPreview(workspace, op, args, () => router.isActive(a) && !signal?.aborted)
+              : undefined,
         );
       },
       rememberApproval: async (a, op, signal) => {
@@ -3137,6 +3240,7 @@ export async function activate(context: vscode.ExtensionContext) {
   registerEditPreview(context);
   controller = new Controller(context);
   await controller.initializeOAuth();
+  await controller.initializeLocalProjects();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
@@ -3152,6 +3256,7 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('devbridge.joinGateway', () => controller?.joinGateway()),
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       void controller?.foldersChanged(event);
+      void controller?.initializeLocalProjects();
     }),
   );
 }

@@ -136,6 +136,7 @@ export interface Summary {
     decisions?: { id: string; title: string; reason: string; time: number }[];
     taskCount?: number;
     decisionCount?: number;
+    archivedCount?: number;
   }[];
   accessModel?: AccessModel;
   records?: ActivityRecord[];
@@ -183,6 +184,7 @@ export const actions = [
   'projectMemory',
   'projectTask',
   'projectDecision',
+  'projectArchive',
   'savedAudit',
   'resetWorkspace',
   'setupWizard',
@@ -238,13 +240,6 @@ export const inbound = z.discriminatedUnion('type', [
           access: z.enum(['allow', 'block']).optional(),
         })
         .strict(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('savePermissions'),
-      base: permissionStateSchema,
-      next: permissionStateSchema,
     })
     .strict(),
   z

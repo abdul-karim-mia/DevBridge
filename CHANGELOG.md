@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased — Developer intelligence and project collaboration
+## Unreleased — Stabilization and developer collaboration
+
+- Validate Git path selections against tracked history and apply strictest compound-operation permissions in Access and execution.
+- Add confirmation for broad unattended permissions and consolidate the permission editor.
+- Harden OAuth request budgets and unused registration cleanup, serialize credential writes, and preserve old stored grants.
+- Improve Linux process identity, Windows runtime probes and cleanup, mixed line endings, subprocess cancellation, stream-specific logs and checkpoint previews.
+- Add offline project memory, task/decision archive and restore, shared retention budgets and metadata-only defaults.
+- Update the package verification allowlist and remediate development dependency advisories.
+
+### Developer intelligence and project collaboration
 
 - Add project/runtime detection, approved project commands, active editor context and expanded Git inspection.
 - Add owner-scoped managed server discovery, listener verification and bounded local HTTP testing.

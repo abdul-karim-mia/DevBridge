@@ -163,6 +163,22 @@ export function bulkPatch(
 export function common<T extends string>(values: T[]): T | 'mixed' {
   return values.length && values.every((v) => v === values[0]) ? values[0] : 'mixed';
 }
+export const operationDependencies: Record<string, string[]> = {
+  'file.editMany': ['file.replaceMany'],
+  'file.editLines': ['file.replaceMany'],
+  'file.patch': ['file.replaceMany'],
+  'checkpoint.restore': ['file.replaceMany'],
+  'server.stop': ['job.stop'],
+};
+/** A compound operation cannot weaken its underlying operation's policy. */
+export function withDependencies(
+  id: string,
+  own: Decision,
+  lookup: (id: string) => Decision,
+): Decision {
+  const rules = [own, ...(operationDependencies[id] || []).map(lookup)];
+  return rules.includes('block') ? 'block' : rules.includes('ask') ? 'ask' : 'allow';
+}
 export function effectiveRule(
   op: AccessOperation,
   rule: OperationRule,

@@ -10,7 +10,6 @@ import {
   Values,
   Action,
   TargetAction,
-  PermissionState,
   inbound,
   validateForm,
 } from './protocol';
@@ -46,12 +45,6 @@ export class Sidebar implements vscode.WebviewViewProvider {
     private onTarget: (action: TargetAction, id: string) => Promise<unknown> | unknown = () => {},
     private inspectDetail: (kind: 'trace' | 'job', id: string | number) => unknown = () =>
       undefined,
-    private savePermissions: (
-      base: PermissionState,
-      next: PermissionState,
-    ) => Promise<void> = async () => {
-      throw Error('Permission editor unavailable');
-    },
     private saveAccess: (
       revision: string,
       scope: string,
@@ -147,11 +140,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
       this.update();
       return;
     }
-    if (
-      msg.type === 'savePermissions' ||
-      msg.type === 'saveAccess' ||
-      msg.type === 'copyInspection'
-    ) {
+    if (msg.type === 'saveAccess' || msg.type === 'copyInspection') {
       if (!this.visible || this.pending || this.running) {
         void this.view?.webview.postMessage({
           type: 'uiError',
@@ -165,9 +154,6 @@ export class Sidebar implements vscode.WebviewViewProvider {
         if (msg.type === 'saveAccess') {
           await this.saveAccess(msg.revision, msg.scope, msg.root, msg.patch);
           void this.view?.webview.postMessage({ type: 'accessSaved' });
-        } else if (msg.type === 'savePermissions') {
-          await this.savePermissions(msg.base, msg.next);
-          void this.view?.webview.postMessage({ type: 'permissionsSaved' });
         } else {
           const value = this.inspectDetail(msg.kind === 'job' ? 'job' : 'trace', msg.id) as
             { text?: string; request?: { text: string }; response?: { text: string } } | undefined;

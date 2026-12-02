@@ -8,6 +8,7 @@ exports.run = async () => {
   const commands = await vscode.commands.getCommands(true);
   for (const command of [
     'devbridge.connect',
+    'devbridge.openControlCenter',
     'devbridge.restart',
     'devbridge.disconnect',
     'devbridge.permissions',
@@ -18,6 +19,8 @@ exports.run = async () => {
   ])
     assert.ok(commands.includes(command));
   await vscode.commands.executeCommand('workbench.view.extension.devbridge');
+  await vscode.commands.executeCommand('devbridge.permissions');
+  await vscode.commands.executeCommand('devbridge.openControlCenter');
   const clipboard = await vscode.env.clipboard.readText();
   let endpoint;
   try {

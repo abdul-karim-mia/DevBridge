@@ -69,6 +69,12 @@ export async function showEditPreview(
         ),
       );
   }
+  return showPreparedPreview(prepared, active);
+}
+export async function showPreparedPreview(
+  prepared: Awaited<ReturnType<Workspace['prepareContent']>>[],
+  active: () => boolean,
+) {
   if (prepared.reduce((n, f) => n + f.original.length + Buffer.byteLength(f.result), 0) > 8_000_000)
     throw Error('Preview exceeds size limit');
   for (const f of prepared) {

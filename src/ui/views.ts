@@ -1,6 +1,5 @@
 import { activityView, type ActivityViewState } from './activity-view';
 import type { Summary, AgentCard } from './protocol';
-import { permissionEditor, type PermissionEditor } from './permissions-view';
 import { accessEditor, type AccessEditor } from './access-view';
 import {
   el,
@@ -30,7 +29,6 @@ type Context = {
   query: string;
   filter: (value: string) => void;
   activity: ActivityViewState;
-  permissions: PermissionEditor;
   access: AccessEditor;
   openAccess: (id: string) => void;
   expandedAgents: Set<string>;
@@ -358,7 +356,7 @@ function access(c: Context) {
     ),
   );
   root.append(ws);
-  root.append(s.accessModel ? accessEditor(s, c.access) : permissionEditor(s, c.permissions));
+  root.append(accessEditor(s, c.access));
   return root;
 }
 function project(c: Context) {
@@ -368,7 +366,7 @@ function project(c: Context) {
     pageTitle('Project', 'Shared workspace memory and agent handoffs.', 'Developer intelligence'),
   );
   if (!s.projects?.length) {
-    root.append(empty('Connect a workspace to view project memory.'));
+    root.append(empty('Open a trusted workspace to view project memory.'));
     return root;
   }
   const actions = section('Manage project');
@@ -381,6 +379,12 @@ function project(c: Context) {
     ),
     nav('Tasks', 'Create or update shared tasks', () => c.send('projectTask'), s.busy),
     nav('Decisions', 'Record architecture decisions', () => c.send('projectDecision'), s.busy),
+    nav(
+      'Archive',
+      'Archive or restore tasks and decisions',
+      () => c.send('projectArchive'),
+      s.busy,
+    ),
     nav('Legacy notes', 'Existing free-form project notes', () => c.send('notes'), s.busy),
   );
   root.append(actions);
@@ -395,6 +399,7 @@ function project(c: Context) {
       detail('Revision', String(p.revision || 0)),
       detail('Tasks', String(p.taskCount || 0)),
       detail('Decisions', String(p.decisionCount || 0)),
+      detail('Archived', String(p.archivedCount || 0)),
     );
     for (const [label, value] of [
       ['Summary', p.summary],

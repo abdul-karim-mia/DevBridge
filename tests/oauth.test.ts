@@ -597,3 +597,37 @@ test('redirect validation fails closed', () => {
     false,
   );
 });
+
+test('concurrent refresh reuse fails closed', async () =>
+  fixture(async (f) => {
+    const reg = f.arm('claude', 'manual', redirect)!;
+    const a = await f.authorize(reg.clientId, redirect);
+    const first = await f.form({
+      grant_type: 'authorization_code',
+      client_id: reg.clientId,
+      redirect_uri: redirect,
+      code: a.code,
+      code_verifier: a.verifier,
+    });
+    assert.equal(first.status, 200);
+    const tokens = await first.json();
+    const request = {
+      grant_type: 'refresh_token',
+      client_id: reg.clientId,
+      refresh_token: tokens.refresh_token,
+    };
+    const responses = await Promise.all([f.form(request), f.form(request)]);
+    assert.ok(responses.some((r) => r.status === 400));
+    for (const response of responses)
+      if (response.ok) {
+        const data = await response.json();
+        assert.equal(f.oauth.authenticate(data.access_token), undefined);
+      }
+    assert.equal(f.oauth.authenticate(tokens.access_token), undefined);
+  }));
+test('OAuth rate limits are bounded and do not consume discovery budget', async () =>
+  fixture(async (f) => {
+    for (let i = 0; i < 60; i++) assert.equal((await f.register(redirect)).status, 403);
+    assert.equal((await f.register(redirect)).status, 429);
+    assert.equal((await fetch(f.base + '/.well-known/oauth-authorization-server')).status, 200);
+  }));

@@ -25,6 +25,7 @@ export class SavedAudit {
   private records: AuditEntry[];
   private dirty = false;
   private writing?: Promise<void>;
+  private timer?: ReturnType<typeof setTimeout>;
   constructor(
     initial: unknown,
     private save: (entries: AuditEntry[]) => Promise<void>,
@@ -43,17 +44,33 @@ export class SavedAudit {
   record(value: AuditEntry) {
     const entry = recordSchema.safeParse(value);
     if (!entry.success) return;
-    this.records = [...this.records.slice(-999), entry.data];
+    this.records.push(entry.data);
+    if (this.records.length > 1000) this.records.shift();
     this.dirty = true;
-    void this.flush().catch(() => this.failed());
+    if (!this.timer && !this.writing) {
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        void this.flush().catch(() => this.failed());
+      }, 250);
+      this.timer.unref?.();
+    }
   }
   flush() {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+    }
     if (!this.writing)
       this.writing = Promise.resolve()
         .then(async () => {
           while (this.dirty) {
             this.dirty = false;
-            await this.save(this.records.map((r) => ({ ...r })));
+            try {
+              await this.save(this.records.map((r) => ({ ...r })));
+            } catch (e) {
+              this.dirty = true;
+              throw e;
+            }
           }
         })
         .finally(() => {

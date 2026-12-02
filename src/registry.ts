@@ -1,11 +1,10 @@
 /** Operation catalog and permission enforcement. Validate inputs and recheck agent scope before performing side effects. */
 import { z } from 'zod';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { stat } from 'node:fs/promises';
-import { Agent, Decision, Group, redact, type ScopedAgent } from './policy';
+import { Agent, Decision, Group, redact, sensitive, type ScopedAgent } from './policy';
+import * as nodePath from 'node:path';
 import type { ApprovalDecision } from './core/approvals';
-import { effectiveRule } from './core/access-model';
+import { effectiveRule, withDependencies, operationDependencies } from './core/access-model';
 import { Workspace } from './workspace';
 import { Jobs } from './jobs';
 import { Locks } from './locks';
@@ -19,7 +18,6 @@ import {
   decisionPatch,
   revisionSchema,
 } from './core/project-memory';
-const exec = promisify(execFile);
 const path = z.string().min(1).max(1024);
 const line = z.number().int().min(1).max(1000000);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -66,13 +64,32 @@ interface Operation {
 }
 export class Registry {
   private operations = new Map<string, Operation>();
-  private results = new Results();
-  private checkpoints = new Checkpoints();
+  private results: Results;
+  private checkpoints: Checkpoints;
   private locks = new Locks();
   private repoKey: string;
-  clearResults(owner?: string) {
+  clearResults(owner?: string, keepCheckpoints = false) {
     this.results.clear(owner);
-    this.checkpoints.clear(owner);
+    if (!keepCheckpoints) this.checkpoints.clear(owner);
+  }
+  checkpointDetails(agent: Agent, id: string) {
+    const cp = this.checkpoints.get(agent.id, id);
+    return cp.changes.map((f) => ({
+      path: f.path,
+      beforeHash: f.beforeHash,
+      afterHash: f.afterHash,
+    }));
+  }
+  async prepareCheckpointPreview(agent: Agent, id: string) {
+    const op = this.operations.get('checkpoint.restore')!;
+    if (!this.host.active(agent) || this.decision(agent, 'checkpoint.restore', op) === 'block')
+      throw Error('Checkpoint unavailable');
+    const cp = this.checkpoints.get(agent.id, id);
+    return Promise.all(
+      cp.changes.map((f) =>
+        this.host.workspace.prepareContent(f.path, f.afterHash, () => f.before),
+      ),
+    );
   }
   format(agent: Agent, id: string, value: unknown, max: number) {
     return id === 'result.read'
@@ -82,7 +99,10 @@ export class Registry {
   constructor(private host: Host) {
     const w = host.workspace,
       j = host.jobs;
+    const exec = j.execute.bind(j);
     this.repoKey = 'git:' + w.root;
+    this.results = new Results(j.retention);
+    this.checkpoints = new Checkpoints(j.retention);
     const add = <T extends z.ZodType>(
       id: string,
       category: Category,
@@ -176,6 +196,7 @@ export class Registry {
           await host.projectSet!(redact(a.notes));
           return { updated: true };
         },
+        host.forceWriteApproval,
       );
     }
     if (host.memory) {
@@ -232,6 +253,30 @@ export class Registry {
             a.revision,
             agent.name,
             a.decision,
+            () => host.active(agent) && !signal?.aborted,
+          ),
+        host.forceWriteApproval,
+      );
+      add(
+        'project.archive',
+        'edit',
+        'Archive or restore a project task or decision at an expected revision.',
+        'edit',
+        z
+          .object({
+            revision: revisionSchema,
+            kind: z.enum(['task', 'decision']),
+            id: z.string().uuid(),
+            restore: z.boolean().default(false),
+          })
+          .strict(),
+        (a, agent, signal) =>
+          memory.archive(
+            a.revision,
+            agent.name,
+            a.kind,
+            a.id,
+            a.restore,
             () => host.active(agent) && !signal?.aborted,
           ),
         host.forceWriteApproval,
@@ -690,7 +735,7 @@ export class Registry {
       'Report host OS, architecture and installed runtime versions (runs bounded version probes; review by default).',
       'execute',
       empty,
-      () => runtimeInfo(),
+      (_a, _agent, signal) => runtimeInfo(signal, j.commandEnvironment()),
       true,
     );
     add(
@@ -882,8 +927,14 @@ export class Registry {
       'process',
       'Read a bounded output segment from your job.',
       'execute',
-      z.object({ id: z.string().uuid(), offset: z.number().int().min(0).default(0) }).strict(),
-      (a, agent) => j.output(agent.id, a.id, a.offset),
+      z
+        .object({
+          id: z.string().uuid(),
+          offset: z.number().int().min(0).default(0),
+          stream: z.enum(['combined', 'stdout', 'stderr']).default('combined'),
+        })
+        .strict(),
+      (a, agent) => j.output(agent.id, a.id, a.offset, a.stream),
     );
     add(
       'job.input',
@@ -926,8 +977,11 @@ export class Registry {
           async (a) => host.intelligence!(kind, await w.resolve(a.path), a.line, a.column),
         );
     const gitOptions = { cwd: w.root, timeout: 10000, maxBuffer: 128000, windowsHide: true };
-    const ensureGit = async () => {
-      const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], gitOptions);
+    const ensureGit = async (signal?: AbortSignal) => {
+      const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], {
+        ...gitOptions,
+        signal,
+      });
       const resolved = await Workspace.open(stdout.trim());
       if (
         process.platform === 'win32'
@@ -936,8 +990,8 @@ export class Registry {
       )
         throw Error('Open the repository root to use Git');
     };
-    const git = async (args: string[]) => {
-      await ensureGit();
+    const git = async (args: string[], signal?: AbortSignal) => {
+      await ensureGit(signal);
       const result = await exec(
         'git',
         [
@@ -948,12 +1002,70 @@ export class Registry {
           'core.hooksPath=/dev/null',
           ...args,
         ],
-        { cwd: w.root, timeout: 15000, maxBuffer: 2_000_000, windowsHide: true },
+        { cwd: w.root, timeout: 15000, maxBuffer: 2_000_000, windowsHide: true, signal },
       );
       return { output: result.stdout };
     };
-    add('git.status', 'inspect', 'Inspect Git working tree and branch.', 'read', empty, () =>
-      git(['status', '--short', '--branch']),
+    const explicitGitFiles = async (files: string[], signal?: AbortSignal) => {
+      await ensureGit(signal);
+      const normalized: string[] = [];
+      for (const file of files) {
+        const target = await w.resolve(file, true, true);
+        const rel = nodePath.relative(w.root, target).split(nodePath.sep).join('/');
+        if (!rel || sensitive(rel)) throw Error('Use explicit non-sensitive files');
+        try {
+          if (!(await stat(target)).isFile()) throw Error('Use explicit files');
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+        }
+        normalized.push(rel);
+      }
+      const allowed = new Set(normalized);
+      const listed = (
+        await git(['--literal-pathspecs', 'ls-files', '-z', '--', ...normalized], signal)
+      ).output
+        .split('\0')
+        .filter(Boolean);
+      const exists = await exec('git', ['rev-parse', '--verify', 'HEAD'], {
+        ...gitOptions,
+        signal,
+      }).then(
+        () => true,
+        (e) => {
+          if (e.code === 128) return false;
+          throw e;
+        },
+      );
+      const head = exists
+        ? (
+            await git(
+              [
+                '--literal-pathspecs',
+                'ls-tree',
+                '-r',
+                '--name-only',
+                '-z',
+                'HEAD',
+                '--',
+                ...normalized,
+              ],
+              signal,
+            )
+          ).output
+            .split('\0')
+            .filter(Boolean)
+        : [];
+      if ([...listed, ...head].some((p) => !allowed.has(p) || sensitive(p)))
+        throw Error('Use explicit non-sensitive files');
+      return [...allowed];
+    };
+    add(
+      'git.status',
+      'inspect',
+      'Inspect Git working tree and branch.',
+      'read',
+      empty,
+      (_a, _agent, signal) => git(['status', '--short', '--branch'], signal),
     );
     add(
       'git.branch',
@@ -961,7 +1073,7 @@ export class Registry {
       'Read current Git branch and upstream tracking status.',
       'read',
       empty,
-      () => git(['status', '--short', '--branch']),
+      (_a, _agent, signal) => git(['status', '--short', '--branch'], signal),
     );
     add(
       'git.show',
@@ -969,7 +1081,8 @@ export class Registry {
       'Show commit metadata (not file contents) for a commit SHA.',
       'read',
       z.object({ commit: z.string().regex(/^[a-f0-9]{7,64}$/i) }).strict(),
-      (a) => git(['show', '--no-patch', '--no-notes', '--format=fuller', a.commit]),
+      (a, _agent, signal) =>
+        git(['show', '--no-patch', '--no-notes', '--format=fuller', a.commit], signal),
     );
     add(
       'git.log',
@@ -977,7 +1090,7 @@ export class Registry {
       'Read recent Git commit summaries.',
       'read',
       z.object({ count: z.number().int().min(1).max(50).default(10) }).strict(),
-      (a) => git(['log', '--oneline', '-n', String(a.count)]),
+      (a, _agent, signal) => git(['log', '--oneline', '-n', String(a.count)], signal),
     );
     add(
       'git.diff',
@@ -987,24 +1100,21 @@ export class Registry {
       z
         .object({ paths: z.array(path).min(1).max(20), staged: z.boolean().default(false) })
         .strict(),
-      async (a) => {
-        for (const f of a.paths) {
-          const target = await w.resolve(f, true, true);
-          try {
-            if (!(await stat(target)).isFile()) throw Error('Use explicit files');
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-          }
-        }
-        return git([
-          '--literal-pathspecs',
-          'diff',
-          '--no-ext-diff',
-          '--no-textconv',
-          ...(a.staged ? ['--cached'] : []),
-          '--',
-          ...a.paths,
-        ]);
+      async (a, _agent, signal) => {
+        const paths = await explicitGitFiles(a.paths, signal);
+        return git(
+          [
+            '--literal-pathspecs',
+            'diff',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--no-renames',
+            ...(a.staged ? ['--cached'] : []),
+            '--',
+            ...paths,
+          ],
+          signal,
+        );
       },
     );
     add(
@@ -1015,16 +1125,9 @@ export class Registry {
       z
         .object({ paths: z.array(path).min(1).max(100), message: z.string().min(1).max(500) })
         .strict(),
-      async (a, agent) => {
-        await ensureGit();
-        for (const file of a.paths) {
-          const target = await w.resolve(file, true, true);
-          try {
-            if (!(await stat(target)).isFile()) throw Error('Commit requires explicit file paths');
-          } catch (e) {
-            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-          }
-        }
+      async (a, agent, signal) => {
+        await ensureGit(signal);
+        const paths = await explicitGitFiles(a.paths, signal);
         if (!host.active(agent)) throw Error('Session revoked');
         const options = { cwd: w.root, timeout: 20000, maxBuffer: 512000, windowsHide: true };
         // Existing tracked paths need no git add. New paths need intent-to-add only.
@@ -1038,7 +1141,8 @@ export class Registry {
             )
           ).stdout;
         try {
-          for (const file of new Set(a.paths)) {
+          for (const file of new Set(paths)) {
+            signal?.throwIfAborted();
             if (!host.active(agent)) throw Error('Session revoked');
             if (await indexEntry(file)) continue;
             await exec(
@@ -1049,10 +1153,11 @@ export class Registry {
             intent.set(file, await indexEntry(file));
           }
           if (!host.active(agent)) throw Error('Session revoked');
+          signal?.throwIfAborted();
           const result = await exec(
             'git',
-            ['--literal-pathspecs', 'commit', '--only', '-m', a.message, '--', ...a.paths],
-            options,
+            ['--literal-pathspecs', 'commit', '--only', '-m', a.message, '--', ...paths],
+            { ...options, signal },
           );
           return { output: result.stdout };
         } catch (e) {
@@ -1083,8 +1188,8 @@ export class Registry {
       'Push the current branch to its configured upstream.',
       'external',
       empty,
-      async (_, agent) => {
-        await ensureGit();
+      async (_, agent, signal) => {
+        await ensureGit(signal);
         if (!host.active(agent)) throw Error('Session revoked');
         return j.start(agent.id, 'git', ['push'], w.root, 120000, this.repoKey);
       },
@@ -1134,21 +1239,28 @@ export class Registry {
   }
   /** Apply hard group blocks first, then overrides and mandatory review. A separate shell policy cannot be weakened by an Allow override. */
   private decision(agent: Agent, id: string, op: Operation): Decision {
-    return effectiveRule(
-      {
-        id,
-        tool: op.category,
-        group: op.group,
-        forceAsk: !!op.forceAsk,
-        lockedReview: this.lockedReview(op),
-        description: op.description,
+    return withDependencies(
+      id,
+      effectiveRule(
+        {
+          id,
+          tool: op.category,
+          group: op.group,
+          forceAsk: !!op.forceAsk,
+          lockedReview: this.lockedReview(op),
+          description: op.description,
+        },
+        agent.overrides?.[id] ?? 'inherit',
+        agent.rules[op.group],
+        this.host.shellPermission?.() ?? 'ask',
+        agent.toolRules?.[op.category] ?? 'inherit',
+        (agent as ScopedAgent).scope?.grant.rememberedPush === true,
+        (agent as ScopedAgent).scope?.grant.reviewAllows?.includes(id) === true,
+      ),
+      (dep) => {
+        const underlying = this.operations.get(dep);
+        return underlying ? this.decision(agent, dep, underlying) : 'block';
       },
-      agent.overrides?.[id] ?? 'inherit',
-      agent.rules[op.group],
-      this.host.shellPermission?.() ?? 'ask',
-      agent.toolRules?.[op.category] ?? 'inherit',
-      (agent as ScopedAgent).scope?.grant.rememberedPush === true,
-      (agent as ScopedAgent).scope?.grant.reviewAllows?.includes(id) === true,
     );
   }
   /** Expose only currently available operations; detailed schemas are returned on demand. */
@@ -1179,6 +1291,14 @@ export class Registry {
       const decision = this.decision(agent, id, op);
       if (decision === 'block') throw Error('Blocked by local permission policy');
       const parsed = op.schema.parse(args);
+      // Arbitrary executables are not sandboxed. Direct invocation of common shell interpreters must use the dedicated shell operation.
+      if (
+        id === 'command.run' &&
+        /^(?:cmd|powershell|pwsh|sh|bash|dash|zsh|fish|ksh|csh|tcsh)(?:\.exe|\.cmd|\.bat)?$/i.test(
+          nodePath.basename(String((parsed as { executable: string }).executable)),
+        )
+      )
+        throw Error('Use command.shell for shell interpreters');
       const jobControl =
         id.startsWith('job.') &&
         !op.forceAsk &&
@@ -1189,6 +1309,9 @@ export class Registry {
         const rememberable =
           !!this.host.rememberApproval &&
           !this.lockedReview(op) &&
+          (operationDependencies[id] || []).every(
+            (dep) => this.decision(agent, dep, this.operations.get(dep)!) === 'allow',
+          ) &&
           (id !== 'command.shell' || this.host.shellPermission?.() === 'allow');
         const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
         if (!approval || (approval === 'always' && !rememberable)) throw Error('Permission denied');

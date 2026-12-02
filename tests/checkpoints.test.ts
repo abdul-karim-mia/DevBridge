@@ -13,6 +13,7 @@ test('strict patch hunks verify positions and context, preserve CRLF', () => {
     applyHunks('a\r\nb\r\nc\r\n', '@@ -2,1 +2,2 @@\n-b\n+B\n+D'),
     'a\r\nB\r\nD\r\nc\r\n',
   );
+  assert.equal(applyHunks('a\r\nb\nc\r\nd', '@@ -2 +2 @@\n-b\n+B'), 'a\r\nB\nc\r\nd');
   assert.throws(() => applyHunks('a\nb\n', '@@ -2 +2 @@\n-x\n+y'), /context/);
   assert.throws(() => applyHunks('a\n', '@@ -1 +5 @@\n-a\n+b'), /position/);
   assert.throws(() => applyHunks('a\n', '*** Delete File: a'), /header/);

@@ -224,6 +224,35 @@ function domainIdentity(p: UnixProcess, domain: string): DomainProcess | undefin
   return { pid: p.pid, birth: p.birth, domain, port: Number(port), marked: !!tunnelIdentity(p) };
 }
 async function unixCandidates() {
+  // Node 24 and other executables may change their Linux comm/thread name.
+  // Use the kernel executable link, not the mutable process display name.
+  if (process.platform === 'linux') {
+    const entries = (await fs.readdir('/proc')).filter((x) => /^\d+$/.test(x));
+    if (entries.length > 8192) throw Error('Too many processes; inspect manually');
+    const found: UnixProcess[] = [];
+    for (let i = 0; i < entries.length; i += 32) {
+      const batch = await Promise.all(
+        entries.slice(i, i + 32).map(async (entry) => {
+          const root = '/proc/' + entry;
+          try {
+            if ((await fs.stat(root)).uid !== process.getuid?.()) return;
+            if (path.basename(await fs.readlink(root + '/exe')) !== 'ngrok') return;
+            return unixProcess(Number(entry));
+          } catch (e) {
+            if (
+              missingProcess(e) ||
+              ['EACCES', 'EPERM'].includes((e as NodeJS.ErrnoException).code || '')
+            )
+              return;
+            throw e;
+          }
+        }),
+      );
+      for (const p of batch) if (p) found.push(p);
+      if (found.length > 128) throw Error('Too many ngrok processes; inspect manually');
+    }
+    return found;
+  }
   const { stdout } = await exec('/bin/ps', ['-axww', '-o', 'pid=', '-o', 'comm='], {
     timeout: 8000,
     maxBuffer: 2000000,
