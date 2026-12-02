@@ -16,3 +16,6 @@ PRODUCT_SPEC.md
 .prettierignore
 .prettierrc.json
 SHA256SUMS.txt
+
+# Standalone product website; not part of the VSIX.
+web/**

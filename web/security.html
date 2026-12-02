@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="Understand DevBridge workspace access, Allow Ask Deny rules, shell execution, credential rotation, session logs and the limits of local MCP security."
+    />
+    <meta name="theme-color" content="#111819" />
+    <title>DevBridge Security | MCP Permissions, Credentials & Privacy</title>
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <script>
+      (() => {
+        const r = document.documentElement;
+        r.classList.add('js');
+        let t;
+        try {
+          t = localStorage.getItem('devbridge-site-theme');
+        } catch {}
+        r.dataset.theme =
+          t === 'light' || t === 'dark'
+            ? t
+            : matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark';
+      })();
+    </script>
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap nav-wrap">
+        <a class="brand" href="index.html"
+          ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge<span
+            >.</span
+          ></a
+        ><button class="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false">
+          Menu ☰
+        </button>
+        <nav id="navigation" aria-label="Main navigation">
+          <a href="index.html">Overview</a><a href="features.html">Features</a
+          ><a href="tools.html">Tools</a><a href="guide.html">Setup</a
+          ><a href="security.html" aria-current="page">Security</a
+          ><a href="download.html">Download</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="intro wrap">
+        <span class="eyebrow">TRUST / SECURITY MODEL</span>
+        <h1>Access is granted, not assumed.</h1>
+        <p class="lead">Understand the local operator's controls and their limits.</p>
+      </header>
+      <section class="section wrap">
+        <div class="section-head">
+          <span class="eyebrow">01 / PERMISSIONS</span>
+          <h2>Choose what an agent can do.</h2>
+        </div>
+        <div class="permission-table">
+          <article>
+            <span class="rule-tag allow">Allow</span>
+            <p>
+              An operation may proceed without a new review, subject to its other policy checks.
+            </p>
+          </article>
+          <article>
+            <span class="rule-tag ask">Ask</span>
+            <p>The local operator reviews the request inside the sidebar.</p>
+          </article>
+          <article>
+            <span class="rule-tag deny">Deny</span>
+            <p>The operation is blocked. Hard group blocks take precedence.</p>
+          </article>
+        </div>
+        <p>
+          Default rules apply to new agents. Existing agents retain separate workspace grants. The
+          workspace-wide Shell rule is independent of presets; an Allow override cannot weaken its
+          Ask or Deny setting. Explicit commands and Git mutations require mandatory review.
+        </p>
+      </section>
+      <section class="section wrap">
+        <div class="section-head">
+          <span class="eyebrow">02 / CREDENTIALS</span>
+          <h2>Manage the lifetime of access.</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature">
+            <img class="icon" src="assets/key.svg" alt="" width="24" height="24" />
+            <h3>Digest-based records</h3>
+            <p>
+              Raw issued credentials are copied to the clipboard. Saved records use credential
+              digests.
+            </p>
+          </article>
+          <article class="feature">
+            <img class="icon" src="assets/clock.svg" alt="" width="24" height="24" />
+            <h3>Expiration</h3>
+            <p>
+              Use timed or explicitly permanent credentials. Pause or revoke access when no longer
+              needed.
+            </p>
+          </article>
+          <article class="feature">
+            <img class="icon" src="assets/lock.svg" alt="" width="24" height="24" />
+            <h3>Scope checks</h3>
+            <p>Operations are checked against current root grants and registration generations.</p>
+          </article>
+          <article class="feature">
+            <img class="icon" src="assets/Activity.svg" alt="" width="24" height="24" />
+            <h3>Bounded inspection</h3>
+            <p>
+              Activity payloads stay in session memory and can be disabled or cleared. Redaction is
+              best effort.
+            </p>
+          </article>
+        </div>
+      </section>
+      <section class="section wrap">
+        <div class="section-head">
+          <span class="eyebrow">03 / BOUNDARIES</span>
+          <h2>Know what DevBridge does not protect.</h2>
+        </div>
+        <div class="note warning">
+          <h3>Not an OS sandbox</h3>
+          <p>
+            Shell scripts and other commands run with your local OS privileges. They may access
+            files, networks and credentials outside the workspace. Use Allow only with trusted
+            agents and projects.
+          </p>
+        </div>
+        <div class="text-columns">
+          <div>
+            <h3>External processing</h3>
+            <p>
+              Tunnel providers and AI clients can process traffic they receive. Private URL
+              credentials can appear in external logs. Use bearer configuration where supported and
+              rotate exposed credentials.
+            </p>
+          </div>
+          <div>
+            <h3>Best-effort protections</h3>
+            <p>
+              Path checks, version checks, redaction and rollback reduce risk but cannot detect
+              every secret, prevent every external race or guarantee atomic changes across files.
+            </p>
+          </div>
+        </div>
+        <p>
+          Read the full
+          <a href="https://github.com/abdul-karim-mia/DevBridge/blob/main/SECURITY.md"
+            >security policy</a
+          >. Report vulnerabilities privately through GitHub security reporting when available.
+        </p>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap footer-grid">
+        <div>
+          <a class="brand" href="index.html"
+            ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge.</a
+          >
+          <p>Open-source MCP access to your local development workspace.</p>
+          <span class="eyebrow">MIT LICENSE / LOCAL-FIRST</span
+          ><a href="THIRD_PARTY_NOTICES.md">Artwork licenses</a>
+        </div>
+        <div>
+          <h2>Explore</h2>
+          <a href="features.html">Features</a><a href="tools.html">Tools</a
+          ><a href="guide.html">Setup</a><a href="security.html">Security</a
+          ><a href="download.html">Download</a>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <a href="https://github.com/abdul-karim-mia/DevBridge">Source code</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/releases">Releases</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/issues">Report an issue</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/blob/main/CONTRIBUTING.md"
+            >Contributing</a
+          >
+        </div>
+      </div>
+      <div class="wrap footer-bottom">
+        <span>DevBridge · Community project</span
+        ><span>Client and provider marks belong to their respective owners.</span>
+      </div>
+    </footer>
+  </body>
+</html>

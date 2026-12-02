@@ -38,3 +38,6 @@ secrets.json
 
 # Generated release checksum
 SHA256SUMS.txt
+
+# Local Vercel project settings
+.vercel/

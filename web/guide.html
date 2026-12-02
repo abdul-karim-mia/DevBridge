@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="Install DevBridge from VSIX, configure localhost, ngrok or Cloudflare, set permissions and connect a compatible MCP client to your VS Code workspace."
+    />
+    <meta name="theme-color" content="#111819" />
+    <title>DevBridge Setup Guide | Connect AI to VS Code via MCP</title>
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <script>
+      (() => {
+        const r = document.documentElement;
+        r.classList.add('js');
+        let t;
+        try {
+          t = localStorage.getItem('devbridge-site-theme');
+        } catch {}
+        r.dataset.theme =
+          t === 'light' || t === 'dark'
+            ? t
+            : matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark';
+      })();
+    </script>
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap nav-wrap">
+        <a class="brand" href="index.html"
+          ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge<span
+            >.</span
+          ></a
+        ><button class="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false">
+          Menu ☰
+        </button>
+        <nav id="navigation" aria-label="Main navigation">
+          <a href="index.html">Overview</a><a href="features.html">Features</a
+          ><a href="tools.html">Tools</a><a href="guide.html" aria-current="page">Setup</a
+          ><a href="security.html">Security</a><a href="download.html">Download</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="intro wrap">
+        <span class="eyebrow">DOCUMENTATION / GETTING STARTED</span>
+        <h1>From VSIX to connected agent.</h1>
+        <p class="lead">Set up DevBridge and grant access to a trusted project.</p>
+      </header>
+      <div class="wrap docs-layout">
+        <aside class="docs-nav" aria-label="On this page">
+          <span class="eyebrow">ON THIS PAGE</span><a href="#install">Installation</a
+          ><a href="#setup">Gateway setup</a><a href="#clients">Client setup</a
+          ><a href="#troubleshoot">Troubleshooting</a>
+        </aside>
+        <div class="docs-body">
+          <section id="install">
+            <h2>Install the extension</h2>
+            <p>
+              VS Code 1.96 or newer is required. Download the latest release and install the VSIX
+              from the Extensions view.
+            </p>
+            <a class="button primary" href="download.html">Go to downloads ↓</a>
+            <div class="code-card">
+              <div class="code-head">
+                <span>Alternative · command line</span
+                ><button type="button" class="copy-button" data-copy="install-command">Copy</button>
+              </div>
+              <pre
+                id="install-command"
+              ><code>code --install-extension path/to/devbridge.vsix</code></pre>
+            </div>
+          </section>
+          <section id="setup">
+            <h2>Connect a gateway</h2>
+            <ol class="step-list">
+              <li>
+                <h3>Install</h3>
+                <p>
+                  Download a VSIX from GitHub Releases. In VS Code Extensions, choose Install from
+                  VSIX from the menu. Reload if prompted.
+                </p>
+              </li>
+              <li>
+                <h3>Open a project</h3>
+                <p>
+                  Open a trusted local workspace. Untrusted and virtual workspaces are not
+                  supported.
+                </p>
+              </li>
+              <li>
+                <h3>Choose a provider</h3>
+                <p>
+                  Open DevBridge in the Activity Bar. Settings → Connection setup lets you select
+                  Localhost, ngrok or a Cloudflare tunnel.
+                </p>
+              </li>
+              <li>
+                <h3>Set access</h3>
+                <p>
+                  Use Access to select a preset and adjust defaults. Keep Shell execution on Ask
+                  until you explicitly want unattended commands.
+                </p>
+              </li>
+              <li>
+                <h3>Connect the gateway</h3>
+                <p>
+                  Select Connect gateway on Home. Review selected roots and any remote exposure
+                  consent. Wait for verified Online status.
+                </p>
+              </li>
+              <li>
+                <h3>Create a credential</h3>
+                <p>
+                  Select Connect agent. Choose your client, workspace grants and credential
+                  lifetime. Create & copy puts the selected credential format in your clipboard.
+                </p>
+              </li>
+            </ol>
+          </section>
+          <section id="clients">
+            <h2>Connect your AI client</h2>
+            <p>
+              Choose a credential format your MCP client supports. These are connection formats, not
+              guarantees of compatibility.
+            </p>
+            <div class="client-options">
+              <article>
+                <img class="icon" src="assets/chatgpt.svg" alt="" width="24" height="24" />
+                <div>
+                  <h3>ChatGPT <span class="format-label">Private URL</span></h3>
+                  <p>
+                    Paste the copied URL into a compatible remote MCP connection. Choose No
+                    authentication if offered; the URL already carries a credential.
+                  </p>
+                </div>
+              </article>
+              <article>
+                <img class="icon" src="assets/claude.svg" alt="" width="24" height="24" />
+                <div>
+                  <h3>Claude <span class="format-label">Bearer JSON</span></h3>
+                  <p>
+                    Use the copied configuration in a client accepting a remote MCP URL and
+                    Authorization header.
+                  </p>
+                </div>
+              </article>
+              <article>
+                <img class="icon" src="assets/gemini.svg" alt="" width="24" height="24" />
+                <div>
+                  <h3>Gemini <span class="format-label">Private URL</span></h3>
+                  <p>Use the private URL with a compatible remote MCP client.</p>
+                </div>
+              </article>
+              <article>
+                <img class="icon" src="assets/custom.svg" alt="" width="24" height="24" />
+                <div>
+                  <h3>Custom <span class="format-label">Choose format</span></h3>
+                  <p>Select MCP JSON, private URL, raw bearer token or legacy SSE when enabled.</p>
+                </div>
+              </article>
+            </div>
+            <div class="note">
+              <strong>Keep the credential private.</strong> Anyone who obtains it may use its
+              granted access until expiration or revocation.
+            </div>
+          </section>
+          <section id="troubleshoot">
+            <h2>Troubleshooting</h2>
+            <details>
+              <summary>Gateway fails to start</summary>
+              <p>
+                Check provider configuration and the local output channel in Settings. For
+                ERR_NGROK_334, explicit Connect may replace a recorded local Windows tunnel.
+                Untracked matching processes require consent; remote sessions may need the provider
+                dashboard.
+              </p>
+            </details>
+            <details>
+              <summary>Client cannot connect</summary>
+              <p>
+                Confirm the endpoint is current and Online, the credential is active, and your
+                client supports the transport and credential format.
+              </p>
+            </details>
+            <details>
+              <summary>Operation denied</summary>
+              <p>
+                Check the agent workspace grant, operation override and permission group. Shell has
+                a separate workspace-wide rule. Some operations always require review.
+              </p>
+            </details>
+            <details>
+              <summary>No process output</summary>
+              <p>
+                Open Activity → Processes and expand a job. Output is bounded and older logs may be
+                omitted.
+              </p>
+            </details>
+            <details>
+              <summary>Need to update?</summary>
+              <p>
+                Install the new VSIX, reload VS Code and reconnect. Never share private endpoints or
+                tokens in bug reports.
+              </p>
+            </details>
+            <p>
+              Still stuck?
+              <a href="https://github.com/abdul-karim-mia/DevBridge/issues"
+                >Open a redacted issue on GitHub.</a
+              >
+            </p>
+          </section>
+        </div>
+      </div>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap footer-grid">
+        <div>
+          <a class="brand" href="index.html"
+            ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge.</a
+          >
+          <p>Open-source MCP access to your local development workspace.</p>
+          <span class="eyebrow">MIT LICENSE / LOCAL-FIRST</span
+          ><a href="THIRD_PARTY_NOTICES.md">Artwork licenses</a>
+        </div>
+        <div>
+          <h2>Explore</h2>
+          <a href="features.html">Features</a><a href="tools.html">Tools</a
+          ><a href="guide.html">Setup</a><a href="security.html">Security</a
+          ><a href="download.html">Download</a>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <a href="https://github.com/abdul-karim-mia/DevBridge">Source code</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/releases">Releases</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/issues">Report an issue</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/blob/main/CONTRIBUTING.md"
+            >Contributing</a
+          >
+        </div>
+      </div>
+      <div class="wrap footer-bottom">
+        <span>DevBridge · Community project</span
+        ><span>Client and provider marks belong to their respective owners.</span>
+      </div>
+    </footer>
+  </body>
+</html>

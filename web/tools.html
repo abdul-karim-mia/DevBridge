@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="Explore nine DevBridge MCP tools for reading, searching, editing, running commands, inspecting Git and tracking jobs. Search operation names and examples."
+    />
+    <meta name="theme-color" content="#111819" />
+    <title>MCP Tools Reference | DevBridge for VS Code</title>
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <script>
+      (() => {
+        const r = document.documentElement;
+        r.classList.add('js');
+        let t;
+        try {
+          t = localStorage.getItem('devbridge-site-theme');
+        } catch {}
+        r.dataset.theme =
+          t === 'light' || t === 'dark'
+            ? t
+            : matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark';
+      })();
+    </script>
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap nav-wrap">
+        <a class="brand" href="index.html"
+          ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge<span
+            >.</span
+          ></a
+        ><button class="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false">
+          Menu ☰
+        </button>
+        <nav id="navigation" aria-label="Main navigation">
+          <a href="index.html">Overview</a><a href="features.html">Features</a
+          ><a href="tools.html" aria-current="page">Tools</a><a href="guide.html">Setup</a
+          ><a href="security.html">Security</a><a href="download.html">Download</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="intro wrap">
+        <span class="eyebrow">REFERENCE / MCP</span>
+        <h1>Nine tools. Many operations.</h1>
+        <p class="lead">
+          Use discovery to get available operation schemas and effective permissions before invoking
+          them.
+        </p>
+      </header>
+      <section class="section wrap">
+        <div class="search-row">
+          <label for="tool-search">Find a tool or operation</label
+          ><input
+            id="tool-search"
+            type="search"
+            placeholder="Search file.read, Git, shell…"
+            autocomplete="off"
+          /><span id="tool-count" role="status">9 tools</span>
+        </div>
+        <div class="tool-list">
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">01</span>
+            <div>
+              <h2><code>context</code><span>Workspace context</span></h2>
+              <p>List authorized roots and get workspace information.</p>
+              <code class="operation-examples">workspace.list · workspace.info</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">02</span>
+            <div>
+              <h2><code>discover</code><span>Operation discovery</span></h2>
+              <p>Find available operations, permissions and schemas.</p>
+              <code class="operation-examples">Exact operation or multi-schema discovery</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">03</span>
+            <div>
+              <h2><code>read</code><span>Read files</span></h2>
+              <p>Read bounded text, metadata, supported media and multiple files.</p>
+              <code class="operation-examples">file.read · file.stat · file.readMany</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">04</span>
+            <div>
+              <h2><code>search</code><span>Search code</span></h2>
+              <p>Find file names and text with bounded searches.</p>
+              <code class="operation-examples">file.find · file.search</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">05</span>
+            <div>
+              <h2><code>edit</code><span>Edit files</span></h2>
+              <p>Create, replace, append and preview version-checked multi-file changes.</p>
+              <code class="operation-examples">file.replace · file.editLines · file.editMany</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">06</span>
+            <div>
+              <h2><code>run</code><span>Execute commands</span></h2>
+              <p>Run explicit executables or shell scripts subject to permission policy.</p>
+              <code class="operation-examples">command.run · command.shell</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">07</span>
+            <div>
+              <h2><code>process</code><span>Track jobs</span></h2>
+              <p>Read incremental output, wait and stop tracked jobs.</p>
+              <code class="operation-examples">job.list · job.output · job.stop</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">08</span>
+            <div>
+              <h2><code>inspect</code><span>Inspect project</span></h2>
+              <p>Retrieve Git information and editor diagnostics.</p>
+              <code class="operation-examples">git.status · editor.diagnostics</code>
+            </div>
+          </article>
+          <article class="tool-entry" data-tool>
+            <span class="tool-index">09</span>
+            <div>
+              <h2><code>action</code><span>Approved actions</span></h2>
+              <p>Perform supported destructive and Git operations with policy checks.</p>
+              <code class="operation-examples">git.commit · git.push · file.delete</code>
+            </div>
+          </article>
+        </div>
+        <p id="tool-empty" hidden>No matching tools. Try another search.</p>
+      </section>
+      <section class="section wrap">
+        <div class="section-head">
+          <span class="eyebrow">EXAMPLE / READ</span>
+          <h2>Discover first. Then call.</h2>
+        </div>
+        <div class="split">
+          <div>
+            <p>
+              Operation availability depends on granted permissions, workspace type and installed
+              editor services. Supply the workspace identifier when required.
+            </p>
+            <p>
+              Large responses may be paginated. These arguments are illustrative, not a live
+              connection.
+            </p>
+          </div>
+          <div class="code-card">
+            <div class="code-head">
+              <span>read / file.read</span
+              ><button type="button" class="copy-button" data-copy="read-example">Copy</button>
+            </div>
+            <pre id="read-example"><code>{
+  "operation": "file.read",
+  "args": {
+    "path": "src/index.ts",
+    "start": 1,
+    "count": 40
+  }
+}</code></pre>
+          </div>
+        </div>
+      </section>
+      <section class="section wrap">
+        <div class="endcap">
+          <div>
+            <span class="eyebrow">READY TO CONNECT</span>
+            <h2>Keep the controls local.</h2>
+            <p>Start with a trusted workspace.</p>
+          </div>
+          <a class="button primary" href="guide.html">Get started ↗</a>
+        </div>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap footer-grid">
+        <div>
+          <a class="brand" href="index.html"
+            ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge.</a
+          >
+          <p>Open-source MCP access to your local development workspace.</p>
+          <span class="eyebrow">MIT LICENSE / LOCAL-FIRST</span
+          ><a href="THIRD_PARTY_NOTICES.md">Artwork licenses</a>
+        </div>
+        <div>
+          <h2>Explore</h2>
+          <a href="features.html">Features</a><a href="tools.html">Tools</a
+          ><a href="guide.html">Setup</a><a href="security.html">Security</a
+          ><a href="download.html">Download</a>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <a href="https://github.com/abdul-karim-mia/DevBridge">Source code</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/releases">Releases</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/issues">Report an issue</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/blob/main/CONTRIBUTING.md"
+            >Contributing</a
+          >
+        </div>
+      </div>
+      <div class="wrap footer-bottom">
+        <span>DevBridge · Community project</span
+        ><span>Client and provider marks belong to their respective owners.</span>
+      </div>
+    </footer>
+  </body>
+</html>

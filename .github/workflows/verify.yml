@@ -43,6 +43,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run format:check
       - run: npm audit --audit-level=high
+      - name: Verify website SEO and performance budgets
+        run: node tests/test-web-build.cjs
       - name: Verify generated icons
         run: |
           npm run icons
@@ -77,6 +79,8 @@ jobs:
       - run: npm run build
       - name: Browser fixture
         run: node tests/run-ui.cjs "$(command -v google-chrome)"
+      - name: Website responsive and interaction tests
+        run: node tests/run-web.cjs "$(command -v google-chrome)"
       - name: Minimum supported VS Code host
         env:
           VSCODE_TEST_VERSION: '1.96.2'

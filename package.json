@@ -172,15 +172,17 @@
   "scripts": {
     "build": "node build.mjs",
     "icons": "node scripts/icons.mjs",
-    "format": "prettier --write src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github",
-    "format:check": "prettier --check src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github",
+    "format": "prettier --write src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github \"web/*.html\" web/assets/site.css web/assets/site.js web/scripts web/vercel.json web/package.json",
+    "format:check": "prettier --check src tests scripts media/sidebar.css build.mjs package.json tsconfig.json .github \"web/*.html\" web/assets/site.css web/assets/site.js web/scripts web/vercel.json web/package.json",
     "check": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "package": "npm run check && npm run test && npm run build && vsce package --no-dependencies --no-rewrite-relative-links",
     "vscode:prepublish": "npm run build",
     "test:host": "npm run build && node tests/run-host.cjs",
     "test:remote": "tsx tests/remote.ts",
-    "test:ui": "npm run build && node tests/run-ui.cjs"
+    "test:ui": "npm run build && node tests/run-ui.cjs",
+    "web:build": "node web/scripts/build.mjs",
+    "test:web": "node tests/run-web.cjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
