@@ -29,8 +29,14 @@ export function rootId(root: string) {
     .digest('hex')
     .slice(0, 24);
 }
-export function overlaps(a: string, b: string) {
+export function overlaps(a: string, b: string, platform = process.platform) {
   const inside = (x: string, y: string) => {
+    // Fail closed for case aliases on commonly case-insensitive macOS volumes.
+    // Do not fold paths for filesystem authorization itself.
+    if (platform === 'darwin') {
+      x = x.normalize('NFC').toLowerCase();
+      y = y.normalize('NFC').toLowerCase();
+    }
     const rel = path.relative(x, y);
     return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
   };

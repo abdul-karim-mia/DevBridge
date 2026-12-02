@@ -129,11 +129,166 @@ try{
 `);
   },
 };
-/** Track Windows ngrok ownership by process creation time and unique marker rather than executable name alone. */
+interface UnixProcess extends Identity {
+  executable: string;
+  args: string[];
+}
+const missingProcess = (e: unknown) =>
+  ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException).code || '');
+async function unixProcess(pid: number): Promise<UnixProcess | undefined> {
+  if (!pidValid(pid) || !process.getuid) return;
+  const uid = process.getuid();
+  if (process.platform === 'linux') {
+    try {
+      const root = '/proc/' + pid;
+      const st = await fs.stat(root);
+      if (st.uid !== uid) return;
+      const statText = await fs.readFile(root + '/stat', 'utf8');
+      const fields = statText
+        .slice(statText.lastIndexOf(')') + 2)
+        .trim()
+        .split(/\s+/);
+      if (fields[0] === 'Z' || !/^\d+$/.test(fields[19] || '')) return;
+      const boot = /^btime (\d+)$/m.exec(await fs.readFile('/proc/stat', 'utf8'))?.[1];
+      if (!boot) throw Error('Cannot establish Linux boot identity');
+      const birth = String(BigInt(boot) * 1000000000n + BigInt(fields[19]));
+      const executable = await fs.readlink(root + '/exe');
+      const args = (await fs.readFile(root + '/cmdline', 'utf8')).split('\0').filter(Boolean);
+      return { pid, birth, executable, args };
+    } catch (e) {
+      if (missingProcess(e) || (e as NodeJS.ErrnoException).code === 'EACCES') return;
+      throw e;
+    }
+  }
+  // BSD ps exposes start time at second precision. Reject ambiguous command lines.
+  const options = {
+    timeout: 5000,
+    maxBuffer: 128000,
+    env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+  };
+  try {
+    const { stdout } = await exec(
+      '/bin/ps',
+      ['-ww', '-p', String(pid), '-o', 'uid=', '-o', 'lstart=', '-o', 'comm='],
+      options,
+    );
+    const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+?)\s*$/.exec(
+      stdout,
+    );
+    if (!m || Number(m[1]) !== uid) return;
+    const birth = Date.parse(m[2] + ' UTC');
+    if (!Number.isSafeInteger(birth) || birth <= 0) return;
+    const executable = m[3];
+    let args: string[] = [];
+    if (path.basename(executable) === 'ngrok') {
+      const command = (
+        await exec('/bin/ps', ['-ww', '-p', String(pid), '-o', 'command='], options)
+      ).stdout.trim();
+      // Only parse the exact CLI form we launch; refuse quoted or ambiguous argv.
+      if (command.startsWith(executable + ' '))
+        args = [executable, ...command.slice(executable.length + 1).split(/\s+/)];
+      else if (command.startsWith('ngrok ')) args = command.split(/\s+/);
+      else if (executable === 'ngrok') {
+        // Some BSD ps implementations expose only the executable basename.
+        const absolute =
+          /^(\/[^"\r\n]+?\/ngrok) (http http:\/\/127\.0\.0\.1:\d{1,5}(?:\s.*)?)$/.exec(command);
+        if (absolute) args = [absolute[1], ...absolute[2].split(/\s+/)];
+      }
+    }
+    return { pid, birth: String(birth), executable, args };
+  } catch (e) {
+    if ((e as { code?: unknown }).code === 1) return;
+    throw e;
+  }
+}
+function option(args: string[], name: string) {
+  const found: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === name) found.push(args[i + 1] || '');
+    else if (args[i].startsWith(name + '=')) found.push(args[i].slice(name.length + 1));
+  }
+  return found.length === 1 ? found[0] : undefined;
+}
+function tunnelIdentity(p: UnixProcess): NgrokProcess | undefined {
+  if (path.basename(p.executable) !== 'ngrok' || p.args[1] !== 'http') return;
+  const marker = option(p.args, '--metadata');
+  if (!marker || !markerPattern.test(marker)) return;
+  return { pid: p.pid, birth: p.birth, marker };
+}
+function domainIdentity(p: UnixProcess, domain: string): DomainProcess | undefined {
+  if (path.basename(p.executable) !== 'ngrok' || p.args[1] !== 'http') return;
+  const port = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(p.args[2] || '')?.[1];
+  const url = option(p.args, '--url');
+  if (!port || Number(port) < 1 || Number(port) > 65535 || !url || normalizeDomain(url) !== domain)
+    return;
+  return { pid: p.pid, birth: p.birth, domain, port: Number(port), marked: !!tunnelIdentity(p) };
+}
+async function unixCandidates() {
+  const { stdout } = await exec('/bin/ps', ['-axww', '-o', 'pid=', '-o', 'comm='], {
+    timeout: 8000,
+    maxBuffer: 2000000,
+  });
+  const pids = stdout.split('\n').flatMap((line) => {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    return m && path.basename(m[2]) === 'ngrok' ? [Number(m[1])] : [];
+  });
+  if (pids.length > 128) throw Error('Too many ngrok processes; inspect manually');
+  const found = await Promise.all(pids.map(unixProcess));
+  return found.filter((p): p is UnixProcess => !!p);
+}
+async function stopUnix(target: Identity, match: (p: UnixProcess) => boolean) {
+  const p = await unixProcess(target.pid);
+  if (!p) return;
+  if (!same(p, target) || !match(p)) throw Error('Tunnel identity changed');
+  // POSIX kill is PID-based; revalidate immediately before signalling.
+  try {
+    process.kill(target.pid, 'SIGTERM');
+  } catch (e) {
+    if (!missingProcess(e)) throw e;
+  }
+  for (let i = 0; i < 25; i++) {
+    await delay(200);
+    const current = await unixProcess(target.pid);
+    if (!same(current, target)) return;
+  }
+  throw Error('Tunnel did not exit; stop it manually');
+}
+export const unixInspector: ProcessInspector = {
+  async inventory(ownerPid) {
+    const owner = await unixProcess(ownerPid);
+    const processes = (await unixCandidates())
+      .map(tunnelIdentity)
+      .filter((p): p is NgrokProcess => !!p);
+    return { owner: owner && { pid: owner.pid, birth: owner.birth }, processes };
+  },
+  async terminate(target, owner, allowCurrentOwner) {
+    if (
+      !pidValid(target.pid) ||
+      !pidValid(owner.pid) ||
+      !birthPattern.test(target.birth) ||
+      !birthPattern.test(owner.birth) ||
+      !markerPattern.test(target.marker)
+    )
+      throw Error('Invalid tunnel ownership record');
+    if (!allowCurrentOwner && same(await unixProcess(owner.pid), owner))
+      throw Error('Tunnel owner is still running');
+    await stopUnix(target, (p) => tunnelIdentity(p)?.marker === target.marker);
+  },
+  async domainProcesses(domain) {
+    return (await unixCandidates())
+      .map((p) => domainIdentity(p, domain))
+      .filter((p): p is DomainProcess => !!p);
+  },
+  async terminateDomain(target) {
+    await stopUnix(target, (p) => domainIdentity(p, target.domain)?.port === target.port);
+  },
+};
+const platformInspector = process.platform === 'win32' ? windowsInspector : unixInspector;
+/** Track ngrok ownership by process creation time and unique marker rather than executable name alone. */
 export class NgrokLeases {
   constructor(
     private directory: string,
-    private inspector: ProcessInspector = windowsInspector,
+    private inspector: ProcessInspector = platformInspector,
     private ownerPid = process.pid,
   ) {}
   private file(marker: string) {
@@ -274,6 +429,7 @@ const domainInventoryScript =
 export async function findDomainProcesses(domain: string): Promise<DomainProcess[]> {
   const name = normalizeDomain(domain);
   if (!name || !/^[a-z0-9.-]+$/.test(name)) return [];
+  if (process.platform !== 'win32') return unixInspector.domainProcesses!(name);
   const output = await powershell(
     "$ErrorActionPreference='Stop'\n$wanted='" +
       name +
@@ -296,6 +452,7 @@ export async function stopDomainProcess(target: DomainProcess) {
     !/^[a-z0-9.-]+$/.test(target.domain)
   )
     throw Error('Invalid domain process identity');
+  if (process.platform !== 'win32') return unixInspector.terminateDomain!(target);
   await powershell(
     "$ErrorActionPreference='Stop'\n$wanted='" +
       target.domain +

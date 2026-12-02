@@ -105,6 +105,22 @@
           "description": "Path to the official ngrok executable.",
           "scope": "machine"
         },
+        "devbridge.shell": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "powershell",
+            "pwsh",
+            "cmd",
+            "sh",
+            "bash",
+            "zsh",
+            "fish"
+          ],
+          "default": "auto",
+          "description": "Local shell for approved command scripts. Auto uses Windows PowerShell or /bin/sh. Other shells must be installed and available on PATH.",
+          "scope": "machine"
+        },
         "devbridge.maxOutputChars": {
           "type": "number",
           "default": 12000,

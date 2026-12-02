@@ -21,6 +21,23 @@ Download the latest `.vsix` from [GitHub Releases](https://github.com/abdul-kari
 
 Alternatively, run `code --install-extension path/to/devbridge.vsix`.
 
+### Platform support
+
+DevBridge uses one VSIX for Windows, macOS and Linux (desktop VS Code 1.96 or newer). Git and project-specific runtimes must be installed to use their respective operations.
+
+| Platform | Managed cloudflared | Managed ngrok |
+| --- | --- | --- |
+| Windows x64 | Verified release | Microsoft Store via winget |
+| Windows ARM64 | Native release if available, otherwise x64 on Windows 11 emulation | Microsoft Store via winget |
+| macOS Intel / Apple Silicon | Verified release | Pinned, checksum-verified archive; signature checked |
+| Linux x64 / ARM64 | Verified release | Pinned, checksum-verified archive |
+
+Unix downloads require tar; other architectures can use manually installed provider binaries configured in VS Code Settings. The ngrok archive version is maintained in src/installer.ts and should be refreshed for security updates. Unix orphan recovery is restricted to the same OS user, verified process identity and exact matching metadata or explicitly confirmed loopback domain; POSIX PID signalling has a residual identity race, and ambiguous or uninspectable processes must be handled manually.
+
+Use the machine-level DevBridge: Shell setting to select PowerShell, PowerShell 7, CMD, sh, Bash, Zsh or Fish. Auto uses PowerShell on Windows and /bin/sh elsewhere. The chosen shell must already be installed; script permissions still apply.
+
+Remote SSH, WSL and Dev Containers run workspace operations in the extension host environment, not necessarily on the desktop. Web-only VS Code and untrusted or virtual workspaces are unsupported.
+
 ### 2. Choose a connection
 
 Open a trusted local project and select DevBridge in the VS Code Activity Bar. Choose a provider in **Settings → Connection setup**.
@@ -68,7 +85,7 @@ Tool detail capture stays in bounded session memory and can be disabled. Saved c
 
 ## Troubleshooting
 
-- **Connection fails:** check provider configuration and local output in Settings. For a stale ngrok session, Connect can replace a recorded local tunnel; a matching untracked process may require confirmation. Remote conflicts may need the provider dashboard.
+- **Connection fails:** check provider configuration and local output in Settings. For a stale ngrok session, Connect can replace an identifiable recorded local tunnel; a matching untracked process may require confirmation. Remote conflicts may need the provider dashboard.
 - **Client cannot connect:** verify the gateway is Online, the URL is current, the credential is not expired or paused, and the client supports the selected transport.
 - **Operation denied:** check Access and the agent's workspace and operation rules.
 - **No command output:** open Activity → Processes and expand the job.

@@ -13,7 +13,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os:
+          [
+            ubuntu-latest,
+            windows-latest,
+            macos-15,
+            macos-15-intel,
+            ubuntu-24.04-arm,
+            windows-11-arm,
+          ]
         node: [22, 24]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,9 +72,13 @@ jobs:
           "$temp/actionlint"
 
   integration:
-    name: Sidebar and VS Code host
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    name: Sidebar and VS Code host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,15 +90,21 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run build
       - name: Browser fixture
+        if: runner.os == 'Linux'
         run: node tests/run-ui.cjs "$(command -v google-chrome)"
       - name: Website responsive and interaction tests
+        if: runner.os == 'Linux'
         run: node tests/run-web.cjs "$(command -v google-chrome)"
       - name: Minimum supported VS Code host
         env:
           VSCODE_TEST_VERSION: '1.96.2'
-        run: xvfb-run -a node tests/run-host.cjs
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then xvfb-run -a node tests/run-host.cjs; else node tests/run-host.cjs; fi
       - name: Stable VS Code host
-        run: xvfb-run -a node tests/run-host.cjs
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then xvfb-run -a node tests/run-host.cjs; else node tests/run-host.cjs; fi
 
   package:
     name: Verified VSIX

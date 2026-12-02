@@ -49,6 +49,8 @@ import {
   executableAvailable,
   installCloudflared,
   installNgrokWindows,
+  installNgrokUnix,
+  managedNgrokPath,
   managedPath,
 } from './installer';
 
@@ -1116,22 +1118,30 @@ class Controller {
       let ngrokToken: string | undefined, ngrokConfig: string | undefined;
       if (this.provider === 'ngrok') {
         if (!(await executableAvailable(ngrok))) {
-          if (recovery) throw Error('Provider binary unavailable during recovery');
-          if (
-            ngrok === 'ngrok' &&
-            process.platform === 'win32' &&
-            (await this.sidebar.confirm(
-              'Install ngrok?',
-              'Install the official ngrok Microsoft Store package using Windows Package Manager. This accepts the Store source and package agreements. No Authtoken is passed to the installer.',
-              'Install & connect',
-              true,
-            ))
-          ) {
+          const directory = p.join(this.context.globalStorageUri.fsPath, 'bin');
+          const managed = managedNgrokPath(directory);
+          if (ngrok === 'ngrok' && (await executableAvailable(managed))) ngrok = managed;
+          else {
+            if (recovery || ngrok !== 'ngrok') throw providerFailure('ngrok', '', 'spawn');
+            const windows = process.platform === 'win32';
+            if (
+              !(await this.sidebar.confirm(
+                'Install ngrok?',
+                windows
+                  ? 'Install the official ngrok Microsoft Store package using Windows Package Manager. This accepts the Store source and package agreements.'
+                  : 'Download a versioned official ngrok archive, verify its SHA-256 checksum and install it in DevBridge local storage without administrator access.',
+                'Install & connect',
+                true,
+              ))
+            )
+              throw providerFailure('ngrok', '', 'spawn');
             check();
             this.notice = 'Installing official ngrok agent…';
             this.render();
-            ngrok = await installNgrokWindows(attempt.signal);
-          } else throw providerFailure('ngrok', '', 'spawn');
+            ngrok = windows
+              ? await installNgrokWindows(attempt.signal)
+              : await installNgrokUnix(directory, attempt.signal);
+          }
         }
         ngrokToken = await this.context.secrets.get(NGROK_SECRET);
         check();
@@ -1482,6 +1492,9 @@ class Controller {
       outputLimit: () =>
         vscode.workspace.getConfiguration('devbridge').get('maxOutputChars', 12000),
       shellPermission: () => this.shellPermission,
+      shellPreference: () =>
+        vscode.workspace.getConfiguration('devbridge').inspect<string>('shell')?.globalValue ||
+        'auto',
       active: (a) => router.isActive(a),
       approve: (a, op, args, signal) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;

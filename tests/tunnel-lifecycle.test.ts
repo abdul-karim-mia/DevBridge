@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, readdir, rm, copyFile } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, readdir, rm, copyFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, ChildProcess } from 'node:child_process';
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   NgrokLeases,
   windowsInspector,
+  unixInspector,
   retryDomainConflict,
   findDomainProcesses,
   stopDomainProcess,
@@ -338,12 +339,13 @@ test('domain takeover requires consent, verifies exit and only runs after a conf
   );
 });
 test(
-  'Windows exact-domain takeover leaves a different local endpoint untouched',
-  { skip: process.platform !== 'win32', timeout: 60000 },
+  'Exact-domain takeover leaves a different local endpoint untouched',
+  { timeout: 60000 },
   async () =>
     fixture(async (dir) => {
-      const exe = join(dir, 'ngrok.exe');
+      const exe = join(dir, process.platform === 'win32' ? 'ngrok.exe' : 'ngrok');
       await copyFile(process.execPath, exe);
+      await chmod(exe, 0o700);
       await writeFile(join(dir, 'http'), 'setInterval(()=>{},1000);');
       const domain = 'db-fixture-' + Date.now() + '.example.test';
       const old = spawn(exe, ['http', 'http://127.0.0.1:54321', '--url', 'https://' + domain], {
@@ -360,7 +362,7 @@ test(
         otherExit = once(other, 'exit');
       try {
         let matches = await findDomainProcesses(domain);
-        for (let i = 0; i < 3 && !matches.length; i++) {
+        for (let i = 0; i < 10 && !matches.length; i++) {
           await delay(100);
           matches = await findDomainProcesses(domain);
         }
@@ -377,6 +379,50 @@ test(
         if (old.exitCode === null && old.signalCode === null) old.kill();
         if (other.exitCode === null && other.signalCode === null) other.kill();
         await Promise.allSettled([oldExit, otherExit]);
+      }
+    }),
+);
+
+test(
+  'Unix owned process recovery stops only the recorded marker',
+  {
+    skip: process.platform === 'win32',
+    timeout: 60000,
+  },
+  async () =>
+    fixture(async (dir) => {
+      const exe = join(dir, 'ngrok');
+      await copyFile(process.execPath, exe);
+      await chmod(exe, 0o700);
+      await writeFile(join(dir, 'http'), 'setInterval(()=>{},1000);');
+      const leases = new NgrokLeases(join(dir, 'leases'));
+      const lease = await leases.create();
+      const marked = spawn(exe, ['http', 'http://127.0.0.1:54321', '--metadata', lease.marker], {
+        cwd: dir,
+        stdio: 'ignore',
+      });
+      const unrelated = spawn(exe, ['http', 'http://127.0.0.1:54322'], {
+        cwd: dir,
+        stdio: 'ignore',
+      });
+      const markedExit = once(marked, 'exit'),
+        unrelatedExit = once(unrelated, 'exit');
+      try {
+        let match = false;
+        for (let i = 0; i < 10 && !match; i++) {
+          const snapshot = await unixInspector.inventory(process.pid);
+          match = snapshot.processes.some((p) => p.pid === marked.pid && p.marker === lease.marker);
+          if (!match) await delay(100);
+        }
+        assert.ok(match);
+        await leases.release(lease);
+        await markedExit;
+        assert.equal(unrelated.exitCode, null);
+        assert.equal(unrelated.signalCode, null);
+      } finally {
+        if (marked.exitCode === null && marked.signalCode === null) marked.kill();
+        if (unrelated.exitCode === null && unrelated.signalCode === null) unrelated.kill();
+        await Promise.allSettled([markedExit, unrelatedExit]);
       }
     }),
 );

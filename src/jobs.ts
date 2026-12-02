@@ -19,6 +19,28 @@ interface Job {
   resource?: string;
   done: Promise<void>;
 }
+export function shellInvocation(script: string, preference = 'auto', platform = process.platform) {
+  const shell = preference === 'auto' ? (platform === 'win32' ? 'powershell' : 'sh') : preference;
+  switch (shell) {
+    case 'powershell':
+      return {
+        executable: 'powershell.exe',
+        args: ['-NoProfile', '-NonInteractive', '-Command', script],
+      };
+    case 'pwsh':
+      return { executable: 'pwsh', args: ['-NoProfile', '-NonInteractive', '-Command', script] };
+    case 'cmd':
+      return { executable: 'cmd.exe', args: ['/d', '/s', '/c', script] };
+    case 'sh':
+      return { executable: '/bin/sh', args: ['-c', script] };
+    case 'bash':
+    case 'zsh':
+    case 'fish':
+      return { executable: shell, args: ['-c', script] };
+    default:
+      throw Error('Unsupported shell preference');
+  }
+}
 export class Jobs {
   private jobs = new Map<string, Job>();
   constructor(private limit = 4) {}
@@ -45,16 +67,9 @@ export class Jobs {
     return this.spawnJob(owner, executable, args, cwd, timeout, resource);
   }
   /** Explicit reviewed shell mode; the script is one argument, never concatenated into a shell string. */
-  startShell(owner: string, script: string, cwd: string, timeout: number) {
-    return process.platform === 'win32'
-      ? this.spawnJob(
-          owner,
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', script],
-          cwd,
-          timeout,
-        )
-      : this.spawnJob(owner, '/bin/sh', ['-c', script], cwd, timeout);
+  startShell(owner: string, script: string, cwd: string, timeout: number, preference = 'auto') {
+    const { executable, args } = shellInvocation(script, preference);
+    return this.spawnJob(owner, executable, args, cwd, timeout);
   }
   /** Start an owner-scoped job and retain a bounded tail of combined process output. */
   private spawnJob(

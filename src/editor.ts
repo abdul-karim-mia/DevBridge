@@ -1,10 +1,19 @@
 import * as vscode from 'vscode';
 import * as p from 'node:path';
+import { statSync } from 'node:fs';
 import { Workspace } from './workspace';
 export function samePath(a: string, b: string) {
-  return process.platform === 'win32'
-    ? p.resolve(a).toLowerCase() === p.resolve(b).toLowerCase()
-    : p.resolve(a) === p.resolve(b);
+  if (process.platform === 'win32')
+    return p.resolve(a).toLowerCase() === p.resolve(b).toLowerCase();
+  if (p.resolve(a) === p.resolve(b)) return true;
+  if (process.platform !== 'darwin') return false;
+  try {
+    const left = statSync(a),
+      right = statSync(b);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
 }
 function inside(root: string, target: string) {
   const rel = p.relative(root, target);

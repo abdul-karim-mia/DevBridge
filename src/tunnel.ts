@@ -91,7 +91,7 @@ export class Tunnel {
     signal?.throwIfAborted();
     if (provider === 'Localhost') return 'http://127.0.0.1:' + port + '/mcp';
     const leases =
-      provider === 'ngrok' && process.platform === 'win32' && options.ownershipDirectory
+      provider === 'ngrok' && options.ownershipDirectory
         ? new NgrokLeases(options.ownershipDirectory)
         : undefined;
     if (leases) {
@@ -109,8 +109,7 @@ export class Tunnel {
     };
     return provider === 'ngrok'
       ? retryDomainConflict(launch, signal, options.report, undefined, async (error) => {
-          if (!options.takeover || process.platform !== 'win32' || !options.confirmDomainTakeover)
-            return;
+          if (!options.takeover || !options.confirmDomainTakeover) return;
           const domain = options.domain || (error as { conflictDomain?: string }).conflictDomain;
           if (!domain) return;
           const count = await recoverDomainConflict(domain, options.confirmDomainTakeover, signal);

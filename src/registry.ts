@@ -31,6 +31,7 @@ export interface Host {
   beforeWrite?: (path: string) => Promise<void>;
   outputLimit?: () => number;
   shellPermission?: () => Decision;
+  shellPreference?: () => string;
   projectGet?: () => unknown;
   projectSet?: (notes: string) => Promise<void>;
 }
@@ -522,7 +523,7 @@ export class Registry {
         const cwd = await w.resolve(a.cwd);
         if (!(await stat(cwd)).isDirectory()) throw Error('Working directory is not a directory');
         if (!host.active(agent)) throw Error('Session revoked');
-        const job = j.startShell(agent.id, a.script, cwd, a.timeoutMs);
+        const job = j.startShell(agent.id, a.script, cwd, a.timeoutMs, host.shellPreference?.());
         if (!a.waitMs) return job;
         await j.wait(agent.id, job.id, a.waitMs, signal);
         if (!host.active(agent)) throw Error('Session revoked');

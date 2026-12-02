@@ -19,7 +19,8 @@ import { Jobs } from '../src/jobs';
 import { Registry } from '../src/registry';
 import { Gateway } from '../src/server';
 import { Results } from '../src/results';
-import { assetName, verifiedAsset } from '../src/installer';
+import { assetName, verifiedAsset, ngrokArchive, selectCloudflaredAsset } from '../src/installer';
+import { shellInvocation } from '../src/jobs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
@@ -266,6 +267,39 @@ test('installer restricts official asset URLs, size and checksum metadata', () =
   assert.throws(() =>
     verifiedAsset([{ ...a, browser_download_url: 'https://example.com/' + a.name }], a.name),
   );
+});
+test('Windows ARM64 cloudflared selection prefers native and verifies fallback', () => {
+  const asset = (name: string) => ({
+    name,
+    browser_download_url:
+      'https://github.com/cloudflare/cloudflared/releases/download/test/' + name,
+    size: 10,
+    digest: 'sha256:' + 'a'.repeat(64),
+  });
+  const x64 = asset('cloudflared-windows-amd64.exe'),
+    arm64 = asset('cloudflared-windows-arm64.exe');
+  assert.equal(selectCloudflaredAsset([x64, arm64], 'win32', 'arm64').name, arm64.name);
+  assert.equal(selectCloudflaredAsset([x64], 'win32', 'arm64').name, x64.name);
+  assert.throws(() => selectCloudflaredAsset([x64, { ...arm64, digest: null }], 'win32', 'arm64'));
+});
+test('Unix ngrok archives are versioned and checksum pinned', () => {
+  for (const os of ['darwin', 'linux'] as const)
+    for (const arch of ['x64', 'arm64'] as const) {
+      const asset = ngrokArchive(os, arch);
+      assert.match(asset.url, /^https:\/\/bin\.equinox\.io\/a\//);
+      assert.match(asset.digest, /^[a-f0-9]{64}$/);
+      assert.ok(asset.url.endsWith((arch === 'x64' ? 'amd64' : arch) + '.tar.gz'));
+    }
+  assert.throws(() => ngrokArchive('win32', 'x64'));
+});
+test('shell preference preserves script as a single argument', () => {
+  const script = 'echo "hello"';
+  assert.equal(shellInvocation(script, 'auto', 'win32').executable, 'powershell.exe');
+  assert.equal(shellInvocation(script, 'auto', 'linux').executable, '/bin/sh');
+  for (const shell of ['powershell', 'pwsh', 'cmd', 'sh', 'bash', 'zsh', 'fish']) {
+    assert.equal(shellInvocation(script, shell).args.at(-1), script);
+  }
+  assert.throws(() => shellInvocation(script, 'arbitrary'));
 });
 test('file append requires the current version hash', async () => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'devbridge-append-'));

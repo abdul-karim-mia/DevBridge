@@ -7,13 +7,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Workspace } from '../src/workspace';
-import { WorkspaceRouter, rootId } from '../src/router';
+import { WorkspaceRouter, rootId, overlaps } from '../src/router';
 import { Jobs } from '../src/jobs';
 import { Registry } from '../src/registry';
 import { Agent, issueAgent, presets } from '../src/policy';
 import { Gateway, effectiveTransport, probeTransport } from '../src/server';
 import { Scheduler } from '../src/scheduler';
 
+test('macOS case and Unicode workspace aliases cannot overlap grants', () => {
+  const base = join(tmpdir(), 'DevBridge', 'Café');
+  assert.equal(overlaps(base, join(tmpdir(), 'devbridge', 'Cafe\u0301', 'nested'), 'darwin'), true);
+  assert.equal(overlaps(base, join(tmpdir(), 'DevBridge', 'other'), 'darwin'), false);
+});
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), 'devbridge-multi-'));
   const agents: Agent[] = [];
