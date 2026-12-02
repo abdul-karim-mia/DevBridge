@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — Stabilization and developer collaboration
+## 0.10.0 - Stabilization and developer collaboration
 
 - Validate Git path selections against tracked history and apply strictest compound-operation permissions in Access and execution.
 - Add confirmation for broad unattended permissions and consolidate the permission editor.
@@ -8,6 +8,8 @@
 - Improve Linux process identity, Windows runtime probes and cleanup, mixed line endings, subprocess cancellation, stream-specific logs and checkpoint previews.
 - Add offline project memory, task/decision archive and restore, shared retention budgets and metadata-only defaults.
 - Update the package verification allowlist and remediate development dependency advisories.
+- Distinguish denied, expired, cancelled, revoked and unavailable approvals; improve Windows listener verification and process completion tests.
+- Introduce scoped OAuth and token connection guides, unified tool and operation permissions, and refreshed MCP metadata.
 
 ### Developer intelligence and project collaboration
 
