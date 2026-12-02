@@ -48,7 +48,7 @@ export interface Agent {
   overrides?: Record<string, Decision>;
   workspaces?: Record<string, WorkspaceGrant>;
   paused?: boolean;
-  authSource?: 'manual' | 'direct';
+  authSource?: 'manual' | 'direct' | 'oauth';
 }
 export const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 export function isPermanent(agent: Pick<Agent, 'expires'>): boolean {
@@ -61,7 +61,7 @@ export function issueAgent(
   rules: Rules,
   hours: number,
   workspaces?: Record<string, WorkspaceGrant>,
-  authSource: 'manual' | 'direct' = 'manual',
+  authSource: 'manual' | 'direct' | 'oauth' = 'manual',
 ) {
   const token = randomBytes(32).toString('base64url');
   const expires = hours <= 0 ? NEVER_EXPIRES : Date.now() + hours * 3600000;
@@ -102,6 +102,8 @@ export function parsePersistedAgents(raw: unknown, now = Date.now()): Agent[] {
     if (typeof a.digest !== 'string' || !/^[a-f0-9]{64}$/.test(a.digest)) continue;
     if (typeof a.expires !== 'number' || !Number.isFinite(a.expires) || a.expires <= now) continue;
     if (!validRules(a.rules)) continue;
+    // OAuth sessions are deliberately not restored as static bearer credentials.
+    if (a.authSource === 'oauth') continue;
     const authSource = a.authSource === 'direct' ? 'direct' : 'manual';
     let workspaces: Record<string, WorkspaceGrant> | undefined;
     if (a.workspaces && typeof a.workspaces === 'object') {

@@ -57,13 +57,20 @@ Go to **Access** and select a permission preset or customize the rules. Select *
 
 ### 4. Connect your AI client
 
-Select **Connect agent**, pick a client tab, choose the folders and credential lifetime, acknowledge the privacy warning, and select **Create & copy**.
+Select **Connect agent**, choose ChatGPT Web, Claude Web, Gemini Web or Other, select the authentication method, workspace grants and lifetime, then select **Connect & copy**.
 
-- **ChatGPT / Gemini:** copy a private MCP URL into a compatible remote MCP connection. Select No authentication if the client offers that option; the URL itself contains a credential.
-- **Claude:** copy the bearer-header JSON configuration into a client that supports it.
-- **Custom:** choose JSON, private URL, bearer token, or legacy SSE if enabled.
+| Web client | OAuth registration | Existing token options |
+| --- | --- | --- |
+| ChatGPT | Published identity (CIMD), automatic (DCR), own client | Private MCP URL; other formats if supported |
+| Claude | Published identity (CIMD), automatic (DCR), own client | Private MCP URL, bearer JSON or header if supported |
+| Gemini | Automatic (DCR), own client | Token formats remain available in DevBridge; use only if the web client supports them |
+| Other | Automatic (DCR) or own client, exact HTTPS redirect required | Private URL, bearer JSON, token, optional legacy SSE |
 
-Client support depends on the application, plan and version. Not all MCP clients accept every connection format. Never post the copied credential publicly.
+**OAuth (recommended for compatible web clients):** a public HTTPS gateway is required. Copy the clean MCP URL and add it to the web client's MCP settings using the corresponding OAuth registration option. For manual registration, enter the exact redirect URI in DevBridge first, then copy the generated client ID and optional secret into the web client. Complete authorization within the 15-minute pairing window. Compare the code shown in your browser with the local VS Code authorization prompt, review permissions and approve only if you initiated the connection. Registration itself does not grant access. Access tokens expire within an hour and can be refreshed until the approved grant expires or is revoked. OAuth registrations and tokens are held in memory; disconnecting or restarting the gateway requires reauthorization and, for DCR/manual clients, may require recreating the connector. If pairing expires, start Connect agent again. CIMD fetches only the allowlisted published ChatGPT/Claude metadata documents. Public PKCE clients and client secrets are supported; private_key_jwt and OIDC login are not supported.
+
+**Token mode (unchanged):** copy a private URL, JSON configuration, bearer token, or legacy SSE configuration as appropriate. For a private MCP URL, choose No authentication if available in the client (the URL itself contains a credential). Existing token credentials keep their previous persistence and revocation behavior. Never share a private URL, access token or client secret.
+
+Client support depends on the application, plan and version. The OAuth protocol implementation is tested with synthetic clients; actual web-client interoperability must be verified separately. See [ChatGPT authentication](https://developers.openai.com/plugins/build/auth), [Claude custom connectors](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp), and [Gemini OAuth](https://developers.google.com/connected-apps/mcp/oauth).
 
 ## Your control center
 
@@ -81,7 +88,7 @@ Start with Observer for read-only access or Developer for scoped editing. Defaul
 
 **DevBridge is not an operating-system sandbox.** Commands can run with your OS privileges and access files outside the selected folders. Only connect trusted agents to trusted projects. Tunnel providers and AI clients can process the data they receive. Redaction is best effort.
 
-Tool detail capture stays in bounded session memory and can be disabled. Saved credentials are represented by digests; disconnecting stops the gateway but does not revoke credentials. Rotate or revoke a leaked credential immediately.
+Tool detail capture stays in bounded session memory and can be disabled. Saved static token credentials are represented by digests and survive gateway disconnect. OAuth credentials are session-only and are invalidated on disconnect. Rotate or revoke a leaked credential immediately.
 
 ## Troubleshooting
 

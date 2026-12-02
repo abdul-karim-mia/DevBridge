@@ -13,6 +13,7 @@ import type { TraceHandle } from './core/activity';
 import { WorkspaceRouter } from './router';
 import { Media, isMedia } from './media';
 import { Limits, profiles, Scheduler } from './scheduler';
+import type { OAuthServer } from './core/oauth';
 export type TransportMode = 'Automatic' | 'JSON' | 'SSE';
 export function effectiveTransport(mode: TransportMode, provider: string): 'JSON' | 'SSE' {
   if (provider === 'Cloudflare Quick Tunnel') return 'JSON';
@@ -29,6 +30,11 @@ type LegacySession = {
 /** Own the authenticated loopback HTTP gateway and MCP transports; public tunnels are managed separately. */
 export class Gateway {
   private server?: Server;
+  private oauth?: OAuthServer;
+  setOAuth(oauth: OAuthServer) {
+    this.oauth?.close();
+    this.oauth = oauth;
+  }
   private pending = 0;
   private mediaInFlight = 0;
   private legacyPending = new Map<string, number>();
@@ -117,6 +123,7 @@ export class Gateway {
   }
   async stop() {
     this.stopped = true;
+    this.oauth?.close();
     this.scheduler.close();
     for (const id of [...this.legacySessions.keys()]) this.closeLegacy(id);
     for (const controller of this.requests.keys()) controller.abort();
@@ -134,6 +141,13 @@ export class Gateway {
       return;
     }
     const raw = req.url || '';
+    if (
+      this.oauth &&
+      raw.startsWith('/') &&
+      !raw.startsWith('//') &&
+      (await this.oauth.handle(req, res))
+    )
+      return;
     // Only an exact /mcp?access_token=<issued token> is accepted. Never pass
     // URL credentials to the SDK, legacy SSE, or diagnostics.
     const direct = /^\/mcp\?access_token=([A-Za-z0-9_-]{43})$/.exec(raw);
@@ -174,16 +188,22 @@ export class Gateway {
         )
       : typeof auth === 'string' && auth.startsWith('Bearer ')
         ? authenticate(
-            this.agents().filter((a) => a.authSource !== 'direct'),
+            this.agents().filter((a) => a.authSource !== 'direct' && a.authSource !== 'oauth'),
             auth.slice(7),
-          )
+          ) || (!legacyRoute ? this.oauth?.authenticate(auth.slice(7)) : undefined)
         : undefined;
     if (!agent) {
       if (directAttempt) {
         res.writeHead(401).end();
         return;
       }
-      res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+      res
+        .writeHead(401, {
+          'WWW-Authenticate': this.oauth
+            ? 'Bearer resource_metadata="' + this.oauth.metadataUrl + '", scope="mcp"'
+            : 'Bearer',
+        })
+        .end();
       return;
     }
     if (direct) req.url = '/mcp';
@@ -272,7 +292,11 @@ export class Gateway {
       !agent.paused &&
       agent.expires > Date.now();
     const security =
-      agent.authSource === 'direct' ? { securitySchemes: [{ type: 'noauth' }] } : undefined;
+      agent.authSource === 'direct'
+        ? { securitySchemes: [{ type: 'noauth' }] }
+        : agent.authSource === 'oauth'
+          ? this.oauth?.security
+          : undefined;
     const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
     const error = (e: unknown) => {
       const tag = errorTag(e);

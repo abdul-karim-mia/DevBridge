@@ -43,6 +43,7 @@ import { ConnectionState } from './core/connection-state';
 import { ActivityManager } from './core/activity';
 import { ApprovalManager } from './core/approvals';
 import { credentialText, rotateDigest } from './core/credential-format';
+import { OAuthServer, webClients, type ClientProfile, type Registration } from './core/oauth';
 import { RecoveryBudget, RecoveryPlan, sameSet } from './core/recovery';
 import { Provider, Tunnel } from './tunnel';
 import {
@@ -75,6 +76,7 @@ class Controller {
   private error = '';
   private recovery: Summary['recovery'];
   private gateway?: Gateway;
+  private oauth?: OAuthServer;
   private router?: WorkspaceRouter;
   private approvalLock = new Locks();
   private connection = new ConnectionState();
@@ -143,7 +145,11 @@ class Controller {
     return this.context.workspaceState.update(
       'persistedAgents',
       this.agents.filter(
-        (a) => a.expires > Date.now() && a.workspaces && Object.keys(a.workspaces).length > 0,
+        (a) =>
+          a.authSource !== 'oauth' &&
+          a.expires > Date.now() &&
+          a.workspaces &&
+          Object.keys(a.workspaces).length > 0,
       ),
     );
   }
@@ -202,7 +208,8 @@ class Controller {
       .map((a) => ({
         id: a.id,
         name: a.name,
-        mode: a.authSource === 'direct' ? 'Direct URL' : 'Bearer',
+        mode:
+          a.authSource === 'direct' ? 'Direct URL' : a.authSource === 'oauth' ? 'OAuth' : 'Bearer',
         expires: a.expires,
         permanent: neverExpires(a),
         paused: !!a.paused,
@@ -449,6 +456,11 @@ class Controller {
   private async rotateAgent(agent: Agent) {
     const endpoint = this.endpoint;
     if (!endpoint || !this.router) throw Error('Connect before rotating credentials');
+    if (agent.authSource === 'oauth') {
+      throw Error(
+        'OAuth tokens renew automatically. Revoke and reconnect to replace the authorization.',
+      );
+    }
     const format =
       agent.authSource === 'direct'
         ? 'direct'
@@ -1252,6 +1264,18 @@ class Controller {
       }
       check();
       this.endpoint = endpoint;
+      if (endpoint.startsWith('https://')) {
+        this.oauth = new OAuthServer(
+          endpoint,
+          (a) =>
+            this.agents.includes(a) &&
+            a.expires > Date.now() &&
+            this.gateway === gateway &&
+            vscode.workspace.isTrusted,
+          (a) => this.revoke(a),
+        );
+        gateway.setOAuth(this.oauth);
+      }
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
         if (
@@ -1860,48 +1884,68 @@ class Controller {
     const roots = router.all();
     if (!roots.length) throw Error('Authorize a workspace first.');
     const configuredHours = vscode.workspace.getConfiguration('devbridge').get('sessionHours', 8);
+    const oauth = this.oauth;
+    const profileOptions = (Object.keys(webClients) as ClientProfile[]).map((id) => ({
+      value: id,
+      label: webClients[id].name,
+      description: webClients[id].instructions,
+    }));
     const fields: Field[] = [
-      {
-        key: 'client',
-        label: 'AI client',
-        kind: 'tabs',
-        options: [
+      { key: 'client', label: 'Web AI client', kind: 'tabs', options: profileOptions },
+      ...profileOptions.flatMap(({ value }): Field[] => {
+        const modes = [
+          ...(oauth
+            ? webClients[value].methods.map((m) => ({
+                value: m,
+                label:
+                  m === 'cimd'
+                    ? 'OAuth · Published identity'
+                    : m === 'dcr'
+                      ? 'OAuth · Automatic registration'
+                      : 'OAuth · Own client ID',
+              }))
+            : []),
+          { value: 'direct', label: 'Token · Private MCP URL' },
+          { value: 'json', label: 'Token · Bearer JSON' },
+          { value: 'bearer', label: 'Token · Bearer token only' },
+          ...(this.legacyEnabled ? [{ value: 'legacy', label: 'Token · Legacy SSE' }] : []),
+        ];
+        const key = 'method_' + value;
+        const redirectModes = value === 'token' ? ['manual', 'dcr'] : ['manual'];
+        return [
           {
-            value: 'chatgpt',
-            label: 'ChatGPT',
+            key,
+            label: 'Authentication',
+            kind: 'select',
+            options: modes,
+            when: { key: 'client', values: [value] },
+          },
+          {
+            key: 'redirect_' + value,
+            label: 'OAuth redirect URI',
+            kind: 'text',
+            required: true,
+            max: 2048,
             description:
-              'Copies a private MCP URL. Paste into your custom MCP connection and choose No authentication.',
+              'Copy the exact HTTPS redirect URI from the web client. Never enter a gateway URL here.',
+            when: [
+              { key: 'client', values: [value] },
+              { key, values: redirectModes },
+            ],
           },
           {
-            value: 'claude',
-            label: 'Claude',
+            key: 'secret_' + value,
+            label: 'Generate a client secret',
+            kind: 'checkbox',
             description:
-              'Copies JSON with a Bearer header for compatible remote MCP configurations.',
+              'Optional for public PKCE clients. Enable if the client requires a secret.',
+            when: [
+              { key: 'client', values: [value] },
+              { key, values: ['manual'] },
+            ],
           },
-          {
-            value: 'gemini',
-            label: 'Gemini',
-            description: 'Copies a private MCP URL for a compatible remote MCP client.',
-          },
-          {
-            value: 'token',
-            label: 'Custom',
-            description: 'Choose the connection format your MCP client supports.',
-          },
-        ],
-      },
-      {
-        key: 'format',
-        label: 'Connection format',
-        kind: 'select',
-        when: { key: 'client', values: ['token'] },
-        options: [
-          { value: 'json', label: 'MCP JSON (Bearer header)' },
-          { value: 'direct', label: 'Private connection URL' },
-          { value: 'bearer', label: 'Bearer token only' },
-          ...(this.legacyEnabled ? [{ value: 'legacy', label: 'Legacy SSE configuration' }] : []),
-        ],
-      },
+        ];
+      }),
       {
         key: 'roots',
         label: 'Workspaces',
@@ -1950,7 +1994,7 @@ class Controller {
       {
         title: 'Connect agent',
         description:
-          'Choose your client, grant workspace access and copy its credential. Preset: ' +
+          'Choose OAuth or the existing token system. OAuth requires local approval and ends on gateway disconnect. Preset: ' +
           this.preset +
           '.' +
           (this.shellPermission === 'allow' && this.rules.execute !== 'block'
@@ -1959,14 +2003,34 @@ class Controller {
         fields,
         initial: {
           client: this.context.workspaceState.get('lastAgentClient', 'claude'),
-          format: 'json',
+          ...Object.fromEntries(
+            profileOptions.flatMap(({ value }) => [
+              [
+                'method_' + value,
+                oauth
+                  ? webClients[value].methods[0]
+                  : value === 'claude' || value === 'token'
+                    ? 'json'
+                    : 'direct',
+              ],
+              [
+                'redirect_' + value,
+                value === 'claude'
+                  ? 'https://claude.ai/api/mcp/auth_callback'
+                  : value === 'chatgpt'
+                    ? 'https://chatgpt.com/connector_platform_oauth_redirect'
+                    : '',
+              ],
+              ['secret_' + value, value === 'gemini'],
+            ]),
+          ),
           roots: roots.length === 1 ? [roots[0].id] : [],
           lifetime: 'timed',
           hours: configuredHours,
           name: '',
           consent: false,
         },
-        submit: 'Create & copy',
+        submit: 'Connect & copy',
       },
       120000,
       (values) => {
@@ -1979,24 +2043,109 @@ class Controller {
       throw Error('Workspace access changed; try again.');
     const rules = this.rules;
     const hours = result.lifetime === 'until-revoked' ? 0 : Number(result.hours || configuredHours);
-    const format =
-      result.client === 'chatgpt' || result.client === 'gemini'
-        ? 'direct'
-        : result.client === 'claude'
-          ? 'json'
-          : (result.format as 'direct' | 'json' | 'bearer' | 'legacy');
-    const direct = format === 'direct';
-    if (format === 'legacy' && !this.legacyEnabled) throw Error('Legacy SSE is not enabled');
+    const profile = result.client as ClientProfile;
+    const method = String(result['method_' + profile]);
     const customName = String(result.name || '').trim();
-    const clientNames: Record<string, string> = {
-      chatgpt: 'ChatGPT',
-      claude: 'Claude',
-      gemini: 'Gemini',
-      token: 'Custom',
-    };
     const name =
       customName ||
-      `${clientNames[String(result.client)]} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      webClients[profile].name +
+        ' · ' +
+        new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (['cimd', 'dcr', 'manual'].includes(method)) {
+      if (!oauth || this.oauth !== oauth) throw Error('OAuth requires a connected HTTPS gateway');
+      const endpoint = this.endpoint;
+      const grants = router.grants(ids, rules);
+      const snapshot = structuredClone(rules);
+      const shell = this.shellPermission;
+      const registered = oauth.arm(
+        profile,
+        method as Registration,
+        async (info) => {
+          const permitted = await vscode.window.showWarningMessage(
+            'Authorize ' + name + ' via OAuth?',
+            {
+              modal: true,
+              detail:
+                'Compare code: ' +
+                info.comparison +
+                '\nCallback: ' +
+                info.redirect +
+                '\nWorkspaces: ' +
+                roots
+                  .filter((r) => ids.includes(r.id))
+                  .map((r) => r.name)
+                  .join(', ') +
+                '\nPermissions: ' +
+                groups.map((g) => labels[g] + ': ' + snapshot[g]).join(', ') +
+                '\nShell: ' +
+                shell +
+                '\nOnly approve if the browser comparison code matches. OAuth access ends on disconnect.',
+            },
+            'Authorize',
+          );
+          if (
+            permitted !== 'Authorize' ||
+            this.oauth !== oauth ||
+            this.endpoint !== endpoint ||
+            this.router !== router ||
+            !vscode.workspace.isTrusted ||
+            JSON.stringify(this.rules) !== JSON.stringify(snapshot) ||
+            this.shellPermission !== shell ||
+            !ids.every((id) =>
+              router.all().some((r) => r.id === id && r.generation === grants[id]?.generation),
+            )
+          )
+            return;
+          const { agent } = issueAgent(name, snapshot, hours, grants, 'oauth');
+          this.registerAgent(agent);
+          return agent;
+        },
+        String(result['redirect_' + profile] || ''),
+        result['secret_' + profile] === true,
+      );
+      await vscode.env.clipboard.writeText(endpoint);
+      void this.context.workspaceState.update('lastAgentClient', profile);
+      this.notice =
+        'OAuth pairing open for 15 minutes. MCP URL copied. ' + webClients[profile].instructions;
+      this.render();
+      if (registered) {
+        // Copy individual values without displaying raw secrets in logs or persisted state.
+        const choices = [
+          'Copy client ID',
+          ...(registered.clientSecret ? ['Copy client secret'] : []),
+          'Copy MCP URL',
+          'Done',
+        ];
+        for (;;) {
+          const selected = await vscode.window.showQuickPick(choices, {
+            title: 'OAuth setup — ' + webClients[profile].name,
+            placeHolder: 'Copy each value into the web client',
+            ignoreFocusOut: true,
+          });
+          if (!selected || selected === 'Done' || this.oauth !== oauth) break;
+          await vscode.env.clipboard.writeText(
+            selected === 'Copy client ID'
+              ? registered.clientId
+              : selected === 'Copy client secret'
+                ? registered.clientSecret!
+                : endpoint,
+          );
+        }
+      } else
+        void vscode.window.showInformationMessage(
+          'MCP URL copied. ' +
+            webClients[profile].instructions +
+            ' Approve the matching comparison code in VS Code.',
+        );
+      return;
+    }
+    const format = method as 'direct' | 'json' | 'bearer' | 'legacy';
+    if (
+      !['direct', 'json', 'bearer', 'legacy'].includes(format) ||
+      (format === 'legacy' && !this.legacyEnabled)
+    )
+      throw Error('Unsupported connection format');
+    const direct = format === 'direct';
     const { agent, token } = issueAgent(
       name,
       rules,
@@ -2023,6 +2172,7 @@ class Controller {
   }
   /** Invalidate the credential and cancel pending approvals, queued work and tracked jobs. */
   private revoke(agent: Agent) {
+    this.oauth?.forget(agent);
     this.approvals.cancelAgent(agent.id);
     this.activityManager.forget(agent.id);
     clearTimeout(this.expiryTimers.get(agent.id));
@@ -2404,6 +2554,9 @@ class Controller {
     joined?.close();
     const coordinator = this.coordinator;
     this.coordinator = undefined;
+    this.oauth?.close();
+    this.oauth = undefined;
+    for (const agent of this.agents.filter((a) => a.authSource === 'oauth')) this.revoke(agent);
     this.endpoint = '';
     this.router?.clear();
     this.router = undefined;

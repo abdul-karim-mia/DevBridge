@@ -4,7 +4,7 @@
 
 Please use GitHub's private vulnerability reporting on the repository when available. Do not open public issues containing exploitable details, access tokens, private connection URLs or confidential logs. Include the affected version, impact and a minimal synthetic reproduction. Fixes are best effort; use the latest release.
 
-DevBridge is a development tool, not a security sandbox. Remote access is opt-in and limited to the explicitly authorized non-overlapping roots for native file operations. All MCP requests require a locally issued timed or explicitly permanent credential: either a connection URL token or a bearer token. DevBridge has no OAuth flow, no dynamic client registration and no authorization server endpoints.
+DevBridge is a development tool, not a security sandbox. Remote access is opt-in and limited to the explicitly authorized non-overlapping roots for native file operations. All MCP tool requests require a locally authorized credential: a connection URL token, static bearer token, or OAuth access token. OAuth discovery, registration and authorization endpoints do not expose workspace data.
 
 ## Boundaries
 
@@ -13,7 +13,7 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 - Native file path checks reject known unsafe paths and links; they do not provide OS-enforced isolation from a malicious process racing filesystem operations.
 - The MCP gateway is bound to loopback. Public tunnel providers route authenticated requests; they can process traffic. AI clients receive tool outputs.
 - Redaction is best-effort and cannot detect all secrets, especially across truncated output boundaries. Avoid connecting sensitive workspaces.
-- Credential digests, expiration and grants persist in local VS Code workspace state; raw issued credentials do not. Paged results are ephemeral. Shared notes and preset settings are local. Disconnect stops access but does not revoke saved credentials. Do not place credentials in notes or command arguments.
+- Static credential digests, expiration and grants persist in local VS Code workspace state; raw issued credentials do not. OAuth registrations, digests and grants remain in gateway memory and are discarded on disconnect. Paged results are ephemeral. Shared notes and preset settings are local. Do not place credentials in notes or command arguments.
 
 ## Multi-agent, multi-workspace and streaming controls (v0.2)
 
@@ -37,7 +37,16 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 
 ## Direct URL authentication (v0.5.0)
 
-Direct URL credentials are an explicit opt-in compatibility option, not anonymous access. Only a separately issued direct credential is accepted on the exact modern /mcp access_token query route. Mixing an Authorization header with a query token, supplying duplicate parameters, expired/revoked/paused credentials, or reusing a header credential in a URL is rejected. Direct credentials are not accepted in bearer headers or legacy SSE. The gateway strips the query before SDK dispatch, avoids reflecting credentials, and returns no-store/no-referrer headers. Unauthenticated /mcp requests receive a plain `WWW-Authenticate: Bearer` challenge. No raw token or generated private URL is persisted in DevBridge; the clipboard and client receive the full secret. Provider and client logging, clipboard history, shared configuration and OS-level access remain risks outside this guarantee. Prefer bearer headers when available.
+Direct URL credentials are an explicit opt-in compatibility option, not anonymous access. Only a separately issued direct credential is accepted on the exact modern /mcp access_token query route. Mixing an Authorization header with a query token, supplying duplicate parameters, expired/revoked/paused credentials, or reusing a header credential in a URL is rejected. Direct credentials are not accepted in bearer headers or legacy SSE. The gateway strips the query before SDK dispatch, avoids reflecting credentials, and returns no-store/no-referrer headers. Unauthenticated /mcp requests receive a Bearer challenge, with OAuth protected-resource metadata on an HTTPS gateway. No raw token or generated private URL is persisted in DevBridge; the clipboard and client receive the full secret. Provider and client logging, clipboard history, shared configuration and OS-level access remain risks outside this guarantee. Prefer bearer headers when available.
+
+## Local OAuth authorization (unreleased)
+
+- Remote HTTPS only. A local Connect agent action opens a 15-minute pairing window for a selected client profile and registration method. Registration never authorizes access; the browser and VS Code show a matching comparison code, and local user consent is mandatory.
+- Authorization codes are one-use, expire after 60 seconds and bind the exact registered redirect, client and S256 PKCE challenge. OAuth sessions are bound to this gateway resource; mismatched resource indicators and unsupported scopes are rejected. The issuer is derived from the verified endpoint, not request headers.
+- CIMD fetches are restricted to documented ChatGPT and Claude HTTPS metadata URLs, without redirects, with bounded response size and a timeout. Dynamic registrations are bounded and accepted only during locally initiated pairing. Other clients need an exact locally supplied HTTPS callback.
+- Access tokens are opaque and expire within an hour or at grant expiry, whichever comes first. Only digests are retained. Refresh tokens rotate; reuse revokes the grant. Pause, expiry and revocation are enforced by the existing agent policy, not by the browser.
+- OAuth sessions are in memory only. Gateway shutdown invalidates them. Static tokens remain separate and unchanged. PKCE public clients and client-secret methods are supported, not private_key_jwt or OIDC. Published client metadata describes a client but does not itself authenticate a user. Do not approve unexpected comparison codes.
+- Synthetic protocol and live tunnel tests are not an independent security audit or proof of interoperability with every web-client version.
 
 ## Provider credentials (v0.4)
 
