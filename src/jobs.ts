@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { redactSlice } from './policy';
 import { diagnosticText } from './core/activity';
+import { advertisedPorts, ownsListener, localHttp, type LocalHttpInput } from './core/local-server';
 interface Job {
   id: string;
   owner: string;
@@ -43,7 +44,10 @@ export function shellInvocation(script: string, preference = 'auto', platform = 
 }
 export class Jobs {
   private jobs = new Map<string, Job>();
-  constructor(private limit = 4) {}
+  constructor(
+    private limit = 4,
+    private environment: () => NodeJS.ProcessEnv = () => process.env,
+  ) {}
   get maxRunning() {
     return this.limit;
   }
@@ -92,6 +96,7 @@ export class Jobs {
     }
     const child = spawn(executable, args, {
       cwd,
+      env: this.environment(),
       shell: false,
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -194,6 +199,49 @@ export class Jobs {
     return [...this.jobs.values()]
       .filter((j) => j.owner === owner)
       .map((j) => ({ id: j.id, state: j.state, exitCode: j.exitCode }));
+  }
+  servers(owner: string) {
+    return [...this.jobs.values()]
+      .filter((j) => j.owner === owner && j.state === 'running' && !j.settled)
+      .flatMap((j) =>
+        advertisedPorts(j.output).map((port) => ({
+          jobId: j.id,
+          port,
+          address: '127.0.0.1',
+          status: 'candidate' as const,
+        })),
+      );
+  }
+  async verifyServer(owner: string, id: string, port: number) {
+    const job = this.get(owner, id);
+    if (
+      job.state !== 'running' ||
+      job.settled ||
+      !job.child.pid ||
+      !advertisedPorts(job.output).includes(port)
+    )
+      throw Error('No running managed server candidate');
+    const pid = job.child.pid;
+    if (
+      !(await ownsListener(pid, port, job.started)) ||
+      job.state !== 'running' ||
+      job.settled ||
+      job.child.pid !== pid
+    )
+      throw Error('Listener ownership could not be verified');
+    return { jobId: id, port, status: 'verified' as const };
+  }
+  async requestServer(
+    owner: string,
+    id: string,
+    input: LocalHttpInput,
+    check: () => void,
+    signal?: AbortSignal,
+  ) {
+    await this.verifyServer(owner, id, input.port);
+    check();
+    signal?.throwIfAborted();
+    return localHttp(input, signal);
   }
   output(owner: string, id: string, offset = 0) {
     const j = this.get(owner, id);

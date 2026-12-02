@@ -10,6 +10,15 @@ import { Workspace } from './workspace';
 import { Jobs } from './jobs';
 import { Locks } from './locks';
 import { Results } from './results';
+import { detectProject, runtimeInfo } from './core/developer';
+import { Checkpoints, applyHunks } from './core/checkpoints';
+import {
+  ProjectMemory,
+  memoryPatch,
+  taskPatch,
+  decisionPatch,
+  revisionSchema,
+} from './core/project-memory';
 const exec = promisify(execFile);
 const path = z.string().min(1).max(1024);
 const line = z.number().int().min(1).max(1000000);
@@ -29,6 +38,7 @@ export interface Host {
   active: (agent: Agent) => boolean;
   audit: (agent: Agent, op: string, status: string, ms: number) => void;
   diagnostics?: () => unknown;
+  activeEditor?: () => Promise<unknown>;
   symbols?: (path: string) => Promise<unknown>;
   forceWriteApproval?: boolean;
   intelligence?: (
@@ -41,6 +51,7 @@ export interface Host {
   outputLimit?: () => number;
   shellPermission?: () => Decision;
   shellPreference?: () => string;
+  memory?: ProjectMemory;
   projectGet?: () => unknown;
   projectSet?: (notes: string) => Promise<void>;
 }
@@ -56,10 +67,12 @@ interface Operation {
 export class Registry {
   private operations = new Map<string, Operation>();
   private results = new Results();
+  private checkpoints = new Checkpoints();
   private locks = new Locks();
   private repoKey: string;
   clearResults(owner?: string) {
     this.results.clear(owner);
+    this.checkpoints.clear(owner);
   }
   format(agent: Agent, id: string, value: unknown, max: number) {
     return id === 'result.read'
@@ -163,6 +176,80 @@ export class Registry {
           await host.projectSet!(redact(a.notes));
           return { updated: true };
         },
+      );
+    }
+    if (host.memory) {
+      const memory = host.memory;
+      add(
+        'project.memory',
+        'context',
+        'Read structured project memory including its revision, tasks, decisions and handoff notes.',
+        'read',
+        empty,
+        () => memory.read(),
+      );
+      add(
+        'project.history',
+        'context',
+        'Read revision history metadata.',
+        'read',
+        empty,
+        () => memory.read().history,
+      );
+      add(
+        'project.memory.update',
+        'edit',
+        'Update selected project memory fields at the expected revision. Never store credentials.',
+        'edit',
+        z.object({ revision: revisionSchema, patch: memoryPatch }).strict(),
+        (a, agent, signal) =>
+          memory.update(
+            a.revision,
+            agent.name,
+            a.patch,
+            () => host.active(agent) && !signal?.aborted,
+          ),
+        host.forceWriteApproval,
+      );
+      add(
+        'project.task',
+        'edit',
+        'Create or update a project task using the expected revision.',
+        'edit',
+        z.object({ revision: revisionSchema, task: taskPatch }).strict(),
+        (a, agent, signal) =>
+          memory.task(a.revision, agent.name, a.task, () => host.active(agent) && !signal?.aborted),
+        host.forceWriteApproval,
+      );
+      add(
+        'project.decision',
+        'edit',
+        'Record an architecture or project decision at the expected revision.',
+        'edit',
+        z.object({ revision: revisionSchema, decision: decisionPatch }).strict(),
+        (a, agent, signal) =>
+          memory.decision(
+            a.revision,
+            agent.name,
+            a.decision,
+            () => host.active(agent) && !signal?.aborted,
+          ),
+        host.forceWriteApproval,
+      );
+      add(
+        'project.handoff',
+        'edit',
+        'Save a shared handoff summary for another agent using the expected revision.',
+        'edit',
+        z.object({ revision: revisionSchema, summary: z.string().max(6000) }).strict(),
+        (a, agent, signal) =>
+          memory.update(
+            a.revision,
+            agent.name,
+            { handoff: a.summary },
+            () => host.active(agent) && !signal?.aborted,
+          ),
+        host.forceWriteApproval,
       );
     }
     add(
@@ -394,10 +481,118 @@ export class Registry {
               throw Error('Session or permissions changed; retry');
             for (const f of a.files) await host.beforeWrite?.(await w.resolve(f.path));
           };
-          return w.editMany(a.files, a.preview, check);
+          return w.editMany(a.files, a.preview, check, (files) =>
+            this.checkpoints.add(
+              agent.id,
+              files.map((f) => ({
+                path: f.path,
+                before: f.text,
+                beforeHash: f.expected,
+                afterHash: f.hash,
+              })),
+            ),
+          );
         });
       },
       host.forceWriteApproval,
+    );
+    const preparePatchSchema = z
+      .object({
+        files: z
+          .array(z.object({ path, hash: digest, patch: z.string().min(1).max(200000) }).strict())
+          .min(1)
+          .max(8),
+        preview: z.boolean().default(false),
+      })
+      .strict();
+    const batchChange = async (
+      agent: Agent,
+      signal: AbortSignal | undefined,
+      files: { path: string; hash: string; transform: (text: string) => string }[],
+      preview: boolean,
+      record: boolean,
+    ) => {
+      const replace = this.operations.get('file.replaceMany')!;
+      const permission = this.decision(agent, 'file.replaceMany', replace);
+      if (permission === 'block') throw Error('Blocked by local permission policy');
+      const keys = await Promise.all(files.map(async (f) => this.lockKey(await w.resolve(f.path))));
+      if (new Set(keys).size !== keys.length) throw Error('Duplicate file in batch');
+      return this.locks.withMany(keys, async () => {
+        const check = async () => {
+          signal?.throwIfAborted();
+          if (
+            !host.active(agent) ||
+            this.decision(agent, 'file.replaceMany', replace) !== permission
+          )
+            throw Error('Session or permissions changed; retry');
+          for (const f of files) await host.beforeWrite?.(await w.resolve(f.path));
+        };
+        await check();
+        const prepared = await Promise.all(
+          files.map((f) => w.prepareContent(f.path, f.hash, f.transform)),
+        );
+        return w.applyPrepared(
+          prepared,
+          preview,
+          check,
+          record
+            ? (items) =>
+                this.checkpoints.add(
+                  agent.id,
+                  items.map((f) => ({
+                    path: f.path,
+                    before: f.text,
+                    beforeHash: f.expected,
+                    afterHash: f.hash,
+                  })),
+                )
+            : undefined,
+        );
+      });
+    };
+    add(
+      'file.patch',
+      'edit',
+      'Apply strict unified diff hunks to up to eight existing versioned text files. No create/delete or fuzzy matches; local approval required.',
+      'edit',
+      preparePatchSchema,
+      (a, agent, signal) =>
+        batchChange(
+          agent,
+          signal,
+          a.files.map((f) => ({ ...f, transform: (text: string) => applyHunks(text, f.patch) })),
+          a.preview,
+          true,
+        ),
+      true,
+    );
+    add(
+      'checkpoint.list',
+      'inspect',
+      'List your session edit checkpoints (metadata only).',
+      'read',
+      empty,
+      (_, agent) => this.checkpoints.list(agent.id),
+    );
+    add(
+      'checkpoint.restore',
+      'edit',
+      'Restore your existing-file checkpoint only when every current hash matches. Local approval required.',
+      'edit',
+      z.object({ id: z.string().uuid() }).strict(),
+      async (a, agent, signal) => {
+        const cp = this.checkpoints.get(agent.id, a.id);
+        const result = await batchChange(
+          agent,
+          signal,
+          cp.changes.map((f) => ({ path: f.path, hash: f.afterHash, transform: () => f.before })),
+          false,
+          false,
+        );
+        cp.restored = true;
+        return result;
+      },
+      true,
     );
     add(
       'file.editLines',
@@ -490,6 +685,75 @@ export class Registry {
       host.forceWriteApproval,
     );
     add(
+      'environment.info',
+      'context',
+      'Report host OS, architecture and installed runtime versions (runs bounded version probes; local approval required).',
+      'execute',
+      empty,
+      () => runtimeInfo(),
+      true,
+    );
+    add(
+      'project.detect',
+      'context',
+      'Detect project markers, package manager and available test/build/lint/typecheck/dev commands without running them.',
+      'read',
+      z.object({ cwd: path.default('.') }).strict(),
+      (a) => detectProject(w, a.cwd),
+    );
+    for (const action of ['test', 'build', 'lint', 'typecheck', 'dev'] as const) {
+      add(
+        'project.' + action,
+        'run',
+        'Run the detected project ' +
+          action +
+          ' command. Project scripts execute as your OS user; local approval required.',
+        'execute',
+        z
+          .object({
+            cwd: path.default('.'),
+            timeoutMs: z.number().int().min(1000).max(600000).default(120000),
+            waitMs: z.number().int().min(0).max(30000).default(0),
+          })
+          .strict(),
+        async (a, agent, signal) => {
+          const cwd = await w.resolve(a.cwd);
+          if (!(await stat(cwd)).isDirectory()) throw Error('Working directory is not a directory');
+          const plan = (await detectProject(w, a.cwd)).plans[action];
+          if (!plan) throw Error('No detected ' + action + ' command; use project.detect');
+          signal?.throwIfAborted();
+          if (!host.active(agent)) throw Error('Session revoked');
+          const windowsShim =
+            process.platform === 'win32' &&
+            ['npm', 'pnpm', 'yarn', 'mvn', 'gradle'].includes(plan.executable);
+          // Only internally generated, constant executable and arguments are passed to cmd.
+          const job = windowsShim
+            ? j.start(
+                agent.id,
+                'cmd.exe',
+                ['/d', '/s', '/c', plan.executable + ' ' + plan.args.join(' ')],
+                cwd,
+                a.timeoutMs,
+              )
+            : j.start(agent.id, plan.executable, plan.args, cwd, a.timeoutMs);
+          if (!a.waitMs) return { ...job, plan };
+          await j.wait(agent.id, job.id, a.waitMs, signal);
+          if (!host.active(agent)) throw Error('Session revoked');
+          return { ...j.output(agent.id, job.id, 0), plan };
+        },
+        true,
+      );
+    }
+    if (host.activeEditor)
+      add(
+        'editor.active',
+        'inspect',
+        'Report the active editor file and cursor/selection bounds in this authorized workspace.',
+        'read',
+        empty,
+        () => host.activeEditor!(),
+      );
+    add(
       'command.run',
       'run',
       'Start a command with explicit arguments; local approval required.',
@@ -541,6 +805,77 @@ export class Registry {
     );
     add('job.list', 'process', 'List your command jobs.', 'execute', empty, (_, agent) =>
       j.list(agent.id),
+    );
+    add(
+      'server.list',
+      'process',
+      'List candidate localhost servers advertised by your running jobs; not yet verified.',
+      'execute',
+      empty,
+      (_, agent) => j.servers(agent.id),
+    );
+    const serverTarget = z
+      .object({ id: z.string().uuid(), port: z.number().int().min(1).max(65535) })
+      .strict();
+    add(
+      'server.inspect',
+      'process',
+      'Verify that a running job owns a listening local TCP port.',
+      'execute',
+      serverTarget,
+      (a, agent) => j.verifyServer(agent.id, a.id, a.port),
+      true,
+    );
+    add(
+      'server.stop',
+      'process',
+      'Stop your verified managed development server job.',
+      'execute',
+      serverTarget,
+      async (a, agent, signal) => {
+        const stop = this.operations.get('job.stop')!;
+        if (this.decision(agent, 'job.stop', stop) === 'block')
+          throw Error('Blocked by local permission policy');
+        await j.verifyServer(agent.id, a.id, a.port);
+        signal?.throwIfAborted();
+        if (!host.active(agent)) throw Error('Session revoked');
+        if (this.decision(agent, 'job.stop', stop) === 'block')
+          throw Error('Blocked by local permission policy');
+        return j.stop(agent.id, a.id);
+      },
+      true,
+    );
+    add(
+      'http.request',
+      'run',
+      'Send a bounded HTTP request to a verified port of your own managed job on 127.0.0.1. No redirects, cookies or arbitrary hosts. Local approval required.',
+      'execute',
+      serverTarget
+        .extend({
+          method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
+          path: z
+            .string()
+            .min(1)
+            .max(2048)
+            .refine((v) => v.startsWith('/') && !v.startsWith('//') && !/[\\r\\n\\x00]/.test(v)),
+          body: z.string().max(64000).optional(),
+          contentType: z
+            .enum(['application/json', 'text/plain', 'application/x-www-form-urlencoded'])
+            .optional(),
+          timeoutMs: z.number().int().min(500).max(10000).default(5000),
+        })
+        .strict(),
+      (a, agent, signal) =>
+        j.requestServer(
+          agent.id,
+          a.id,
+          a,
+          () => {
+            if (!host.active(agent)) throw Error('Session revoked');
+          },
+          signal,
+        ),
+      true,
     );
     add(
       'job.output',
@@ -619,6 +954,22 @@ export class Registry {
     };
     add('git.status', 'inspect', 'Inspect Git working tree and branch.', 'read', empty, () =>
       git(['status', '--short', '--branch']),
+    );
+    add(
+      'git.branch',
+      'inspect',
+      'Read current Git branch and upstream tracking status.',
+      'read',
+      empty,
+      () => git(['status', '--short', '--branch']),
+    );
+    add(
+      'git.show',
+      'inspect',
+      'Show commit metadata (not file contents) for a commit SHA.',
+      'read',
+      z.object({ commit: z.string().regex(/^[a-f0-9]{7,64}$/i) }).strict(),
+      (a) => git(['show', '--no-patch', '--no-notes', '--format=fuller', a.commit]),
     );
     add(
       'git.log',
@@ -755,9 +1106,11 @@ export class Registry {
       active: () => false,
       approve: async () => false,
       audit: () => {},
+      memory: new ProjectMemory(() => undefined, unavailable),
       projectGet: () => undefined,
       projectSet: unavailable,
       diagnostics: () => undefined,
+      activeEditor: unavailable,
       symbols: unavailable,
       intelligence: unavailable,
     }).catalog();
@@ -862,7 +1215,34 @@ export class Registry {
           id === 'file.create' || id === 'directory.create',
           id === 'file.create' && !!(parsed as { parents?: boolean }).parents,
         );
-        value = await this.locks.with(this.lockKey(target), execute);
+        value = await this.locks.with(this.lockKey(target), async () => {
+          const a = parsed as { path: string; hash?: string };
+          const versioned =
+            ['file.replace', 'file.replaceMany', 'file.editLines', 'file.append'].includes(id) &&
+            a.hash;
+          const before = versioned
+            ? await this.host.workspace.snapshotText(a.path, a.hash!)
+            : undefined;
+          const result = await execute();
+          if (
+            before &&
+            result &&
+            typeof result === 'object' &&
+            'hash' in result &&
+            typeof result.hash === 'string'
+          ) {
+            const checkpoint = this.checkpoints.add(agent.id, [
+              {
+                path: a.path,
+                before: before.text,
+                beforeHash: before.expected,
+                afterHash: result.hash,
+              },
+            ]);
+            return { ...result, ...(checkpoint ? { checkpoint } : {}) };
+          }
+          return result;
+        });
       } else value = await execute();
       // Save only after the exact locally approved operation was accepted; the current call retains its original grant identity.
       if (

@@ -139,7 +139,7 @@ footer {
   z-index: 5;
   background: var(--db-bg);
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 2px;
   padding: 4px 0 7px;
   border-bottom: 1px solid var(--db-line);
@@ -1462,4 +1462,14 @@ button:focus-visible {
 }
 .popup-actions.three-actions > button:last-child {
   grid-column: 1 / -1;
+}
+
+.project-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 250px) {
+  .tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }

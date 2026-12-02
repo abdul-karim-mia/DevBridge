@@ -19,6 +19,7 @@ export type RootOffer = z.infer<typeof rootSchema>;
 const methods = [
   'beforeWrite',
   'diagnostics',
+  'activeEditor',
   'symbols',
   'definition',
   'references',

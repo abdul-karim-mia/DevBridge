@@ -63,6 +63,10 @@
     },
     "commands": [
       {
+        "command": "devbridge.openControlCenter",
+        "title": "DevBridge: Open Control Center"
+      },
+      {
         "command": "devbridge.connect",
         "title": "DevBridge: Connect"
       },
@@ -125,6 +129,32 @@
           "default": "auto",
           "description": "Local shell for approved command scripts. Auto uses Windows PowerShell or /bin/sh. Other shells must be installed and available on PATH.",
           "scope": "machine"
+        },
+        "devbridge.executionEnvironment": {
+          "type": "string",
+          "enum": [
+            "minimal",
+            "project",
+            "inherited"
+          ],
+          "default": "inherited",
+          "scope": "machine",
+          "description": "Environment inherited by managed command jobs. Minimal retains essential runtime variables; Project adds explicitly approved host variable names; Inherited retains previous behavior. Not a sandbox."
+        },
+        "devbridge.executionEnvironmentVariables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "description": "Host variable names to include in Project mode. Values are never displayed by DevBridge."
+        },
+        "devbridge.persistAudit": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Retain up to 1000 metadata-only audit records per workspace across restarts."
         },
         "devbridge.maxOutputChars": {
           "type": "number",
@@ -207,6 +237,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
+    "ignore": "7.0.5",
     "zod": "4.6.7"
   },
   "devDependencies": {

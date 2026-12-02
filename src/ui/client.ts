@@ -402,6 +402,14 @@ function renderForm(f: FormRequest) {
   formDeadline = popup.deadline;
   if (f.review) page.append(reviewContent(f.review));
   if (f.detail) page.append(el('pre', 'review', f.detail));
+  if (f.previewChanges)
+    page.append(
+      button(
+        'View changes in editor',
+        () => api.postMessage({ type: 'previewChanges', id: f.id }),
+        'secondary',
+      ),
+    );
   if (f.copyActions?.length)
     page.append(
       copyControls(f, (key) => {
@@ -707,7 +715,10 @@ function checkSelection() {
 }
 window.addEventListener('message', (event) => {
   const message = event.data;
-  if (message.type === 'navigate' && (message.page === 'Access' || message.page === 'Agents')) {
+  if (
+    message.type === 'navigate' &&
+    (message.page === 'Access' || message.page === 'Agents' || message.page === 'Project')
+  ) {
     navigate(message.page);
     return;
   }

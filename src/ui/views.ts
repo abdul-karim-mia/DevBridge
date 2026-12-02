@@ -20,8 +20,8 @@ import {
   type Send,
   type Target,
 } from './components';
-export type Page = 'Home' | 'Agents' | 'Access' | 'Activity' | 'Settings';
-export const pages: Page[] = ['Home', 'Agents', 'Access', 'Activity', 'Settings'];
+export type Page = 'Home' | 'Agents' | 'Access' | 'Activity' | 'Project' | 'Settings';
+export const pages: Page[] = ['Home', 'Agents', 'Access', 'Activity', 'Project', 'Settings'];
 type Context = {
   state: Summary;
   send: Send;
@@ -272,6 +272,18 @@ function events(c: Context, limit = 100) {
 function home(c: Context) {
   const s = c.state,
     root = el('div', 'stack');
+  if (s.setupComplete === false && !s.connected && !s.busy && !s.joined) {
+    const welcome = section('Get started');
+    welcome.append(
+      el(
+        'p',
+        'muted',
+        'Choose a permission preset and connection provider. The gateway stays offline until you explicitly connect.',
+      ),
+      button('Set up DevBridge', () => c.send('setupWizard'), 'primary'),
+    );
+    root.append(welcome);
+  }
   root.append(connection(c));
   if (s.connected) {
     root.append(
@@ -349,6 +361,71 @@ function access(c: Context) {
   root.append(s.accessModel ? accessEditor(s, c.access) : permissionEditor(s, c.permissions));
   return root;
 }
+function project(c: Context) {
+  const s = c.state,
+    root = el('div', 'stack');
+  root.append(
+    pageTitle('Project', 'Shared workspace memory and agent handoffs.', 'Developer intelligence'),
+  );
+  if (!s.projects?.length) {
+    root.append(empty('Connect a workspace to view project memory.'));
+    return root;
+  }
+  const actions = section('Manage project');
+  actions.append(
+    nav(
+      'Shared memory',
+      'Summary, objective, architecture, conventions and handoff',
+      () => c.send('projectMemory'),
+      s.busy,
+    ),
+    nav('Tasks', 'Create or update shared tasks', () => c.send('projectTask'), s.busy),
+    nav('Decisions', 'Record architecture decisions', () => c.send('projectDecision'), s.busy),
+    nav('Legacy notes', 'Existing free-form project notes', () => c.send('notes'), s.busy),
+  );
+  root.append(actions);
+  for (const p of s.projects) {
+    const card = section(p.name);
+    if (p.error) {
+      card.append(el('p', 'muted', p.error));
+      root.append(card);
+      continue;
+    }
+    card.append(
+      detail('Revision', String(p.revision || 0)),
+      detail('Tasks', String(p.taskCount || 0)),
+      detail('Decisions', String(p.decisionCount || 0)),
+    );
+    for (const [label, value] of [
+      ['Summary', p.summary],
+      ['Objective', p.objective],
+      ['Handoff', p.handoff],
+    ])
+      if (value) card.append(el('h3', 'eyebrow', label), el('p', 'project-text', value));
+    for (const task of p.tasks || []) {
+      const r = el('div', 'item-title');
+      r.append(
+        el('strong', '', task.title),
+        pill(
+          task.status === 'in_progress'
+            ? 'In progress'
+            : task.status === 'done'
+              ? 'Done'
+              : 'Pending',
+          task.status === 'done' ? 'good' : 'neutral',
+        ),
+      );
+      card.append(r);
+    }
+    for (const decision of p.decisions || [])
+      card.append(
+        el('strong', '', decision.title),
+        el('p', 'muted project-text', decision.reason.slice(0, 300)),
+      );
+    root.append(card);
+  }
+  return root;
+}
 function settings(c: Context) {
   const s = c.state,
     root = el('div', 'stack');
@@ -388,6 +465,7 @@ function settings(c: Context) {
       detail('Default lifetime', s.runtime.sessionHours + ' h'),
       detail('Response limit', String(s.runtime.maxOutputChars)),
       detail('Stable tunnel recovery', s.runtime.autoReconnect ? 'On' : 'Off'),
+      detail('Command environment', s.runtime.executionEnvironment || 'Inherited'),
     );
   }
   runtime.append(
@@ -408,6 +486,17 @@ function settings(c: Context) {
       () => c.send('toggleCapture'),
     ),
     nav('Local output', 'Connection diagnostics and audit log', () => c.send('output')),
+    detail('Persistent metadata audit', s.persistAudit ? 'On' : 'Off'),
+    nav('Saved audit history', String(s.savedAuditCount || 0) + ' records · copy or clear', () =>
+      c.send('savedAudit'),
+    ),
+    nav('Open in editor', 'Use a wider control-center panel', () => c.send('openEditor')),
+    nav(
+      'Reset workspace data',
+      'Revoke saved credentials and clear this workspace’s DevBridge data',
+      () => c.send('resetWorkspace'),
+      s.connected || s.busy || s.joined,
+    ),
   );
   root.append(
     privacy,
@@ -430,6 +519,8 @@ export function renderView(page: Page, c: Context) {
       return access(c);
     case 'Activity':
       return activityView(c);
+    case 'Project':
+      return project(c);
     case 'Settings':
       return settings(c);
   }

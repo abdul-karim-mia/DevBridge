@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sensitive } from './policy';
 import { MEDIA_LIMIT, mediaType } from './media';
 import { globMatcher, RegexSearch } from './safe-search';
+import { IgnoreRules } from './core/ignore-rules';
 export const hash = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
 const ignored = new Set([
   '.git',
@@ -183,6 +184,7 @@ export class Workspace {
   async find(pattern: string, path = '.', limit = 100) {
     const base = await this.resolve(path);
     const files: string[] = [];
+    const ignores = new IgnoreRules(this);
     let scanned = 0,
       capped = false;
     const deadline = Date.now() + 3000;
@@ -202,11 +204,16 @@ export class Workspace {
         const target = p.join(dir, e.name);
         const relative = p.relative(this.root, target).replace(/\\/g, '/');
         if (e.isDirectory()) {
-          if (await this.verifyEntry(target, relative, true)) await walk(target);
+          if (
+            (await this.verifyEntry(target, relative, true)) &&
+            !(await ignores.ignored(target, true))
+          )
+            await walk(target);
           continue;
         }
         if (!e.isFile()) continue;
         scanned++;
+        if (await ignores.ignored(target, false)) continue;
         const matched = matcher
           ? matcher.test(relative) || matcher.test(e.name)
           : relative.toLowerCase().includes(needle);
@@ -229,6 +236,7 @@ export class Workspace {
   ) {
     const base = await this.resolve(path);
     const matches: { path: string; line: number; text: string }[] = [];
+    const ignores = new IgnoreRules(this);
     let scanned = 0;
     let capped = false;
     const globRe = options?.glob ? globMatcher(options.glob) : undefined;
@@ -275,10 +283,15 @@ export class Workspace {
         const target = p.join(dir, e.name);
         const relative = p.relative(this.root, target).replace(/\\/g, '/');
         if (e.isDirectory()) {
-          if (await this.verifyEntry(target, relative, true)) await walk(target);
+          if (
+            (await this.verifyEntry(target, relative, true)) &&
+            !(await ignores.ignored(target, true))
+          )
+            await walk(target);
           continue;
         }
         if (!e.isFile()) continue;
+        if (await ignores.ignored(target, false)) continue;
         if (globRe && !globRe.test(relative) && !globRe.test(e.name)) continue;
         if (await this.verifyEntry(target, relative, false)) await scanFile(target, relative);
       }
@@ -328,27 +341,44 @@ export class Workspace {
       ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await fs.readFile(target)) } : {}),
     };
   }
-  /** Validate the expected version and calculate the replacement before writing. */
-  async prepareEdit(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
-    const target = await this.resolve(path);
-    const st = await fs.stat(target);
+  async snapshotText(path: string, expected: string) {
+    const target = await this.resolve(path),
+      st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
     const original = await fs.readFile(target);
     if (hash(original) !== expected) throw Error('File changed; read it again');
-    const result = applyReplacements(decodeText(original), edits);
-    return { path, target, expected, original, result, mode: st.mode, hash: hash(result) };
+    return { path, target, expected, original, mode: st.mode, text: decodeText(original) };
+  }
+  async prepareContent(path: string, expected: string, transform: (text: string) => string) {
+    const f = await this.snapshotText(path, expected),
+      result = transform(f.text);
+    if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
+    return { ...f, result, hash: hash(result) };
+  }
+  /** Validate the expected version and calculate the replacement before writing. */
+  async prepareEdit(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
+    return this.prepareContent(path, expected, (text) => applyReplacements(text, edits));
   }
   /** Preflight every file. Roll back only matching written versions on failure; this is not a cross-file transaction. */
   async editMany(
     files: { path: string; hash: string; edits: { oldText: string; newText: string }[] }[],
     preview: boolean,
     check: () => Promise<void>,
+    onApplied?: (files: Awaited<ReturnType<Workspace['prepareContent']>>[]) => string | undefined,
   ) {
     const prepared = [] as Awaited<ReturnType<Workspace['prepareEdit']>>[];
     for (const f of files) {
       await check();
       prepared.push(await this.prepareEdit(f.path, f.hash, f.edits));
     }
+    return this.applyPrepared(prepared, preview, check, onApplied);
+  }
+  async applyPrepared(
+    prepared: Awaited<ReturnType<Workspace['prepareContent']>>[],
+    preview: boolean,
+    check: () => Promise<void>,
+    onApplied?: (files: Awaited<ReturnType<Workspace['prepareContent']>>[]) => string | undefined,
+  ) {
     const total = prepared.reduce((n, f) => n + f.original.length + Buffer.byteLength(f.result), 0);
     if (total > 8_000_000) throw Error('Batch exceeds 8 MB preparation budget');
     const summary = prepared.map((f) => ({
@@ -364,7 +394,8 @@ export class Workspace {
         await this.commit(f.path, f.target, f.expected, f.result, f.mode);
         written.push(f);
       }
-      return { files: summary };
+      const checkpoint = onApplied?.(prepared);
+      return { files: summary, ...(checkpoint ? { checkpoint } : {}) };
     } catch (e) {
       const rollbackFailed: string[] = [];
       for (const f of written.reverse()) {

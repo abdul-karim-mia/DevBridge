@@ -4,7 +4,7 @@ CI runs on branch pushes, pull requests and manual dispatch. The reusable verifi
 
 ## Publish a GitHub release
 
-1. Update the version in package.json, package-lock.json and the gateway version in src/server.ts. Update CHANGELOG.md.
+1. Update the version in package.json and package-lock.json (MCP server metadata reads the manifest automatically). Update CHANGELOG.md.
 2. Run npm run format, npm run check and npm test. Commit and push to main.
 3. Create and push a stable version tag that matches the manifest, for example:
 
@@ -24,6 +24,8 @@ GitHub Releases work without Marketplace setup. The Marketplace job is disabled 
 Follow Microsoft's [publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing). Register or confirm ownership of the publisher ID in package.json (currently devbridge; do not assume it is available). If changing that ID, note that VS Code treats the new publisher/extension pair as a different extension.
 
 Create a GitHub environment named marketplace and restrict deployment to trusted version tags. Configure required reviewers where supported. In Marketplace publisher management, configure a Trusted Publishing policy with owner abdul-karim-mia, repository DevBridge, workflow release.yml and environment marketplace. Then set the repository variable ENABLE_MARKETPLACE_PUBLISH to true. The job requests an OIDC identity and publishes the exact verified VSIX; it does not need a stored PAT. GitHub release publication precedes Marketplace publication. A Marketplace failure does not retract the GitHub release.
+
+For initial distribution, confirm publisher ownership and the production extension listing before enabling the publication job. The current publisher ID is not proof of Marketplace registration. Open VSX can accept a verified VSIX through an independently configured namespace and authorized access token; do not reuse Marketplace credentials. No public release or registry upload is performed by a local package build.
 
 ## Security and limitations
 

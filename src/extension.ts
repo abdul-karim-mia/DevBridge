@@ -29,7 +29,13 @@ import {
 import { Workspace } from './workspace';
 import { Jobs } from './jobs';
 import { Registry, Host } from './registry';
-import { editorServices, rejectDirty } from './editor';
+import {
+  editorServices,
+  rejectDirty,
+  registerEditPreview,
+  previewableEdits,
+  showEditPreview,
+} from './editor';
 import { Gateway, TransportMode, effectiveTransport, probeTransport } from './server';
 import { verifyEndpoint } from './endpoint-check';
 import { WorkspaceRouter, rootId, overlaps } from './router';
@@ -48,6 +54,9 @@ import { Sidebar } from './ui/sidebar';
 import { Action, TargetAction, Field, Summary, PermissionState } from './ui/protocol';
 import { ConnectionState } from './core/connection-state';
 import { ActivityManager } from './core/activity';
+import { ProjectMemory } from './core/project-memory';
+import { executionEnvironment, type EnvironmentMode } from './core/environment';
+import { SavedAudit } from './core/saved-audit';
 import { ApprovalManager, type ApprovalDecision } from './core/approvals';
 import { credentialText, rotateDigest } from './core/credential-format';
 import {
@@ -122,7 +131,30 @@ class Controller {
   private legacyEnabled = false;
   private tunnel = new Tunnel();
   private shutdown?: Promise<void>;
-  private jobs = new Jobs();
+  private jobs = new Jobs(4, () => {
+    const config = vscode.workspace.getConfiguration('devbridge');
+    return executionEnvironment(
+      config.inspect<EnvironmentMode>('executionEnvironment')?.globalValue || 'inherited',
+      config.inspect<string[]>('executionEnvironmentVariables')?.globalValue || [],
+    );
+  });
+  private savedAudit: SavedAudit;
+  private statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
+  private projectStores = new Map<string, ProjectMemory>();
+  private projectMemory(id: string) {
+    let store = this.projectStores.get(id);
+    if (!store) {
+      const key = 'projectMemory:' + id;
+      store = new ProjectMemory(
+        () => this.context.workspaceState.get(key),
+        async (value) => {
+          await this.context.workspaceState.update(key, value);
+        },
+      );
+      this.projectStores.set(id, store);
+    }
+    return store;
+  }
   private agents: Agent[] = [];
   private expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private endpoint = '';
@@ -138,6 +170,16 @@ class Controller {
   private activity: string[] = [];
   private log = vscode.window.createOutputChannel('DevBridge');
   constructor(private context: vscode.ExtensionContext) {
+    this.savedAudit = new SavedAudit(
+      context.workspaceState.get('savedAudit', []),
+      async (entries) => {
+        await context.workspaceState.update('savedAudit', entries);
+      },
+      () => this.log.appendLine('Persistent audit could not be saved.'),
+    );
+    this.statusBar.command = 'devbridge.openControlCenter';
+    this.statusBar.text = '$(plug) DevBridge: Offline';
+    this.statusBar.show();
     this.preset = context.workspaceState.get<string>('preset', 'Developer');
     this.rules = context.workspaceState.get<Rules>('rules', { ...presets.Developer });
     const saved = context.workspaceState.get<Record<string, Decision>>(
@@ -176,7 +218,7 @@ class Controller {
       (base, next) => this.savePermissionState(base, next),
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
     );
-    context.subscriptions.push(this.log, this.sidebar);
+    context.subscriptions.push(this.log, this.sidebar, this.statusBar);
   }
   /** Restore validated credential digests and grants, discarding invalid or expired entries. */
   private loadPersistedAgents() {
@@ -337,11 +379,35 @@ class Controller {
       }));
     return {
       presets,
+      setupComplete: this.context.workspaceState.get('setupComplete', false),
+      savedAuditCount: this.savedAudit.list().length,
+      persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
+      projects: roots.map((r) => {
+        try {
+          const s = this.projectMemory(r.id).read();
+          return {
+            id: r.id,
+            name: r.name,
+            revision: s.revision,
+            summary: s.summary.slice(0, 1000),
+            objective: s.objective.slice(0, 1000),
+            handoff: s.handoff.slice(0, 1000),
+            tasks: s.tasks.slice(-20),
+            decisions: s.decisions.slice(-10),
+            taskCount: s.tasks.length,
+            decisionCount: s.decisions.length,
+          };
+        } catch {
+          return { id: r.id, name: r.name, error: 'Project memory unavailable' };
+        }
+      }),
       runtime: {
         sessionHours: config.get('sessionHours', 8),
         maxOutputChars: config.get('maxOutputChars', 12000),
         performance: config.get('performance', 'Balanced'),
         autoReconnect: config.get('autoReconnect', false),
+        executionEnvironment:
+          config.inspect<EnvironmentMode>('executionEnvironment')?.globalValue || 'inherited',
       },
       status: this.shutdown
         ? 'Stopping'
@@ -393,6 +459,20 @@ class Controller {
     };
   }
   private render() {
+    this.statusBar.text =
+      '$(plug) DevBridge: ' +
+      (this.shutdown
+        ? 'Stopping'
+        : this.busy
+          ? 'Connecting'
+          : this.joined
+            ? 'Joined'
+            : this.endpoint
+              ? this.connection.phase === 'degraded'
+                ? 'Degraded'
+                : 'Online'
+              : 'Offline');
+    this.statusBar.tooltip = 'Open the DevBridge control center';
     this.sidebar.update();
   }
   private async dispatch(action: Action) {
@@ -420,6 +500,13 @@ class Controller {
       add: () => this.addAgent(),
       activity: () => this.showActivity(),
       notes: () => this.editNotes(),
+      projectMemory: () => this.editProject('memory'),
+      projectTask: () => this.editProject('task'),
+      projectDecision: () => this.editProject('decision'),
+      savedAudit: () => this.showSavedAudit(),
+      resetWorkspace: () => this.resetWorkspace(),
+      setupWizard: () => this.setupWizard(),
+      openEditor: () => this.sidebar.openEditor(),
       workspaces: () => this.manageWorkspaces(),
       join: () => this.joinGateway(),
       share: () => this.shareGateway(),
@@ -479,7 +566,7 @@ class Controller {
     try {
       await this.approvals.review(
         entry.id,
-        async (title, detail, signal): Promise<ApprovalDecision> => {
+        async (title, detail, signal, preview): Promise<ApprovalDecision> => {
           const result = await this.sidebar.ask(
             {
               kind: 'operation',
@@ -497,10 +584,13 @@ class Controller {
               cancelLabel: 'Deny',
               danger: true,
               alwaysAllow: entry.rememberable === true,
+              previewChanges: !!preview,
             },
             Math.max(0, entry.expires - Date.now()),
             undefined,
             signal,
+            undefined,
+            preview,
           );
           return result?.remember === true && entry.rememberable ? 'always' : !!result;
         },
@@ -875,6 +965,31 @@ class Controller {
           })),
         },
         {
+          key: 'executionEnvironment',
+          label: 'Command environment',
+          kind: 'select',
+          options: [
+            { value: 'inherited', label: 'Inherited (existing behavior)' },
+            { value: 'minimal', label: 'Minimal' },
+            { value: 'project', label: 'Approved project variables' },
+          ],
+          description: 'Applies to newly started managed commands, not an OS sandbox.',
+        },
+        {
+          key: 'executionEnvironmentVariables',
+          label: 'Approved environment variable names',
+          kind: 'text',
+          description: 'Comma separated names only. Never enter secret values.',
+          when: { key: 'executionEnvironment', values: ['project'] },
+        },
+        {
+          key: 'persistAudit',
+          label: 'Persist metadata-only audit',
+          kind: 'checkbox',
+          description:
+            'Keep up to 1000 operation records in this workspace. No request bodies, output or file content.',
+        },
+        {
           key: 'cloudflaredPath',
           label: 'cloudflared executable',
           kind: 'text',
@@ -894,6 +1009,12 @@ class Controller {
         sessionHours: config.get('sessionHours', 8),
         maxOutputChars: config.get('maxOutputChars', 12000),
         performance: config.get('performance', 'Balanced'),
+        executionEnvironment:
+          config.inspect<EnvironmentMode>('executionEnvironment')?.globalValue || 'inherited',
+        executionEnvironmentVariables: (
+          config.inspect<string[]>('executionEnvironmentVariables')?.globalValue || []
+        ).join(', '),
+        persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
         cloudflaredPath: config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
         ngrokPath: config.inspect<string>('ngrokPath')?.globalValue || 'ngrok',
       },
@@ -905,10 +1026,279 @@ class Controller {
       : vscode.ConfigurationTarget.Global;
     for (const key of ['sessionHours', 'maxOutputChars', 'performance', 'autoReconnect'] as const)
       await config.update(key, result[key], target);
+    const names = String(result.executionEnvironmentVariables)
+      .split(',')
+      .map((n) => n.trim())
+      .filter(Boolean);
+    if (names.length > 100 || names.some((n) => !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n)))
+      throw Error('Enter only valid environment variable names');
+    await config.update(
+      'executionEnvironment',
+      result.executionEnvironment,
+      vscode.ConfigurationTarget.Global,
+    );
+    await config.update('executionEnvironmentVariables', names, vscode.ConfigurationTarget.Global);
+    await config.update('persistAudit', result.persistAudit, vscode.ConfigurationTarget.Global);
     for (const key of ['cloudflaredPath', 'ngrokPath'] as const)
       await config.update(key, result[key], vscode.ConfigurationTarget.Global);
     this.notice = 'Settings saved.';
   }
+
+  private async setupWizard() {
+    if (this.endpoint || this.busy || this.joined) return;
+    const result = await this.sidebar.ask({
+      title: 'Set up DevBridge',
+      description:
+        'Start with a trusted project. Select a permission preset, then configure your connection provider. Nothing is exposed until you connect and approve the gateway.',
+      links: ['projectGuide'],
+      fields: [
+        {
+          key: 'preset',
+          label: 'Initial permission preset',
+          kind: 'choice',
+          options: Object.keys(presets).map((value) => ({
+            value,
+            label: value,
+            description:
+              value === 'Observer'
+                ? 'Read-only workspace access'
+                : value === 'Developer'
+                  ? 'Scoped development access'
+                  : 'Broad access; review carefully',
+          })),
+        },
+      ],
+      initial: { preset: 'Developer' },
+      submit: 'Configure connection',
+    });
+    if (!result || this.endpoint || this.busy || this.joined) return;
+    // The wizard changes the template only, never the existing agent grants.
+    const name = String(result.preset) as Preset;
+    if (!Object.hasOwn(presets, name)) throw Error('Invalid preset');
+    await this.context.workspaceState.update('rules', presets[name]);
+    await this.context.workspaceState.update('preset', name);
+    await this.context.workspaceState.update('defaultOperationOverrides', {});
+    await this.context.workspaceState.update('defaultToolRules', {});
+    this.rules = { ...presets[name] };
+    this.preset = name;
+    this.defaultOverrides = {};
+    this.defaultToolRules = {};
+    await this.chooseProvider();
+  }
+  private async showSavedAudit() {
+    const rows = this.savedAudit.list();
+    const answer = await this.sidebar.ask({
+      title: 'Saved audit history',
+      description:
+        'Up to 1000 local metadata records. No arguments, output, paths, or credentials. Latest 100 shown.',
+      entries: rows
+        .slice(0, 100)
+        .map(
+          (r) =>
+            new Date(r.time).toISOString() +
+            ' · ' +
+            r.agent +
+            ' · ' +
+            r.root +
+            ' · ' +
+            r.operation +
+            ' · ' +
+            r.status +
+            ' · ' +
+            r.duration +
+            'ms',
+        ),
+      fields: [
+        {
+          key: 'action',
+          label: 'Action',
+          kind: 'choice',
+          options: [
+            { value: 'copy', label: 'Copy all metadata as JSON' },
+            { value: 'clear', label: 'Clear saved history' },
+          ],
+        },
+      ],
+      initial: { action: 'copy' },
+      submit: 'Continue',
+    });
+    if (answer?.action === 'copy') {
+      await vscode.env.clipboard.writeText(JSON.stringify(rows, null, 2));
+      this.notice = 'Saved audit metadata copied.';
+    } else if (
+      answer?.action === 'clear' &&
+      (await this.sidebar.confirm(
+        'Clear saved audit?',
+        'This deletes persistent audit history for this workspace only.',
+        'Clear history',
+        true,
+      ))
+    ) {
+      await this.savedAudit.clear();
+      this.notice = 'Saved audit cleared.';
+    }
+    this.render();
+  }
+  private async resetWorkspace() {
+    if (this.endpoint || this.busy || this.joined || this.shutdown)
+      throw Error('Disconnect and stop jobs before resetting workspace data');
+    if (
+      !(await this.sidebar.confirm(
+        'Reset DevBridge for this workspace?',
+        'Revoke all saved credentials, remove project memory, settings, permissions and saved activity for this workspace. Project files, global VS Code settings and shared ngrok credentials are not changed.',
+        'Reset workspace',
+        true,
+      ))
+    )
+      return;
+    if (this.endpoint || this.busy || this.joined || this.shutdown)
+      throw Error('Connection changed');
+    await this.disconnect();
+    for (const timer of this.expiryTimers.values()) clearTimeout(timer);
+    this.expiryTimers.clear();
+    this.agents = [];
+    this.oauthState = undefined;
+    await this.context.workspaceState.update('persistedAgents', []);
+    await this.context.workspaceState.update('oauthStorageBlocked', true);
+    await this.oauthVault?.flush();
+    if (this.oauthVault) await this.context.secrets.delete(this.oauthVault.key);
+    await this.savedAudit.clear();
+    for (const key of this.context.workspaceState.keys())
+      if (key !== 'oauthStorageBlocked') await this.context.workspaceState.update(key, undefined);
+    await this.context.workspaceState.update('oauthStorageBlocked', false);
+    this.oauthStorageFailed = false;
+    this.projectStores.clear();
+    this.rules = { ...presets.Developer };
+    this.preset = 'Developer';
+    this.defaultToolRules = {};
+    this.defaultOverrides = {};
+    this.shellPermission = 'ask';
+    this.provider = 'Localhost';
+    this.activity = [];
+    this.activityManager.clear();
+    this.log.clear();
+    this.activityManager.setCapture(true);
+    await this.initializeOAuth();
+    this.notice = 'DevBridge workspace data reset.';
+    this.render();
+  }
+  private async editProject(kind: 'memory' | 'task' | 'decision') {
+    const router = this.router,
+      roots = router?.all() || [];
+    if (!router || !roots.length) throw Error('Connect a workspace to manage project memory');
+    const root =
+      roots.length === 1
+        ? roots[0]
+        : (
+            await this.sidebar.pick(
+              roots.map((r) => ({ label: r.name, root: r })),
+              { title: 'Select project workspace' },
+            )
+          )?.root;
+    if (!root || this.router !== router) return;
+    const store = this.projectMemory(root.id),
+      state = store.read(),
+      active = () =>
+        this.router === router &&
+        router.all().some((r) => r.id === root.id && r.generation === root.generation);
+    if (kind === 'memory') {
+      const fields = ['summary', 'objective', 'architecture', 'conventions', 'handoff'] as const;
+      const result = await this.sidebar.ask({
+        title: 'Project memory · ' + root.name,
+        description: 'Shared local memory, revision ' + state.revision + '. Do not store secrets.',
+        fields: [
+          ...fields.map((key) => ({
+            key,
+            label: key.charAt(0).toUpperCase() + key.slice(1),
+            kind: 'textarea' as const,
+          })),
+          { key: 'knownIssues', label: 'Known issues (one per line)', kind: 'textarea' },
+        ],
+        initial: {
+          summary: state.summary,
+          objective: state.objective,
+          architecture: state.architecture,
+          conventions: state.conventions,
+          handoff: state.handoff,
+          knownIssues: state.knownIssues.join('\n'),
+        },
+        submit: 'Save memory',
+      });
+      if (result)
+        await store.update(
+          state.revision,
+          'Local user',
+          {
+            ...Object.fromEntries(fields.map((k) => [k, String(result[k])])),
+            knownIssues: String(result.knownIssues)
+              .split(/\r?\n/)
+              .map((s) => s.trim())
+              .filter(Boolean),
+          },
+          active,
+        );
+    } else if (kind === 'task') {
+      const choice = await this.sidebar.pick(
+        [
+          { label: 'New task', task: undefined },
+          ...state.tasks.map((task) => ({ label: task.title, description: task.status, task })),
+        ],
+        { title: 'Project tasks · ' + root.name },
+      );
+      if (!choice) return;
+      const task = choice.task;
+      const result = await this.sidebar.ask({
+        title: task ? 'Edit task' : 'New task',
+        description: 'Project revision ' + state.revision,
+        fields: [
+          { key: 'title', label: 'Title', kind: 'text', required: true },
+          {
+            key: 'status',
+            label: 'Status',
+            kind: 'segments',
+            options: [
+              { value: 'pending', label: 'Pending' },
+              { value: 'in_progress', label: 'In progress' },
+              { value: 'done', label: 'Done' },
+            ],
+          },
+          { key: 'details', label: 'Details', kind: 'textarea' },
+        ],
+        initial: {
+          title: task?.title || '',
+          status: task?.status || 'pending',
+          details: task?.details || '',
+        },
+        submit: 'Save task',
+      });
+      if (result)
+        await store.task(
+          state.revision,
+          'Local user',
+          {
+            ...(task ? { id: task.id } : {}),
+            title: result.title,
+            status: result.status,
+            details: result.details,
+          },
+          active,
+        );
+    } else {
+      const result = await this.sidebar.ask({
+        title: 'Record project decision',
+        description: 'Project revision ' + state.revision,
+        fields: [
+          { key: 'title', label: 'Decision', kind: 'text', required: true },
+          { key: 'reason', label: 'Reason', kind: 'textarea' },
+        ],
+        initial: { title: '', reason: '' },
+        submit: 'Record decision',
+      });
+      if (result) await store.decision(state.revision, 'Local user', result, active);
+    }
+    this.render();
+  }
+
   async editNotes() {
     const roots = this.router?.all() || [];
     if (!roots.length) {
@@ -1117,6 +1507,7 @@ class Controller {
       await this.context.workspaceState.update('connection:' + key, result[key]);
     this.provider = provider;
     await this.context.workspaceState.update('provider', provider);
+    await this.context.workspaceState.update('setupComplete', true);
     this.notice = 'Connection settings saved.';
     this.render();
     if (result.connectNow) await this.connect();
@@ -1708,7 +2099,10 @@ class Controller {
     workspace: Workspace,
     name: string,
     kind: 'editor' | 'folder' | 'peer',
-    services?: Pick<Host, 'beforeWrite' | 'diagnostics' | 'intelligence' | 'symbols'>,
+    services?: Pick<
+      Host,
+      'beforeWrite' | 'diagnostics' | 'intelligence' | 'symbols' | 'activeEditor'
+    >,
     peerId?: string,
   ) {
     if (this.router !== router) throw Error('Connection changed');
@@ -1724,6 +2118,7 @@ class Controller {
       jobs: this.jobs,
       ...editor,
       forceWriteApproval: kind === 'folder',
+      memory: this.projectMemory(id),
       projectGet: () => ({ notes: this.context.workspaceState.get<string>(noteKey, '') }),
       projectSet: async (notes) => {
         await this.context.workspaceState.update(noteKey, notes);
@@ -1747,6 +2142,11 @@ class Controller {
           detail,
           () => router.isActive(a),
           signal,
+          120000,
+          kind === 'editor' && previewableEdits.has(op)
+            ? () =>
+                showEditPreview(workspace, op, args, () => router.isActive(a) && !signal?.aborted)
+            : undefined,
         );
       },
       rememberApproval: async (a, op, signal) => {
@@ -1784,6 +2184,19 @@ class Controller {
         this.render();
       },
       audit: (a, op, status, ms) => {
+        if (
+          vscode.workspace.getConfiguration('devbridge').inspect<boolean>('persistAudit')
+            ?.globalValue === true &&
+          this.permissionCatalog.some((o) => o.id === op)
+        )
+          this.savedAudit.record({
+            time: Date.now(),
+            agent: a.id.split(':')[0],
+            root: id,
+            operation: op,
+            status: status as import('./core/saved-audit').AuditEntry['status'],
+            duration: ms,
+          });
         const entry =
           new Date().toISOString() +
           ' · ' +
@@ -1974,6 +2387,7 @@ class Controller {
               await peer.call(item.id, 'beforeWrite', { path: relative(target) });
             },
             diagnostics: () => peer.call(item.id, 'diagnostics', {}),
+            activeEditor: () => peer.call(item.id, 'activeEditor', {}),
             symbols: (target: string) => peer.call(item.id, 'symbols', { path: relative(target) }),
             intelligence: (
               kind: 'definition' | 'references' | 'hover',
@@ -2047,6 +2461,10 @@ class Controller {
         if (!vscode.workspace.isTrusted) throw Error('Workspace trust revoked');
         const entry = lookup.get(id);
         if (!entry) throw Error('Workspace unavailable');
+        if (method === 'activeEditor') {
+          z.object({}).strict().parse(args);
+          return entry.editor.activeEditor();
+        }
         if (method === 'diagnostics') {
           z.object({}).strict().parse(args);
           return entry.editor.diagnostics();
@@ -2635,6 +3053,9 @@ class Controller {
       persisted,
     ]);
     await this.oauthVault?.flush();
+    await this.savedAudit
+      .flush()
+      .catch(() => this.log.appendLine('Persistent audit flush failed.'));
     if (this.jobs.running)
       throw Error('Previous jobs are still stopping; reconnect only after they exit.');
     this.render();
@@ -2659,11 +3080,15 @@ function validateHttps(value: string) {
 }
 let controller: Controller | undefined;
 export async function activate(context: vscode.ExtensionContext) {
+  registerEditPreview(context);
   controller = new Controller(context);
   await controller.initializeOAuth();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
+    vscode.commands.registerCommand('devbridge.openControlCenter', () =>
+      controller?.sidebar.focus(),
+    ),
     vscode.commands.registerCommand('devbridge.disconnect', () => controller?.disconnect()),
     vscode.commands.registerCommand('devbridge.restart', () => controller?.restart()),
     vscode.commands.registerCommand('devbridge.permissions', () => controller?.permissions()),

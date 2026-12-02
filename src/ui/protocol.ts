@@ -75,6 +75,7 @@ export interface Form {
   submit: string;
   danger?: boolean;
   alwaysAllow?: boolean;
+  previewChanges?: boolean;
   links?: SetupLink[];
   cancelLabel?: string;
 }
@@ -120,6 +121,22 @@ export interface Summary {
   jobs: number;
   connection?: ReturnType<ConnectionState['snapshot']>;
   agentCards?: AgentCard[];
+  setupComplete?: boolean;
+  persistAudit?: boolean;
+  savedAuditCount?: number;
+  projects?: {
+    id: string;
+    name: string;
+    error?: string;
+    revision?: number;
+    summary?: string;
+    objective?: string;
+    handoff?: string;
+    tasks?: { id: string; title: string; status: string; details: string }[];
+    decisions?: { id: string; title: string; reason: string; time: number }[];
+    taskCount?: number;
+    decisionCount?: number;
+  }[];
   accessModel?: AccessModel;
   records?: ActivityRecord[];
   captureDetails?: boolean;
@@ -133,6 +150,7 @@ export interface Summary {
     maxOutputChars: number;
     performance: string;
     autoReconnect: boolean;
+    executionEnvironment?: string;
   };
   activity: string[];
   notice: string;
@@ -162,6 +180,13 @@ export const actions = [
   'add',
   'activity',
   'notes',
+  'projectMemory',
+  'projectTask',
+  'projectDecision',
+  'savedAudit',
+  'resetWorkspace',
+  'setupWizard',
+  'openEditor',
   'workspaces',
   'join',
   'share',
@@ -260,6 +285,7 @@ export const inbound = z.discriminatedUnion('type', [
     })
     .strict(),
   z.object({ type: z.literal('cancel'), id: z.string().uuid() }).strict(),
+  z.object({ type: z.literal('previewChanges'), id: z.string().uuid() }).strict(),
   z
     .object({ type: z.literal('copyForm'), id: z.string().uuid(), key: z.enum(formCopyKeys) })
     .strict(),

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased — Developer intelligence and project collaboration
+
+- Add project/runtime detection, approved project commands, active editor context and expanded Git inspection.
+- Add owner-scoped managed server discovery, listener verification and bounded local HTTP testing.
+- Add strict unified patch hunks, native visual diff review, existing-file edit checkpoints and conflict-safe restore.
+- Add revisioned project memory, tasks, decisions, handoffs and the Project control-center page.
+- Add command environment policy, opt-in metadata audit, nested gitignore filtering, workspace reset, setup wizard, status bar and optional editor panel.
+
 ## 0.9.2 - Open-source release and nested agent UI
 
 - Replace legacy radio selections with accessible, high-contrast selectable cards; streamline agent management and lifetime selection, and skip unnecessary single-workspace selection.

@@ -19,6 +19,7 @@ type Pending = {
   validate?: (values: Values) => void;
   copy?: (key: FormCopyKey) => Promise<void>;
   copying?: boolean;
+  preview?: () => Promise<void>;
   resolve: (value: Values | undefined) => void;
   timer: ReturnType<typeof setTimeout>;
   cleanup?: () => void;
@@ -26,7 +27,9 @@ type Pending = {
 type PickItem = string | { label: string; description?: string; detail?: string };
 type PickOptions = { title?: string; placeHolder?: string; canPickMany?: boolean };
 export class Sidebar implements vscode.WebviewViewProvider {
-  private view?: vscode.WebviewView;
+  private view?: vscode.WebviewView | vscode.WebviewPanel;
+  private sidebarView?: vscode.WebviewView;
+  private panel?: vscode.WebviewPanel;
   private viewDisposables: vscode.Disposable[] = [];
   private pending?: Pending;
   private disposed = false;
@@ -69,6 +72,44 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.viewDisposables = [];
   }
   resolveWebviewView(view: vscode.WebviewView) {
+    this.sidebarView = view;
+    view.onDidDispose(() => {
+      if (this.sidebarView === view) this.sidebarView = undefined;
+    });
+    if (this.panel) {
+      view.webview.html = this.editorPlaceholder();
+      return;
+    }
+    this.attach(view);
+  }
+  private editorPlaceholder() {
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"><p>DevBridge is open in the editor. Close that panel to return here.</p></html>';
+  }
+  openEditor() {
+    if (this.disposed || this.pending) return;
+    if (this.panel) {
+      this.panel.reveal();
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      'devbridge.controlCenter',
+      'DevBridge Control Center',
+      vscode.ViewColumn.Active,
+      { enableScripts: true, retainContextWhenHidden: true },
+    );
+    this.panel = panel;
+    this.attach(panel);
+    if (this.sidebarView) this.sidebarView.webview.html = this.editorPlaceholder();
+    panel.onDidDispose(() => {
+      if (this.panel === panel) this.panel = undefined;
+      if (!this.disposed && this.sidebarView) this.attach(this.sidebarView);
+    });
+  }
+  async focus() {
+    if (this.panel) this.panel.reveal();
+    else await vscode.commands.executeCommand('devbridge.connection.focus');
+  }
+  private attach(view: vscode.WebviewView | vscode.WebviewPanel) {
     this.clearViewListeners();
     this.view = view;
     const root = this.context.extensionUri;
@@ -81,7 +122,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     view.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${css}"><title>DevBridge</title></head><body><main id="app"></main><script nonce="${nonce}" src="${script}"></script></body></html>`;
     this.viewDisposables.push(
       view.webview.onDidReceiveMessage((raw) => {
-        void this.receive(raw);
+        if (this.view === view) void this.receive(raw);
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
@@ -180,6 +221,34 @@ export class Sidebar implements vscode.WebviewViewProvider {
             message: 'Unable to open the provider website.',
           });
         }
+      }
+      return;
+    }
+    if (msg.type === 'previewChanges') {
+      const p = this.pending;
+      if (
+        !this.visible ||
+        !p ||
+        p.form.id !== msg.id ||
+        p.form.kind !== 'operation' ||
+        !p.form.previewChanges ||
+        !p.preview ||
+        p.copying ||
+        (p.form.expiresAt ?? 0) <= Date.now()
+      )
+        return;
+      p.copying = true;
+      try {
+        await p.preview();
+      } catch (e) {
+        if (this.pending === p)
+          void this.view?.webview.postMessage({
+            type: 'formError',
+            id: msg.id,
+            message: e instanceof Error ? e.message : 'Preview unavailable',
+          });
+      } finally {
+        p.copying = false;
       }
       return;
     }
@@ -310,8 +379,8 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.lastPulse = fingerprint;
     void this.view?.webview.postMessage({ type: 'activity', state });
   }
-  async navigate(page: 'Access' | 'Agents') {
-    await vscode.commands.executeCommand('devbridge.connection.focus');
+  async navigate(page: 'Access' | 'Agents' | 'Project') {
+    await this.focus();
     void this.view?.webview.postMessage({ type: 'navigate', page });
   }
   update() {
@@ -339,6 +408,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     if (this.pulse) clearInterval(this.pulse);
     if (this.activityTimer) clearTimeout(this.activityTimer);
     this.disposed = true;
+    this.panel?.dispose();
     this.clearViewListeners();
     this.cancel();
   }
@@ -349,6 +419,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     validate?: (values: Values) => void,
     signal?: AbortSignal,
     copy?: (key: FormCopyKey) => Promise<void>,
+    preview?: () => Promise<void>,
   ): Promise<Values | undefined> {
     if (this.disposed || this.pending || signal?.aborted || timeout <= 0) return undefined;
     const id = randomUUID();
@@ -358,6 +429,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
         form: { ...form, id, expiresAt: Date.now() + timeout },
         validate,
         copy,
+        preview,
         resolve,
         timer: setTimeout(() => {
           this.report('Form expired. Open it again to continue.');
@@ -370,7 +442,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.update();
     if (!this.visible)
       try {
-        await vscode.commands.executeCommand('devbridge.connection.focus');
+        await this.focus();
       } catch {
         this.finishIf(id);
       }

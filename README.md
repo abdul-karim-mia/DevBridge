@@ -86,6 +86,7 @@ Client support depends on the application, plan and version. The OAuth protocol 
 | Agents | Create credentials, change expiration, pause, rotate static tokens or revoke; open Access for permissions |
 | Access | Manage workspace authorization, default/all-agent/individual-agent security limits, tool groups and operation permissions |
 | Activity | Expand requests/responses, inspect process logs and stop jobs |
+| Project | Shared project memory, tasks, decisions and handoffs |
 | Settings | Configure providers, runtime limits and diagnostic capture |
 
 ## Permissions and privacy
@@ -104,6 +105,16 @@ A denied security limit or tool group takes precedence over individual Allow. Ma
 
 Tool detail capture stays in bounded session memory and can be disabled. Saved static token credentials are represented by digests and survive gateway disconnect. OAuth credentials for completed authorizations also survive restart at the same verified HTTPS URL. Pending approvals and authorization codes are never persisted. Rotate or revoke a leaked credential immediately.
 
+## Developer intelligence and project collaboration
+
+The nine public MCP tools remain unchanged. New operations are discovered through `discover` and controlled through Access. See [Developer tools and project memory](docs/DEVELOPER_TOOLS.md) for operation examples, platform limits, safety and workflow guidance.
+
+- **Project:** view and edit revisioned shared memory, tasks, decisions, and agent handoffs. Legacy notes remain available.
+- **Developer commands:** detect runtimes and project scripts; run supported test, build, lint, type-check and dev commands with explicit approval.
+- **Local servers:** list candidates from managed jobs, verify the listener, and make locally approved HTTP requests or stop the job.
+- **Editing:** inspect eligible changes in the VS Code diff editor; use strict versioned unified hunks and conflict-safe, session-local checkpoints for existing text files.
+- **Settings:** choose a managed-command environment, opt into persistent metadata-only audit history, open the control center in a wider editor panel or reset the current workspace's DevBridge data. The status bar opens the active control center.
+
 ## Troubleshooting
 
 - **Connection fails:** check provider configuration and local output in Settings. For a stale ngrok session, Connect can replace an identifiable recorded local tunnel; a matching untracked process may require confirmation. Remote conflicts may need the provider dashboard.
@@ -115,4 +126,4 @@ Report reproducible problems in [Issues](https://github.com/abdul-karim-mia/DevB
 
 ## Open source
 
-DevBridge is licensed under the [MIT License](LICENSE). Contributions are welcome! See [Contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md) and [changelog](CHANGELOG.md). Third-party icon attribution is in [Third-party notices](THIRD_PARTY_NOTICES.md).
+DevBridge is licensed under the [MIT License](LICENSE). Contributions are welcome! See [Contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md) and [changelog](CHANGELOG.md). Third-party dependency and icon attribution is in [Third-party notices](THIRD_PARTY_NOTICES.md).

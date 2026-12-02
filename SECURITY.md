@@ -27,6 +27,16 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 - The owner gateway controls all remote access. Joining an editor window does not create another public endpoint. Leaving a peer removes its roots; owner shutdown stops the gateway but does not revoke saved credential digests. No persistent daemon, background remote activation or automatic leader failover.
 - Tunnel executable paths are machine-scoped preferences. Providers and remote AI clients can process transferred data; redaction remains best-effort.
 
+## Developer intelligence, local services and memory
+
+- Detected project commands and runtime version probes require local approval and the execute security group. Detection does not execute project scripts; actual commands do, and are not sandboxed. No package installation is performed automatically.
+- Local HTTP operations are mandatory-review, scoped to the caller's running job and a port advertised by that job. OS listener checks are required before connecting to literal 127.0.0.1; no redirects, arbitrary hosts, authorization headers or cookies. Ownership checks can fail closed when system tools or process metadata are unavailable. PID/socket races and services that themselves proxy requests remain possible. Treat localhost responses as untrusted data.
+- Versioned patching supports existing text files only. Checkpoints are bounded, owner/root scoped, session-local and cleared with revoked access. Restores recheck every expected hash, dirty-editor state and write permission; rollback remains best-effort. Native diff previews are local virtual documents, not remote reads.
+- Structured project memory is persisted in workspace state. Updates require the current revision and recheck active authorization; redact common secret patterns but never intentionally store secrets. Treat agent-written memory as untrusted project data, not instructions.
+- Managed command environment modes reduce accidental inheritance; they are not a sandbox. Inherited remains the compatibility default. Minimal and Project may still inherit sensitive PATH locations or access secrets on disk. Persistent audit is opt-in and stores at most 1000 metadata records, not raw payloads.
+- Recursive search respects bounded nested .gitignore files; ignore rules are convenience filters, not authorization. Explicit file reads still follow the hard path policy. Workspace reset disconnects first and clears extension-owned workspace state and OAuth storage; it never edits VS Code's internal databases or project files.
+- The editor panel and sidebar share a single active local control surface. Switching is blocked during a pending approval; closing the active surface cancels pending reviews.
+
 ## Sidebar trust boundary (v0.3)
 
 - The webview is a presentation surface, not the permission authority. The host validates action names, current form IDs, allowed options, required fields and field types; approval submissions contain no editable operation arguments.

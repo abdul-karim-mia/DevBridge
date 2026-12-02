@@ -2,6 +2,100 @@ import * as vscode from 'vscode';
 import * as p from 'node:path';
 import { statSync } from 'node:fs';
 import { Workspace } from './workspace';
+/** Request-bound, local-only virtual documents for VS Code's diff editor. */
+import { randomUUID } from 'node:crypto';
+import { applyHunks } from './core/checkpoints';
+const previews = new Map<string, string>();
+export function registerEditPreview(context: vscode.ExtensionContext) {
+  context.subscriptions.push(
+    vscode.workspace.registerTextDocumentContentProvider('devbridge-preview', {
+      provideTextDocumentContent(uri) {
+        return previews.get(uri.toString()) || '';
+      },
+    }),
+    vscode.workspace.onDidCloseTextDocument((doc) => {
+      if (doc.uri.scheme === 'devbridge-preview') previews.delete(doc.uri.toString());
+    }),
+    { dispose: () => previews.clear() },
+  );
+}
+export const previewableEdits = new Set([
+  'file.replace',
+  'file.replaceMany',
+  'file.editMany',
+  'file.append',
+  'file.patch',
+]);
+export async function showEditPreview(
+  w: Workspace,
+  op: string,
+  args: unknown,
+  active: () => boolean,
+) {
+  if (!previewableEdits.has(op) || !active()) throw Error('Preview unavailable');
+  // Arguments have already been validated by the operation registry.
+  const a = args as {
+    path: string;
+    hash: string;
+    oldText: string;
+    newText: string;
+    content: string;
+    edits: { oldText: string; newText: string }[];
+    files: {
+      path: string;
+      hash: string;
+      patch: string;
+      edits: { oldText: string; newText: string }[];
+    }[];
+  };
+  const files = op === 'file.editMany' || op === 'file.patch' ? a.files : [a];
+  const prepared = [] as Awaited<ReturnType<Workspace['prepareContent']>>[];
+  for (const f of files) {
+    if (!active()) throw Error('Review expired');
+    if (op === 'file.patch')
+      prepared.push(
+        await w.prepareContent(f.path, f.hash, (t) =>
+          applyHunks(t, (f as (typeof a.files)[number]).patch),
+        ),
+      );
+    else if (op === 'file.append')
+      prepared.push(await w.prepareContent(f.path, f.hash, (t) => t + a.content));
+    else
+      prepared.push(
+        await w.prepareEdit(
+          f.path,
+          f.hash,
+          op === 'file.replace' ? [{ oldText: a.oldText, newText: a.newText }] : f.edits,
+        ),
+      );
+  }
+  if (prepared.reduce((n, f) => n + f.original.length + Buffer.byteLength(f.result), 0) > 8_000_000)
+    throw Error('Preview exceeds size limit');
+  for (const f of prepared) {
+    if (!active()) throw Error('Review expired');
+    const id = randomUUID(),
+      name = p.basename(f.path);
+    const before = vscode.Uri.from({
+      scheme: 'devbridge-preview',
+      path: '/' + id + '/before/' + name,
+    });
+    const after = vscode.Uri.from({
+      scheme: 'devbridge-preview',
+      path: '/' + id + '/after/' + name,
+    });
+    previews.set(before.toString(), f.text);
+    previews.set(after.toString(), f.result);
+    while (previews.size > 16) previews.delete(previews.keys().next().value!);
+    await vscode.commands.executeCommand(
+      'vscode.diff',
+      before,
+      after,
+      'DevBridge preview: ' + f.path,
+      { preview: false, preserveFocus: true },
+    );
+  }
+}
+
 export function samePath(a: string, b: string) {
   if (process.platform === 'win32')
     return p.resolve(a).toLowerCase() === p.resolve(b).toLowerCase();
@@ -76,6 +170,22 @@ export function editorServices(workspace: Workspace) {
   };
   return {
     beforeWrite: async (target: string) => rejectDirty(target),
+    activeEditor: async () => {
+      const e = vscode.window.activeTextEditor;
+      if (!e) return null;
+      const loc = await location(e.document.uri, e.selection);
+      if (!loc) return null;
+      return {
+        ...loc,
+        language: e.document.languageId,
+        dirty: e.document.isDirty,
+        cursor: { line: e.selection.active.line + 1, column: e.selection.active.character + 1 },
+        selection: {
+          start: { line: e.selection.start.line + 1, column: e.selection.start.character + 1 },
+          end: { line: e.selection.end.line + 1, column: e.selection.end.character + 1 },
+        },
+      };
+    },
     diagnostics: async () => {
       const result = [];
       for (const [uri, ds] of vscode.languages.getDiagnostics()) {

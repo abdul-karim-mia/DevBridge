@@ -14,6 +14,7 @@ export interface ApprovalItem {
 type Entry = {
   item: ApprovalItem;
   detail: string;
+  preview?: () => Promise<void>;
   active: () => boolean;
   controller: AbortController;
   finish: (allow: ApprovalDecision) => void;
@@ -35,6 +36,7 @@ export class ApprovalManager {
     active: () => boolean,
     signal?: AbortSignal,
     timeout = 120000,
+    preview?: () => Promise<void>,
   ) {
     if (this.entries.size >= this.max || signal?.aborted || !active())
       return Promise.resolve(false);
@@ -59,7 +61,7 @@ export class ApprovalManager {
         this.changed();
       };
       const timer = setTimeout(cancel, timeout);
-      this.entries.set(id, { item, detail, active, controller, finish });
+      this.entries.set(id, { item, detail, preview, active, controller, finish });
       signal?.addEventListener('abort', cancel, { once: true });
       this.changed();
     });
@@ -67,7 +69,12 @@ export class ApprovalManager {
   /** Bind the review to the original arguments and identity; prevent concurrent reviews of the same request. */
   async review(
     id: string,
-    show: (title: string, detail: string, signal: AbortSignal) => Promise<ApprovalDecision>,
+    show: (
+      title: string,
+      detail: string,
+      signal: AbortSignal,
+      preview?: () => Promise<void>,
+    ) => Promise<ApprovalDecision>,
   ) {
     const entry = this.entries.get(id);
     if (!entry || entry.item.reviewing) return;
@@ -82,6 +89,17 @@ export class ApprovalManager {
         entry.item.agent + ' requests ' + entry.item.operation + ' in ' + entry.item.workspace,
         entry.detail,
         entry.controller.signal,
+        entry.preview
+          ? async () => {
+              if (
+                !entry.active() ||
+                entry.controller.signal.aborted ||
+                Date.now() >= entry.item.expires
+              )
+                throw Error('Review expired');
+              await entry.preview!();
+            }
+          : undefined,
       );
       entry.finish(allowed);
     } catch {
