@@ -2253,5 +2253,18 @@ html:not(.js) .walk-steps button {
 .spec-table td:first-child {
   font-weight: 600;
   color: var(--ink);
-  white-space: nowrap;
+}
+.spec-table th,
+.spec-table td {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .spec-table {
+    table-layout: fixed;
+    font-size: 0.78rem;
+  }
+  .spec-table th,
+  .spec-table td {
+    padding: 8px 5px;
+  }
 }
