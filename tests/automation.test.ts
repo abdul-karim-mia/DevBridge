@@ -108,24 +108,37 @@ test('device rules inherit, isolate agents, and fail closed after revocation', a
   assert.equal(manager.operationPermission('browser', 'agent-a', 'browser_click'), 'block');
   assert.equal(manager.operationPermission('browser', 'agent-b', 'browser_click'), 'ask');
   assert.equal(manager.operationPermission('browser', 'agent-a', 'browser_navigate'), 'allow');
-  await assert.rejects(manager.call('browser', 'agent-a', 'browser_click', {}, async () => {
-    assert.fail('Denied operation must not request approval');
-    return true;
-  }), /not permitted/);
+  await assert.rejects(
+    manager.call('browser', 'agent-a', 'browser_click', {}, async () => {
+      assert.fail('Denied operation must not request approval');
+      return true;
+    }),
+    /not permitted/,
+  );
   manager.setOperationPermission('browser', 'agent-a', 'browser_click', 'inherit');
   assert.equal(manager.operationPermission('browser', 'agent-a', 'browser_click'), 'allow');
   manager.setOperationPermission('browser', 'agent-a', 'browser_click', 'ask');
   manager.resetOperationPermissions('browser', 'agent-a');
   assert.equal(manager.operationPermission('browser', 'agent-a', 'browser_click'), 'allow');
-  assert.throws(() => manager.setOperationPermission('browser', 'agent-a', 'browser_file_upload', 'allow'), /Unknown/);
+  assert.throws(
+    () => manager.setOperationPermission('browser', 'agent-a', 'browser_file_upload', 'allow'),
+    /Unknown/,
+  );
   await manager.revoke('browser', 'agent-a');
   assert.equal(manager.operationPermission('browser', 'agent-a', 'browser_click'), 'block');
-  assert.throws(() => manager.setOperationPermission('browser', 'agent-a', 'browser_click', 'allow'), /not enabled/);
+  assert.throws(
+    () => manager.setOperationPermission('browser', 'agent-a', 'browser_click', 'allow'),
+    /not enabled/,
+  );
   await manager.dispose();
 });
 test('explicitly authorized device tools can inherit Turbo without bypassing denies', async () => {
   let turbo = true;
-  const manager = new AutomationManager(join(tmpdir(), 'devbridge-device-inherit'), () => {}, (id) => id === 'agent-a' && turbo);
+  const manager = new AutomationManager(
+    join(tmpdir(), 'devbridge-device-inherit'),
+    () => {},
+    (id) => id === 'agent-a' && turbo,
+  );
   const fake = manager as unknown as { session: (...args: unknown[]) => Promise<unknown> };
   fake.session = async () => ({});
   for (const engine of ['browser', 'computer'] as const) {
@@ -147,23 +160,50 @@ test('explicitly authorized device tools can inherit Turbo without bypassing den
 });
 test('saved device grants survive credential serialization and lazy manager restoration', async () => {
   const root = 'a'.repeat(24);
-  const { agent } = issueAgent('test', presets.Developer, 1, { [root]: { generation: 'test', rules: presets.Developer } });
-  agent.deviceGrants = { browser: { rule: 'inherit', overrides: { browser_click: 'block' } }, computer: { rule: 'ask', overrides: {} } };
+  const { agent } = issueAgent('test', presets.Developer, 1, {
+    [root]: { generation: 'test', rules: presets.Developer },
+  });
+  agent.deviceGrants = {
+    browser: { rule: 'inherit', overrides: { browser_click: 'block' } },
+    computer: { rule: 'ask', overrides: {} },
+  };
   const [restored] = parsePersistedAgents(JSON.parse(JSON.stringify([agent])));
   assert.deepEqual(restored.deviceGrants, agent.deviceGrants);
-  const manager = new AutomationManager(join(tmpdir(), 'devbridge-persistence-test'), () => {}, () => true);
+  const manager = new AutomationManager(
+    join(tmpdir(), 'devbridge-persistence-test'),
+    () => {},
+    () => true,
+  );
   const fake = manager as unknown as { session: (...args: unknown[]) => Promise<unknown> };
-  fake.session = async () => { assert.fail('Restoration must not launch a sidecar'); };
-  for (const engine of ['browser', 'computer'] as const) manager.restoreGrant(engine, restored.id, restored.deviceGrants![engine]!);
+  fake.session = async () => {
+    assert.fail('Restoration must not launch a sidecar');
+  };
+  for (const engine of ['browser', 'computer'] as const)
+    manager.restoreGrant(engine, restored.id, restored.deviceGrants![engine]!);
   assert.equal(manager.permission('browser', restored.id), 'allow');
   assert.equal(manager.operationPermission('browser', restored.id, 'browser_click'), 'block');
   assert.equal(manager.permission('computer', restored.id), 'ask');
-  assert.throws(() => manager.restoreGrant('computer', 'other-agent', { rule: 'allow', overrides: {} }), /exclusive/);
-  assert.throws(() => manager.restoreGrant('browser', 'other-agent', { rule: 'allow', overrides: { unknown_tool: 'allow' } }), /Invalid/);
+  assert.throws(
+    () => manager.restoreGrant('computer', 'other-agent', { rule: 'allow', overrides: {} }),
+    /exclusive/,
+  );
+  assert.throws(
+    () =>
+      manager.restoreGrant('browser', 'other-agent', {
+        rule: 'allow',
+        overrides: { unknown_tool: 'allow' },
+      }),
+    /Invalid/,
+  );
   await manager.dispose();
   assert.equal(manager.permission('browser', restored.id), 'block');
   assert.equal(parsePersistedAgents([{ ...agent, expires: 0 }]).length, 0);
-  const [invalid] = parsePersistedAgents([{ ...agent, deviceGrants: { browser: { rule: 'allow', overrides: { browser_click: 'invalid' } } } }]);
+  const [invalid] = parsePersistedAgents([
+    {
+      ...agent,
+      deviceGrants: { browser: { rule: 'allow', overrides: { browser_click: 'invalid' } } },
+    },
+  ]);
   assert.equal(invalid.deviceGrants, undefined);
 });
 test('unreviewed and unsafe tool names are blocked', () => {

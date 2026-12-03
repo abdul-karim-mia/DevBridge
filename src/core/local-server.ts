@@ -178,7 +178,11 @@ export interface LocalHttpInput {
   headers?: z.infer<typeof safeHttpHeaders>;
   timeoutMs: number;
 }
-export async function localHttp(input: LocalHttpInput, signal?: AbortSignal, verifyConnected?: () => Promise<void>) {
+export async function localHttp(
+  input: LocalHttpInput,
+  signal?: AbortSignal,
+  verifyConnected?: () => Promise<void>,
+) {
   const host = input.host ?? '127.0.0.1';
   if (host !== '127.0.0.1' && host !== '::1') throw Error('Invalid local request host');
   if (!input.path.startsWith('/') || input.path.startsWith('//') || /[\r\n\x00]/.test(input.path))
@@ -262,20 +266,22 @@ export async function localHttp(input: LocalHttpInput, signal?: AbortSignal, ver
       return;
     }
     if (!verifyConnected) req.end(input.body);
-    else req.once('socket', (socket) => {
-      const send = async () => {
-        try {
-          await verifyConnected();
-          if (done || signal?.aborted || socket.destroyed) return;
-          req.end(input.body);
-        } catch {
-          finish(Error('Local listener ownership changed'));
-          req.destroy();
-        }
-      };
-      if (socket.connecting) socket.once(input.protocol === 'https' ? 'secureConnect' : 'connect', () => void send());
-      else void send();
-    });
+    else
+      req.once('socket', (socket) => {
+        const send = async () => {
+          try {
+            await verifyConnected();
+            if (done || signal?.aborted || socket.destroyed) return;
+            req.end(input.body);
+          } catch {
+            finish(Error('Local listener ownership changed'));
+            req.destroy();
+          }
+        };
+        if (socket.connecting)
+          socket.once(input.protocol === 'https' ? 'secureConnect' : 'connect', () => void send());
+        else void send();
+      });
   });
 }
 
@@ -445,7 +451,13 @@ export class AuthorizedServers {
       combined,
       async () => {
         const current = await this.inspect(grant.pid, grant.port);
-        if (!current || current.birth !== grant.birth || current.host !== grant.host || !active() || this.grants.get(id) !== grant) {
+        if (
+          !current ||
+          current.birth !== grant.birth ||
+          current.host !== grant.host ||
+          !active() ||
+          this.grants.get(id) !== grant
+        ) {
           if (this.grants.get(id) === grant) this.revoke(owner, id);
           throw Error('Listener changed; authorize the service again');
         }

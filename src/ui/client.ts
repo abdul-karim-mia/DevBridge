@@ -241,7 +241,10 @@ function overview(allowArrivals = false) {
     page.append(box);
   }
   if (state.notice || localMessage) {
-    const notice = motionMark(keyed(el('p', 'notice', localMessage || state.notice), 'notice'), 'presence');
+    const notice = motionMark(
+      keyed(el('p', 'notice', localMessage || state.notice), 'notice'),
+      'presence',
+    );
     notice.setAttribute('role', 'status');
     page.append(notice);
   }
@@ -280,9 +283,11 @@ function overview(allowArrivals = false) {
         if (filter !== accessFilter) {
           if (filter === '@all' || (accessFilter === '@all' && !filter)) {
             // Reset tool disclosures, preserving independent advanced settings and approvals.
-            for (const key of accessExpanded.keys()) if (!key.startsWith('@')) accessExpanded.delete(key);
+            for (const key of accessExpanded.keys())
+              if (!key.startsWith('@')) accessExpanded.delete(key);
           } else if (filter.trim()) {
-            for (const [key, open] of accessExpanded) if (!open && !key.startsWith('@')) accessExpanded.delete(key);
+            for (const [key, open] of accessExpanded)
+              if (!open && !key.startsWith('@')) accessExpanded.delete(key);
           }
         }
         accessFilter = filter;
@@ -293,7 +298,10 @@ function overview(allowArrivals = false) {
       configurePreset: (id, preset) => target('agentPreset', id + ':' + preset),
       configureShell: (id, policy) => target('agentShell', id + ':' + policy),
       tab: accessTab,
-      setTab: (tab) => { accessTab = tab; overview(); },
+      setTab: (tab) => {
+        accessTab = tab;
+        overview();
+      },
     },
     openAccess: (id) => {
       accessTab = 'permissions';
@@ -311,9 +319,15 @@ function overview(allowArrivals = false) {
       status: callStatus,
       filters: callFilters,
       filtersOpen: activityFiltersOpen,
-      toggleFilters: () => { activityFiltersOpen = !activityFiltersOpen; overview(); },
+      toggleFilters: () => {
+        activityFiltersOpen = !activityFiltersOpen;
+        overview();
+      },
       showDiscovery,
-      toggleDiscovery: () => { showDiscovery = !showDiscovery; overview(); },
+      toggleDiscovery: () => {
+        showDiscovery = !showDiscovery;
+        overview();
+      },
       setFilter: (key, value) => {
         callFilters = { ...callFilters, [key]: value };
         overview();
@@ -446,7 +460,8 @@ function renderForm(f: FormRequest) {
           !visible(field) ||
           (f.filterFields === true && !!filter && !field.label.toLowerCase().includes(filter));
         c.sync();
-        if (wasHidden && !c.container.hidden && !filter && activePopup?.open) revealField(c.container);
+        if (wasHidden && !c.container.hidden && !filter && activePopup?.open)
+          revealField(c.container);
       }
     }
     if (f.kind === 'oauth-approval' && submitButton && !submitButton.hasAttribute('aria-busy')) {

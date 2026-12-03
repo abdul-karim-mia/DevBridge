@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.3 - Release validation fixes
+
+- Normalize source, test and website formatting.
+- Correct website SEO description lengths.
+- Retry the unpublished 0.11.2 release with the corrected version.
+
 ## 0.11.2 - Activity and access refinements
 
 - Track total session calls independently of the 100-record retention limit; reset on clear.

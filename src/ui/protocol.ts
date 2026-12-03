@@ -149,7 +149,13 @@ export interface Summary {
   automation?: {
     browser: number;
     computer: number;
-    agents?: { id: string; browser: Decision; computer: Decision; rules?: { browser: Decision | 'inherit'; computer: Decision | 'inherit' }; overrides?: { browser: Record<string, Decision>; computer: Record<string, Decision> } }[];
+    agents?: {
+      id: string;
+      browser: Decision;
+      computer: Decision;
+      rules?: { browser: Decision | 'inherit'; computer: Decision | 'inherit' };
+      overrides?: { browser: Record<string, Decision>; computer: Record<string, Decision> };
+    }[];
     operations?: { browser: string[]; computer: string[] };
     preparing?: { engine: 'browser' | 'computer'; agentId: string };
   };
@@ -308,7 +314,11 @@ export const inbound = z.discriminatedUnion('type', [
     .object({
       type: z.literal('target'),
       action: z.enum(targetActions),
-      id: z.string().regex(/^(?:[a-f0-9]{16}|[a-f0-9-]{36}|[a-f0-9]{16}:(?:browser|computer):[a-z_]{1,64}:(?:allow|ask|block|inherit)|[a-f0-9]{16}:(?:Safe|Auto|Developer|Turbo|inherit|inheritTurbo|allow|ask|block))$/),
+      id: z
+        .string()
+        .regex(
+          /^(?:[a-f0-9]{16}|[a-f0-9-]{36}|[a-f0-9]{16}:(?:browser|computer):[a-z_]{1,64}:(?:allow|ask|block|inherit)|[a-f0-9]{16}:(?:Safe|Auto|Developer|Turbo|inherit|inheritTurbo|allow|ask|block))$/,
+        ),
     })
     .strict(),
   z

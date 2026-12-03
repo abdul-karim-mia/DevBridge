@@ -168,10 +168,18 @@ export class Workspace {
     const before = await fs.lstat(checked);
     if (!before.isFile() || before.nlink > 1 || before.size > limit)
       throw Error('Not a readable regular file or exceeds limit');
-    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    const flags =
+      constants.O_RDONLY |
+      (process.platform === 'win32'
+        ? 0
+        : (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
     const handle = await fs.open(checked, flags);
     const same = (a: typeof before, b: typeof before) =>
-      a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs && b.isFile() && b.nlink === 1;
+      a.dev === b.dev &&
+      a.ino === b.ino &&
+      a.birthtimeMs === b.birthtimeMs &&
+      b.isFile() &&
+      b.nlink === 1;
     try {
       const opened = await handle.stat();
       if (!same(before, opened) || opened.size > limit) throw Error('File changed; read it again');
@@ -184,7 +192,17 @@ export class Workspace {
       }
       const after = await handle.stat();
       const current = await fs.lstat(await this.resolve(relative));
-      if (bytes > limit || bytes !== opened.size || !same(opened, after) || !same(after, current) || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs || current.size !== bytes)
+      if (
+        bytes > limit ||
+        bytes !== opened.size ||
+        !same(opened, after) ||
+        !same(after, current) ||
+        after.mtimeMs !== opened.mtimeMs ||
+        after.ctimeMs !== opened.ctimeMs ||
+        current.mtimeMs !== after.mtimeMs ||
+        current.ctimeMs !== after.ctimeMs ||
+        current.size !== bytes
+      )
         throw Error('File changed; read it again');
       return buffer.subarray(0, bytes);
     } finally {
@@ -220,7 +238,12 @@ export class Workspace {
     const base = await this.resolve(path);
     const entries = await fs.readdir(base, { withFileTypes: true });
     const visible = entries
-      .filter((e) => !ignored.has(e.name) && !sensitive(p.relative(this.root, p.join(base, e.name))) && !e.isSymbolicLink())
+      .filter(
+        (e) =>
+          !ignored.has(e.name) &&
+          !sensitive(p.relative(this.root, p.join(base, e.name))) &&
+          !e.isSymbolicLink(),
+      )
       .sort(
         (a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name),
       );
@@ -424,7 +447,9 @@ export class Workspace {
       kind: st.isDirectory() ? 'directory' : 'file',
       bytes: st.size,
       modified: st.mtime.toISOString(),
-      ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await this.readChecked(target)) } : {}),
+      ...(st.isFile() && st.size <= 2_000_000
+        ? { hash: hash(await this.readChecked(target)) }
+        : {}),
     };
   }
   async snapshotText(path: string, expected: string) {

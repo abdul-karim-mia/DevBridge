@@ -55,14 +55,29 @@ export function permittedUpstreamTool(engine: Engine, name: string): boolean {
   return (engine === 'browser' ? browserTools : computerTools).has(name);
 }
 /** Only deterministic, reviewable arguments qualify for remembered device calls. */
-export function rememberableDeviceCall(engine: Engine, name: string, args: Record<string, unknown>) {
+export function rememberableDeviceCall(
+  engine: Engine,
+  name: string,
+  args: Record<string, unknown>,
+) {
   if (JSON.stringify(args).length > 12000) return false;
   if (engine === 'browser') {
-    return (name === 'browser_navigate' && Object.keys(args).length === 1 && typeof args.url === 'string') ||
-      (name === 'browser_resize' && Object.keys(args).length === 2 && Number.isInteger(args.width) && Number.isInteger(args.height));
+    return (
+      (name === 'browser_navigate' &&
+        Object.keys(args).length === 1 &&
+        typeof args.url === 'string') ||
+      (name === 'browser_resize' &&
+        Object.keys(args).length === 2 &&
+        Number.isInteger(args.width) &&
+        Number.isInteger(args.height))
+    );
   }
-  return ['get_display_size', 'list_displays', 'control_status', 'policy_status'].includes(name) &&
-    Object.keys(args).every((key) => name === 'get_display_size' && key === 'display_id' && Number.isInteger(args[key]));
+  return (
+    ['get_display_size', 'list_displays', 'control_status', 'policy_status'].includes(name) &&
+    Object.keys(args).every(
+      (key) => name === 'get_display_size' && key === 'display_id' && Number.isInteger(args[key]),
+    )
+  );
 }
 function browserArgs(name: string, args: Record<string, unknown>) {
   // Never give an untrusted remote caller a local output path or a local file URL.
@@ -123,7 +138,11 @@ export class AutomationManager {
   private approvalRevisions = new Map<string, number>();
   private sessions = new Map<string, Promise<Session>>();
   private generations = new Map<Engine, number>();
-  constructor(private readonly storage: string, private readonly changed: () => void = () => {}, private readonly turbo: (agent: string) => boolean = () => false) {
+  constructor(
+    private readonly storage: string,
+    private readonly changed: () => void = () => {},
+    private readonly turbo: (agent: string) => boolean = () => false,
+  ) {
     this.installer = new EngineInstaller(storage);
   }
   private key(engine: Engine, agent: string) {
@@ -160,7 +179,9 @@ export class AutomationManager {
     return this.enabled.get(engine)?.has(agent) === true;
   }
   permissionRule(engine: Engine, agent: string): 'inherit' | 'allow' | 'ask' | 'block' {
-    return this.isEnabled(engine, agent) ? this.permissions.get(this.key(engine, agent)) || 'ask' : 'block';
+    return this.isEnabled(engine, agent)
+      ? this.permissions.get(this.key(engine, agent)) || 'ask'
+      : 'block';
   }
   permission(engine: Engine, agent: string): 'allow' | 'ask' | 'block' {
     const rule = this.permissionRule(engine, agent);
@@ -179,7 +200,12 @@ export class AutomationManager {
     if (base === 'block' || !permittedUpstreamTool(engine, name)) return 'block';
     return this.operationRules.get(this.key(engine, agent))?.[name] || base;
   }
-  setOperationPermission(engine: Engine, agent: string, name: string, rule: 'allow' | 'ask' | 'block' | 'inherit') {
+  setOperationPermission(
+    engine: Engine,
+    agent: string,
+    name: string,
+    rule: 'allow' | 'ask' | 'block' | 'inherit',
+  ) {
     this.check(engine, agent);
     if (!permittedUpstreamTool(engine, name)) throw Error('Unknown automation operation');
     const rules = this.overrides(engine, agent);
@@ -292,7 +318,9 @@ export class AutomationManager {
     return promise;
   }
   async list(engine: Engine, agent: string) {
-    return [...(await this.session(engine, agent)).tools.values()].filter((tool) => this.operationPermission(engine, agent, tool.name) !== 'block');
+    return [...(await this.session(engine, agent)).tools.values()].filter(
+      (tool) => this.operationPermission(engine, agent, tool.name) !== 'block',
+    );
   }
   /** Remote request path: enforce local grant and a separately supplied per-call approval. */
   async call(
@@ -304,7 +332,11 @@ export class AutomationManager {
     signal?: AbortSignal,
   ) {
     this.check(engine, agent);
-    if (!permittedUpstreamTool(engine, name) || this.operationPermission(engine, agent, name) === 'block') throw Error('Automation tool is not permitted');
+    if (
+      !permittedUpstreamTool(engine, name) ||
+      this.operationPermission(engine, agent, name) === 'block'
+    )
+      throw Error('Automation tool is not permitted');
     if (engine === 'browser') browserArgs(name, args);
     if (engine === 'computer' && args.force !== undefined && args.force !== false)
       throw Error('Upstream user-control safeguards cannot be overridden');
@@ -317,23 +349,31 @@ export class AutomationManager {
     const decision = saved ? true : await approve();
     if (decision !== true && decision !== 'always') throw Error('Automation action denied');
     if (decision === 'always' && !eligible) throw Error('Automation approval cannot be remembered');
-    if ((this.approvalRevisions.get(key) || 0) !== revision) throw Error('Automation permission changed');
+    if ((this.approvalRevisions.get(key) || 0) !== revision)
+      throw Error('Automation permission changed');
     signal?.throwIfAborted();
     if (initial && this.sessions.get(this.key(engine, agent)) !== initial)
       throw Error('Automation session changed; request approval again');
     const session = await this.session(engine, agent);
     this.check(engine, agent);
     signal?.throwIfAborted();
-    if ((this.approvalRevisions.get(key) || 0) !== revision) throw Error('Automation permission changed');
-    if (this.operationPermission(engine, agent, name) === 'block') throw Error('Automation action denied');
+    if ((this.approvalRevisions.get(key) || 0) !== revision)
+      throw Error('Automation permission changed');
+    if (this.operationPermission(engine, agent, name) === 'block')
+      throw Error('Automation action denied');
     if (!session.tools.has(name)) throw Error('Automation tool unavailable in installed engine');
     const result = await session.client.callTool({ name, arguments: args }, undefined, {
       timeout: 60_000,
       signal,
     });
-    if (decision === 'always' && fingerprint && !result.isError && !signal?.aborted &&
-        this.operationPermission(engine, agent, name) === 'ask' &&
-        (this.approvalRevisions.get(key) || 0) === revision) {
+    if (
+      decision === 'always' &&
+      fingerprint &&
+      !result.isError &&
+      !signal?.aborted &&
+      this.operationPermission(engine, agent, name) === 'ask' &&
+      (this.approvalRevisions.get(key) || 0) === revision
+    ) {
       const calls = this.rememberedCalls.get(key) || new Set<string>();
       if (calls.size < 300) {
         calls.add(fingerprint);

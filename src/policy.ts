@@ -32,14 +32,25 @@ export const presets = {
 } satisfies Record<string, Rules>;
 export const permissionPresets = {
   Safe: presets.Observer,
-  Auto: { read: 'allow', edit: 'ask', delete: 'ask', execute: 'ask', gitWrite: 'ask', external: 'ask' },
+  Auto: {
+    read: 'allow',
+    edit: 'ask',
+    delete: 'ask',
+    execute: 'ask',
+    gitWrite: 'ask',
+    external: 'ask',
+  },
   Developer: presets.Developer,
 } satisfies Record<string, Rules>;
 export type Preset = keyof typeof permissionPresets;
 export type AgentPreset = Preset | 'Turbo';
 export const agentPresets = ['Safe', 'Auto', 'Developer', 'Turbo'] as const;
 export function presetName(rules: Rules): Preset | 'Custom' {
-  return (Object.keys(permissionPresets) as Preset[]).find((name) => groups.every((g) => permissionPresets[name][g] === rules[g])) || 'Custom';
+  return (
+    (Object.keys(permissionPresets) as Preset[]).find((name) =>
+      groups.every((g) => permissionPresets[name][g] === rules[g]),
+    ) || 'Custom'
+  );
 }
 export interface WorkspaceGrant {
   generation: string;
@@ -53,7 +64,10 @@ export interface WorkspaceGrant {
 export interface ScopedAgent extends Agent {
   scope: { parent: Agent; workspace: string; grant: WorkspaceGrant };
 }
-export type DeviceGrant = { rule: 'inherit' | 'allow' | 'ask'; overrides: Record<string, Decision> };
+export type DeviceGrant = {
+  rule: 'inherit' | 'allow' | 'ask';
+  overrides: Record<string, Decision>;
+};
 export type DeviceGrants = Partial<Record<'browser' | 'computer', DeviceGrant>>;
 /** Persist only explicit local grants; malformed entries fail closed. */
 export function parseDeviceGrants(raw: unknown): DeviceGrants {
@@ -66,7 +80,16 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
     if (rule !== 'inherit' && rule !== 'allow' && rule !== 'ask') continue;
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) continue;
     const pairs = Object.entries(overrides);
-    if (pairs.length > 100 || pairs.some(([key, value]) => !/^[a-z][a-z_]{0,63}$/.test(key) || ['constructor', 'prototype'].includes(key) || (value !== 'allow' && value !== 'ask' && value !== 'block'))) continue;
+    if (
+      pairs.length > 100 ||
+      pairs.some(
+        ([key, value]) =>
+          !/^[a-z][a-z_]{0,63}$/.test(key) ||
+          ['constructor', 'prototype'].includes(key) ||
+          (value !== 'allow' && value !== 'ask' && value !== 'block'),
+      )
+    )
+      continue;
     result[engine] = { rule, overrides: Object.fromEntries(pairs) as Record<string, Decision> };
   }
   return result;

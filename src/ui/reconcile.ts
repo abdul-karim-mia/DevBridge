@@ -60,7 +60,11 @@ export function reconcile(current: Node, next: Node, motion = new MotionBatch())
     if (current.value !== next.value) current.value = next.value;
     current.checked = next.checked;
   }
-  if (current instanceof HTMLSelectElement && selectValue !== undefined && current.value !== selectValue)
+  if (
+    current instanceof HTMLSelectElement &&
+    selectValue !== undefined &&
+    current.value !== selectValue
+  )
     current.value = selectValue;
   if (current.dataset.follow === 'true') current.scrollTop = current.scrollHeight;
   return current;

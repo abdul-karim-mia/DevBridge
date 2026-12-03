@@ -331,7 +331,12 @@ export class Sidebar implements vscode.WebviewViewProvider {
       }
       return;
     }
-    if ((this.pending || this.running) && msg.action !== 'disconnect' && msg.action !== 'automationStop') return;
+    if (
+      (this.pending || this.running) &&
+      msg.action !== 'disconnect' &&
+      msg.action !== 'automationStop'
+    )
+      return;
     if (msg.action === 'disconnect' || msg.action === 'automationStop') {
       try {
         await this.onAction(msg.action);

@@ -430,7 +430,8 @@ export class OAuthServer {
         this.registrationTimes.delete(id);
       }
     if (this.pair && this.pair.expires <= now) this.pair = undefined;
-    for (const [id, window] of this.proofWindows) if (now - window.started >= 60000) this.proofWindows.delete(id);
+    for (const [id, window] of this.proofWindows)
+      if (now - window.started >= 60000) this.proofWindows.delete(id);
   }
   private consumeProof(agent: Agent) {
     const now = Date.now();
@@ -616,13 +617,19 @@ export class OAuthServer {
     const budget = window && now - window.started < 60000 ? window : { started: now, count: 0 };
     this.requestWindows.set(path, budget);
     const limit = path === '/oauth/pending' || path.startsWith('/.well-known/') ? 180 : 60;
-    if ((!credentialRoute && budget.count >= limit) || (credentialRoute ? this.credentialInFlight >= 16 : this.inFlight >= 16)) {
+    if (
+      (!credentialRoute && budget.count >= limit) ||
+      (credentialRoute ? this.credentialInFlight >= 16 : this.inFlight >= 16)
+    ) {
       res.setHeader('Retry-After', '60');
       json(res, 429, { error: 'temporarily_unavailable' });
       return true;
     }
     if (credentialRoute) this.credentialInFlight++;
-    else { budget.count++; this.inFlight++; }
+    else {
+      budget.count++;
+      this.inFlight++;
+    }
     try {
       if (this.closed || req.headers.origin) throw new OAuthError('invalid_request', 403);
       this.prune();
@@ -886,10 +893,16 @@ export class OAuthServer {
       }
     } catch (e) {
       if (!res.headersSent) {
-        const limited = (credentialRoute && ++budget.count > limit) || (e instanceof OAuthError && e.status === 429);
+        const limited =
+          (credentialRoute && ++budget.count > limit) ||
+          (e instanceof OAuthError && e.status === 429);
         if (limited) res.setHeader('Retry-After', '60');
         json(res, limited ? 429 : e instanceof OAuthError ? e.status : 400, {
-          error: limited ? 'temporarily_unavailable' : e instanceof OAuthError ? e.code : 'invalid_request',
+          error: limited
+            ? 'temporarily_unavailable'
+            : e instanceof OAuthError
+              ? e.code
+              : 'invalid_request',
         });
       } else res.end();
     } finally {

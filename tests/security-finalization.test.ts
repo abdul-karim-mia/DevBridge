@@ -36,7 +36,11 @@ test('Safe and Auto preserve hard restrictions; preset changes clear remembered 
     }
     assert.equal(grant.rememberedCalls, undefined);
   }
-  const denied = applyPatch(prior, { ...emptyPatch(), operations: { 'command.run': 'block' } }, ops);
+  const denied = applyPatch(
+    prior,
+    { ...emptyPatch(), operations: { 'command.run': 'block' } },
+    ops,
+  );
   assert.equal(denied.rememberedCalls, undefined);
 });
 
@@ -64,15 +68,28 @@ test('local HTTP does not send request bytes when post-connect verification fail
   try {
     const address = server.address();
     assert.ok(address && typeof address === 'object');
-    const input = { protocol: 'http' as const, host: '127.0.0.1' as const, port: address.port, path: '/', method: 'POST' as const, body: 'synthetic fixture', timeoutMs: 3000 };
+    const input = {
+      protocol: 'http' as const,
+      host: '127.0.0.1' as const,
+      port: address.port,
+      path: '/',
+      method: 'POST' as const,
+      body: 'synthetic fixture',
+      timeoutMs: 3000,
+    };
     let checked = 0;
-    await assert.rejects(localHttp(input, undefined, async () => {
-      checked++;
-      throw Error('fixture ownership changed');
-    }), /ownership changed/i);
+    await assert.rejects(
+      localHttp(input, undefined, async () => {
+        checked++;
+        throw Error('fixture ownership changed');
+      }),
+      /ownership changed/i,
+    );
     assert.equal(checked, 1);
     assert.equal(requests, 0);
-    const result = await localHttp(input, undefined, async () => { checked++; });
+    const result = await localHttp(input, undefined, async () => {
+      checked++;
+    });
     assert.equal(result.status, 200);
     assert.equal(requests, 1);
     assert.equal(checked, 2);

@@ -80,13 +80,20 @@ function activityStatus(status: string) {
   return icon;
 }
 function toolName(tool: string) {
-  return tool === 'browser' ? 'BrowserUse' : tool === 'computer' ? 'ComputerUse' : tool.charAt(0).toUpperCase() + tool.slice(1);
+  return tool === 'browser'
+    ? 'BrowserUse'
+    : tool === 'computer'
+      ? 'ComputerUse'
+      : tool.charAt(0).toUpperCase() + tool.slice(1);
 }
 function toolBadge(tool: string) {
   return el('span', 'trace-tool', toolName(tool));
 }
 function isDiscovery(r: ActivityRecord) {
-  return r.tool === 'discover' || ((r.tool === 'browser' || r.tool === 'computer') && r.operation === 'list');
+  return (
+    r.tool === 'discover' ||
+    ((r.tool === 'browser' || r.tool === 'computer') && r.operation === 'list')
+  );
 }
 function isActive(status: string) {
   return ['running', 'queued', 'awaiting-approval', 'stopping'].includes(status);
@@ -212,7 +219,11 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
     ),
   );
   head.append(top, meta);
-  if (!open && !['browser', 'computer'].includes(r.tool || '') && (r.requestPreview || r.responsePreview))
+  if (
+    !open &&
+    !['browser', 'computer'].includes(r.tool || '') &&
+    (r.requestPreview || r.responsePreview)
+  )
     head.append(el('span', 'trace-preview', r.requestPreview || r.responsePreview));
   item.append(head);
   if (open) {
@@ -474,7 +485,13 @@ export function activityView(c: ActivityContext) {
     filter.onchange = (e) => a.setStatus((e.currentTarget as HTMLSelectElement).value);
     const filterRow = el('div', 'activity-filter-row');
     const count = Object.values(a.filters).filter(Boolean).length + Number(a.showDiscovery);
-    const filterToggle = button('Filters' + (count ? ' (' + count + ')' : ''), a.toggleFilters, 'small', false, 'activity-filters-toggle');
+    const filterToggle = button(
+      'Filters' + (count ? ' (' + count + ')' : ''),
+      a.toggleFilters,
+      'small',
+      false,
+      'activity-filters-toggle',
+    );
     filterToggle.setAttribute('aria-expanded', String(a.filtersOpen));
     filterRow.append(filter, filterToggle);
     root.append(filterRow);
@@ -488,7 +505,11 @@ export function activityView(c: ActivityContext) {
       select.setAttribute('aria-label', 'Filter by ' + key);
       select.dataset.focus = 'activity-' + key;
       for (const value of [...new Set(['', ...values, a.filters[key]])].sort()) {
-        const option = el('option', '', value ? (key === 'tool' ? toolName(value) : value) : 'All ' + key + 's');
+        const option = el(
+          'option',
+          '',
+          value ? (key === 'tool' ? toolName(value) : value) : 'All ' + key + 's',
+        );
         option.value = value;
         select.append(option);
       }
@@ -499,14 +520,23 @@ export function activityView(c: ActivityContext) {
     if (a.filtersOpen) {
       const advanced = el('div', 'stack activity-advanced');
       advanced.append(filters);
-      const discovery = button(a.showDiscovery ? 'Hide discovery calls' : 'Show discovery calls', a.toggleDiscovery, 'small', false, 'activity-discovery-toggle');
+      const discovery = button(
+        a.showDiscovery ? 'Hide discovery calls' : 'Show discovery calls',
+        a.toggleDiscovery,
+        'small',
+        false,
+        'activity-discovery-toggle',
+      );
       discovery.setAttribute('aria-pressed', String(a.showDiscovery));
       advanced.append(discovery);
       root.append(advanced);
     }
     const filtered = calls.filter(
       (r) =>
-        (a.showDiscovery || !isDiscovery(r) || (r.status !== 'ok' && !isActive(r.status)) || !!c.query) &&
+        (a.showDiscovery ||
+          !isDiscovery(r) ||
+          (r.status !== 'ok' && !isActive(r.status)) ||
+          !!c.query) &&
         matches(r, c.query, a.status) &&
         (!a.filters.agent || r.agent === a.filters.agent) &&
         (!a.filters.workspace || r.workspace === a.filters.workspace) &&
