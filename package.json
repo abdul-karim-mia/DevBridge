@@ -1,7 +1,7 @@
 {
   "name": "devbridge",
   "displayName": "DevBridge",
-  "description": "Connect ChatGPT, Claude, Gemini and other web AI agents to your VS Code workspace via MCP. Local access controls, OAuth and private credentials.",
+  "description": "Connect ChatGPT, Claude, Gemini and other web AI agents to VS Code and compatible editors (Cursor, Windsurf, VSCodium, Trae, Kiro, Positron) via MCP. Local access controls, OAuth and private credentials.",
   "author": {
     "name": "Abdul Karim Mia",
     "url": "https://github.com/abdul-karim-mia"
@@ -24,6 +24,9 @@
     "chatgpt",
     "claude",
     "gemini",
+    "cursor",
+    "windsurf",
+    "vscodium",
     "developer-tools"
   ],
   "engines": {

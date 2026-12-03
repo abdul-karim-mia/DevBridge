@@ -4,7 +4,7 @@
 
 Website & docs: [devbridge-vscode.vercel.app](https://devbridge-vscode.vercel.app/)
 
-DevBridge is a free, open-source VS Code extension that lets compatible MCP clients work with your project files, editor diagnostics, Git and local tools. You choose the folders, permissions and credentials. No DevBridge account or hosted backend is required.
+DevBridge is a free, open-source VS Code extension that lets compatible MCP clients work with your project files, editor diagnostics, Git and local tools across VS Code and VSIX-compatible editors (Cursor, Windsurf, VSCodium, Trae, Kiro, and Positron). You choose the folders, permissions and credentials. No DevBridge account or hosted backend is required.
 
 ## What you can do
 
@@ -19,13 +19,13 @@ DevBridge is a free, open-source VS Code extension that lets compatible MCP clie
 
 ### 1. Install DevBridge
 
-Download the latest `.vsix` from [GitHub Releases](https://github.com/abdul-karim-mia/DevBridge/releases). In VS Code, open **Extensions**, select the **…** menu, then **Install from VSIX**. Reload VS Code if prompted.
+Download the latest `.vsix` from [GitHub Releases](https://github.com/abdul-karim-mia/DevBridge/releases). In VS Code—or any compatible editor such as **Cursor**, **Windsurf**, **VSCodium**, **Trae**, **Kiro**, or **Positron**—open **Extensions**, select the **…** menu, then **Install from VSIX**. Reload the editor if prompted.
 
-Alternatively, run `code --install-extension path/to/devbridge.vsix`.
+Alternatively, run `code --install-extension path/to/devbridge.vsix` (or substitute your editor CLI such as `cursor`, `windsurf`, `codium`, `trae`, `kiro`, or `positron`).
 
-### Platform support
+### Platform & editor support
 
-DevBridge uses one VSIX for Windows, macOS and Linux (desktop VS Code 1.96 or newer). Git and project-specific runtimes must be installed to use their respective operations.
+DevBridge uses one VSIX for Windows, macOS and Linux (desktop VS Code 1.96+ and compatible Code OSS-based editors supporting the VS Code extension API `^1.96.0`, including Cursor, Windsurf, VSCodium, Trae, Kiro, and Positron). Git and project-specific runtimes must be installed to use their respective operations.
 
 | Platform                    | Managed cloudflared                                                | Managed ngrok                                        |
 | --------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------- |

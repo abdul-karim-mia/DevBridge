@@ -131,7 +131,8 @@ for (const [i, page] of pages.entries()) {
         offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
         downloadUrl: repo + '/releases/latest',
         license: 'https://opensource.org/license/mit',
-        softwareRequirements: 'Visual Studio Code 1.96 or later',
+        softwareRequirements:
+          'Visual Studio Code 1.96+ or compatible VSIX editors (Cursor, Windsurf, VSCodium, Trae, Kiro, Positron)',
       });
     }
     nodes.push({
