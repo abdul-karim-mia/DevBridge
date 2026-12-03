@@ -9,8 +9,8 @@ import {
   targets,
   common,
   dirtyPatch,
-  effectiveRule,
-  withDependencies,
+  grantDecision,
+  permissionReason,
   operationDependencies,
   bulkPatch,
 } from '../core/access-model';
@@ -124,28 +124,17 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         : m.roots.find((r) => r.id === selected[i]?.root)?.operations || ops,
   );
   const drafts = entries.map((e, i) => applyPatch(e, p.patch, catalogs[i]));
-  const effectiveValues = (o: AccessOperation) =>
-    drafts.flatMap((d, i) => {
-      const actual = catalogs[i].find((item) => item.id === o.id);
-      const lookup = (id: string): Decision => {
-        const actual = catalogs[i].find((x) => x.id === id);
-        if (!actual) return 'block';
-        return withDependencies(
-          id,
-          effectiveRule(
-            actual,
-            d.overrides[id] || 'inherit',
-            d.rules[actual.group],
-            p.patch.shell || m.shell,
-            d.toolRules[actual.tool] || 'inherit',
-            d.rememberedPush === true,
-            d.reviewAllows?.includes(id) === true,
-          ),
-          lookup,
-        );
-      };
-      return actual ? [lookup(o.id)] : [];
-    });
+  const effective = new Map(
+    ops.map((o) => [
+      o.id,
+      drafts.flatMap((d, i) =>
+        catalogs[i].some((item) => item.id === o.id)
+          ? [grantDecision(catalogs[i], d, p.patch.shell || m.shell, o.id)]
+          : [],
+      ),
+    ]),
+  );
+  const effectiveValues = (o: AccessOperation) => effective.get(o.id) || [];
   root.append(
     selectControl(
       'Permission scope',
@@ -215,6 +204,37 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       ),
     );
   if (canEdit) {
+    const counts = { allow: 0, ask: 0, block: 0 };
+    for (const op of ops) {
+      const values = effectiveValues(op);
+      if (values.includes('block')) counts.block++;
+      if (values.includes('ask')) counts.ask++;
+      if (values.length && values.every((v) => v === 'allow')) counts.allow++;
+    }
+    const summary = el('div', 'access-limits');
+    summary.append(
+      el('h3', 'eyebrow', 'Effective permissions · ' + ops.length + ' operations'),
+      row(
+        pill(counts.allow + ' Allow', 'good'),
+        button(counts.ask + ' Ask', () => p.search('@ask'), 'small', false, 'access-show-ask'),
+        button(counts.block + ' Deny', () => p.search('@deny'), 'small', false, 'access-show-deny'),
+      ),
+      el(
+        'p',
+        'muted',
+        'Counts reflect the selected scope, including unsaved changes. Mixed grants may count in both Ask and Deny.',
+      ),
+      button('Show all operations', () => p.search('@all'), 'secondary', false, 'access-show-all'),
+    );
+    if (p.scope === 'defaults' && m.agents.length)
+      summary.append(
+        el(
+          'p',
+          'muted',
+          'Defaults do not change connected agents. Select All agents to change their effective permissions.',
+        ),
+      );
+    root.append(summary);
     const master = el('div', 'permission-edit-row');
     const globalRule = common(ops.flatMap(effectiveValues));
     master.append(
@@ -312,7 +332,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     );
     const search = keyed(el('input'), 'access-search');
     search.type = 'search';
-    search.placeholder = 'Filter tools or operations';
+    search.placeholder = 'Find operation ID, tool, or description';
     search.setAttribute('aria-label', 'Filter operations');
     search.dataset.focus = 'access-search';
     search.value = p.filter;
@@ -322,7 +342,14 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     for (const tool of [...new Set([...tools, ...ops.map((o) => o.tool)])]) {
       const all = ops.filter((o) => o.tool === tool);
       const visible = all.filter(
-        (o) => !q || [tool, o.id, o.description].some((v) => v.toLowerCase().includes(q)),
+        (o) =>
+          !q ||
+          q === '@all' ||
+          (q === '@ask'
+            ? effectiveValues(o).includes('ask')
+            : q === '@deny'
+              ? effectiveValues(o).includes('block')
+              : [tool, o.id, o.description].some((v) => v.toLowerCase().includes(q))),
       );
       if (
         q &&
@@ -344,7 +371,15 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       );
       head.append(
         el('strong', '', title(tool)),
-        el('span', 'muted', all.length + ' operations'),
+        el(
+          'span',
+          'muted',
+          all.length +
+            ' operations' +
+            (all.some((o) => effectiveValues(o).includes('ask'))
+              ? ' · ' + all.filter((o) => effectiveValues(o).includes('ask')).length + ' Ask'
+              : ''),
+        ),
         pill(all.length ? display(state) : tool === 'discover' ? 'System' : 'Unavailable'),
         el('span', '', expanded ? '−' : '+'),
       );
@@ -393,8 +428,20 @@ export function accessEditor(s: Summary, p: AccessEditor) {
           const item = keyed(el('div', 'access-operation'), op.id);
           const value = common(drafts.map((d) => d.overrides[op.id] || 'inherit'));
           const effective = common(effectiveValues(op));
+          const reasons = [
+            ...new Set(
+              drafts.flatMap((d, i) => {
+                const actual = catalogs[i].find((o) => o.id === op.id);
+                return actual &&
+                  grantDecision(catalogs[i], d, p.patch.shell || m.shell, op.id) !== 'allow'
+                  ? [permissionReason(actual, d, p.patch.shell || m.shell, catalogs[i])]
+                  : [];
+              }),
+            ),
+          ];
           item.append(
             row(el('strong', '', op.id), pill(display(effective))),
+            ...(reasons.length ? [el('p', 'muted', reasons.join(' · '))] : []),
             el('p', 'muted', op.description),
             el(
               'p',
@@ -428,6 +475,17 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     }
     root.append(toolSection);
   }
+  if (p.scope !== 'defaults')
+    root.append(
+      el('p', 'muted', 'Global shell policy (all agents): ' + display(m.shell)),
+      button(
+        'Configure global shell policy',
+        () => p.select('defaults', '*'),
+        'secondary',
+        locked || dirty,
+        'access-global-shell',
+      ),
+    );
   if (p.scope === 'defaults') {
     const shell = keyed(el('div', 'permission-edit-row'), 'shell');
     shell.append(

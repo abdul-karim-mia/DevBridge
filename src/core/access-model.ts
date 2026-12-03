@@ -60,8 +60,15 @@ export function targets(m: AccessModel, scope: string, root: string) {
     );
 }
 export function accessOperations(m: AccessModel, scope: string, root: string) {
-  if (scope === 'defaults' || root === '*') return m.operations;
-  return m.roots.find((r) => r.id === root)?.operations || m.operations;
+  if (scope === 'defaults') return m.operations;
+  if (root !== '*') return m.roots.find((r) => r.id === root)?.operations || m.operations;
+  // Use the actual selected workspace registries, not just the template.
+  const selected = targets(m, scope, root);
+  const combined = new Map<string, AccessOperation>();
+  for (const t of selected)
+    for (const op of m.roots.find((r) => r.id === t.root)?.operations || m.operations)
+      combined.set(op.id, op);
+  return combined.size ? [...combined.values()] : m.operations;
 }
 export function applyPatch(
   grant: Pick<
@@ -85,7 +92,7 @@ export function applyPatch(
     if (rule === 'inherit') delete overrides[id];
     else overrides[id] = rule;
   }
-  // An Access edit of the operation, action tool, or external limit clears the special opt-in.
+  // An Access edit of the operation, action tool, or external limit clears the legacy special opt-in.
   const rememberedPush =
     grant.rememberedPush === true &&
     !Object.hasOwn(patch.operations, 'git.push') &&
@@ -95,7 +102,10 @@ export function applyPatch(
   const reviewAllows = new Set(grant.reviewAllows || []);
   for (const op of ops) {
     const changed = patch.operations[op.id] ?? patch.tools[op.tool];
-    if (Object.hasOwn(patch.rules, op.group) || changed !== undefined) reviewAllows.delete(op.id);
+    // Re-selecting an unchanged security ceiling must not erase previously approved operations.
+    const limitChanged =
+      Object.hasOwn(patch.rules, op.group) && rules[op.group] !== grant.rules[op.group];
+    if (limitChanged || changed !== undefined) reviewAllows.delete(op.id);
     const explicit = overrides[op.id] ?? toolRules[op.tool];
     if (
       op.forceAsk &&
@@ -178,6 +188,60 @@ export function withDependencies(
 ): Decision {
   const rules = [own, ...(operationDependencies[id] || []).map(lookup)];
   return rules.includes('block') ? 'block' : rules.includes('ask') ? 'ask' : 'allow';
+}
+export function grantDecision(
+  ops: AccessOperation[],
+  grant: Pick<
+    WorkspaceGrant,
+    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows'
+  >,
+  shell: Decision,
+  id: string,
+): Decision {
+  const op = ops.find((o) => o.id === id);
+  if (!op) return 'block';
+  return withDependencies(
+    id,
+    effectiveRule(
+      op,
+      grant.overrides?.[id] ?? 'inherit',
+      grant.rules[op.group],
+      shell,
+      grant.toolRules?.[op.tool] ?? 'inherit',
+      grant.rememberedPush === true,
+      grant.reviewAllows?.includes(id) === true,
+    ),
+    (dep) => grantDecision(ops, grant, shell, dep),
+  );
+}
+export function permissionReason(
+  op: AccessOperation,
+  grant: Pick<
+    WorkspaceGrant,
+    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows'
+  >,
+  shell: Decision,
+  ops: AccessOperation[],
+): string {
+  if (grant.rules[op.group] === 'block') return 'Security limit denies access';
+  if (grant.toolRules?.[op.tool] === 'block') return 'Tool group denies access';
+  if (grant.overrides?.[op.id] === 'block') return 'Operation denied';
+  if (op.id === 'command.shell' && shell !== 'allow') return 'Global shell policy: ' + shell;
+  if (op.lockedReview) return 'Standalone-folder review required';
+  const deps = (operationDependencies[op.id] || []).filter(
+    (id) => grantDecision(ops, grant, shell, id) !== 'allow',
+  );
+  if (deps.length)
+    return (
+      'Underlying permission: ' +
+      deps.map((id) => id + ' (' + grantDecision(ops, grant, shell, id) + ')').join(', ')
+    );
+  if (grant.overrides?.[op.id] === 'ask') return 'Operation explicitly set to Ask';
+  if (!grant.overrides?.[op.id] && grant.toolRules?.[op.tool] === 'ask')
+    return 'Tool group set to Ask';
+  if (op.forceAsk && grantDecision(ops, grant, shell, op.id) === 'ask')
+    return 'Default review; choose explicit Allow and save';
+  return 'Inherited or configured permission';
 }
 export function effectiveRule(
   op: AccessOperation,

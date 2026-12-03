@@ -609,7 +609,7 @@ class Controller {
                   ? 'Git push sends local commits to the configured upstream. Always allow permits future pushes without another review for this agent and workspace.'
                   : entry.rememberable
                     ? 'Review the request. You can allow it once or save a scoped permission.'
-                    : 'This operation requires explicit approval each time.',
+                    : 'This operation requires review because of its dependency, global shell policy or mandatory folder review.',
               fields: [],
               initial: {},
               submit: 'Allow once',
@@ -2243,6 +2243,15 @@ class Controller {
       approve: (a, op, args, signal, rememberable) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;
         const detail =
+          'Access → ' +
+          a.name +
+          ' → ' +
+          name +
+          ' → ' +
+          (registry.catalog().find((o) => o.id === op)?.tool || 'Tool') +
+          ' → ' +
+          op +
+          '\n' +
           workspace.root +
           '\n' +
           JSON.stringify(

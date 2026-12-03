@@ -16,6 +16,10 @@ import {
 } from '../src/policy';
 import {
   applyPatch,
+  accessOperations,
+  bulkPatch,
+  grantDecision,
+  permissionReason,
   emptyPatch,
   effectiveRule,
   validatePatch,
@@ -178,4 +182,36 @@ test('saveAccess messages accept only typed scopes, operations and rule values',
     { patch: { ...payload.patch, agent: {} } },
   ])
     assert.equal(inbound.safeParse({ ...payload, ...change }).success, false);
+});
+
+test('bulk allow covers every actual workspace operation and does not erase opt-ins on unchanged limits', () => {
+  const m = model();
+  const extra = { ...op('project.test'), id: 'project.extra' };
+  m.roots[0].operations = [...catalog, extra];
+  const ops = accessOperations(m, 'all', '*');
+  assert.ok(ops.some((o) => o.id === extra.id));
+  assert.equal(
+    accessOperations(m, 'defaults', '*').some((o) => o.id === extra.id),
+    false,
+  );
+  const old = m.agents[0].grants[wid];
+  const all = applyPatch(old, bulkPatch(emptyPatch(), ops, 'allow', false), ops);
+  for (const id of [
+    'project.test',
+    'project.build',
+    'project.lint',
+    'project.dev',
+    'job.input',
+    extra.id,
+  ]) {
+    assert.equal(grantDecision(ops, all, 'allow', id), 'allow', id);
+  }
+  assert.ok(ops.every((o) => grantDecision(ops, all, 'allow', o.id) === 'allow'));
+  const repeated = applyPatch(all, { ...emptyPatch(), rules: { execute: 'allow' } }, ops);
+  assert.equal(grantDecision(ops, repeated, 'allow', 'project.test'), 'allow');
+  const stale = { ...all, reviewAllows: all.reviewAllows.filter((id) => id !== 'project.test') };
+  assert.equal(grantDecision(ops, stale, 'allow', 'project.test'), 'ask');
+  assert.match(permissionReason(op('project.test'), stale, 'allow', ops), /Default review/);
+  const changed = applyPatch(all, { ...emptyPatch(), rules: { execute: 'block' } }, ops);
+  assert.equal(grantDecision(ops, changed, 'allow', 'project.test'), 'block');
 });

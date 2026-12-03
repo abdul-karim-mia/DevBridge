@@ -39,7 +39,8 @@ let frozen: Summary['records'] | undefined,
   localMessage = '',
   submitButton: HTMLButtonElement | undefined,
   formDeadline: HTMLElement | undefined;
-let accessScope = 'defaults',
+let accessScopeChosen = false;
+let accessScope = '',
   accessRoot = '*',
   accessRevision = '',
   accessPatch: AccessPatch = emptyPatch(),
@@ -88,12 +89,13 @@ function navigate(page: Page) {
 function syncAccess() {
   const m = state?.accessModel;
   if (!m || accessPending || dirtyPatch(accessPatch)) return;
+  if (!accessScopeChosen || !accessScope) accessScope = m.agents.length ? 'all' : 'defaults';
   if (
     accessScope !== 'defaults' &&
     accessScope !== 'all' &&
     !m.agents.some((a) => a.id === accessScope)
   )
-    accessScope = 'defaults';
+    accessScope = m.agents.length ? 'all' : 'defaults';
   if (accessRoot !== '*' && !m.roots.some((r) => r.id === accessRoot)) accessRoot = '*';
   accessRevision = m.revision;
 }
@@ -106,6 +108,7 @@ function resetAccess() {
 }
 function selectAccess(scope: string, root: string) {
   if (accessPending || dirtyPatch(accessPatch)) return;
+  accessScopeChosen = true;
   accessScope = scope;
   accessRoot = root;
   accessFilter = '';
