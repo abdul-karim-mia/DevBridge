@@ -60,3 +60,69 @@ export class ConnectionState {
     };
   }
 }
+
+export interface GatewayStatusInput {
+  phase: ConnectionPhase;
+  stopping: boolean;
+  busy: boolean;
+  recovering: boolean;
+  joined: boolean;
+  connected: boolean;
+}
+export type GatewayStatusAction = 'connect' | 'disconnect' | 'controls' | 'none';
+/** The label, icon, and click behavior derive from the same lifecycle snapshot. */
+export function gatewayStatus(input: GatewayStatusInput): {
+  label: string;
+  icon: string;
+  action: GatewayStatusAction;
+  hint: string;
+  warning?: boolean;
+} {
+  if (input.stopping)
+    return { label: 'Stopping', icon: 'sync~spin', action: 'none', hint: 'Stopping gateway…' };
+  if (input.recovering)
+    return {
+      label: 'Recovering',
+      icon: 'sync~spin',
+      action: 'disconnect',
+      hint: 'Click to cancel recovery',
+    };
+  if (input.busy)
+    return {
+      label: 'Connecting',
+      icon: 'sync~spin',
+      action: 'disconnect',
+      hint: 'Click to cancel connection',
+    };
+  if (input.joined)
+    return {
+      label: 'Joined',
+      icon: 'plug',
+      action: 'disconnect',
+      hint: 'Click to leave shared gateway',
+    };
+  if (input.connected)
+    return input.phase === 'degraded'
+      ? {
+          label: 'Degraded',
+          icon: 'warning',
+          action: 'controls',
+          hint: 'Click to open recovery controls',
+          warning: true,
+        }
+      : {
+          label: 'Online',
+          icon: 'pass',
+          action: 'disconnect',
+          hint: 'Click to disconnect gateway',
+        };
+  if (input.phase === 'failed')
+    return {
+      label: 'Failed',
+      icon: 'error',
+      action: 'connect',
+      hint: 'Click to retry connection',
+      warning: true,
+    };
+  return { label: 'Start', icon: 'play-circle', action: 'connect', hint: 'Click to start gateway' };
+}

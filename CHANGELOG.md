@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2 - One-click gateway control
+
+- Show a right-aligned status-bar control at editor startup without automatically connecting.
+- Start, stop, cancel or retry the gateway with one click; open recovery controls when degraded and leave joined gateways.
+- Show contextual status icons, warnings, action hints and credential/Turbo/request counts without exposing endpoint URLs or credentials.
+- Reuse the existing gateway lifecycle and security confirmations; add status-action and extension-host regression coverage.
+
 ## 0.10.1 - Per-agent Turbo Mode
 
 - Add a confirmed, persistent and reversible Turbo Mode for each agent, with effective permissions displayed in the permission editor.

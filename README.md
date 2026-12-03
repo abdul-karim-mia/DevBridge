@@ -117,7 +117,7 @@ The nine public MCP tools remain unchanged. New operations are discovered throug
 - **Developer commands:** detect runtimes and project scripts; run supported test, build, lint, type-check and dev commands with explicit approval.
 - **Local servers:** list candidates from managed jobs, verify the listener, and make locally approved HTTP requests or stop the job.
 - **Editing:** inspect eligible changes in the VS Code diff editor; use strict versioned unified hunks and conflict-safe, session-local checkpoints for existing text files.
-- **Settings:** choose a managed-command environment, opt into persistent metadata-only audit history, open the control center in a wider editor panel or reset the current workspace's DevBridge data. The status bar opens the active control center.
+- **Settings:** choose a managed-command environment, opt into persistent metadata-only audit history, open the control center in a wider editor panel or reset the current workspace's DevBridge data. The right-hand status bar starts or stops the gateway with one click, cancels startup or recovery, retries a failed connection, and opens recovery controls when degraded. Hover for gateway status, provider, enabled credentials, Turbo-enabled credentials and active requests. Startup displays the control without automatically connecting. Required workspace and remote-access confirmations still apply.
 
 ## Troubleshooting
 

@@ -10,7 +10,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ApprovalManager } from '../src/core/approvals';
 import { ActivityManager } from '../src/core/activity';
-import { ConnectionState } from '../src/core/connection-state';
+import {
+  ConnectionState,
+  gatewayStatus,
+  type GatewayStatusInput,
+} from '../src/core/connection-state';
 import { RecoveryBudget, sameSet } from '../src/core/recovery';
 import { credentialText, rotateDigest } from '../src/core/credential-format';
 import { verifyEndpoint } from '../src/endpoint-check';
@@ -21,6 +25,32 @@ import { Registry } from '../src/registry';
 import { Workspace } from '../src/workspace';
 import { Jobs } from '../src/jobs';
 import { inbound, validateForm } from '../src/ui/protocol';
+test('status bar actions follow the current gateway lifecycle and prioritize cancellation', () => {
+  const offline: GatewayStatusInput = {
+    phase: 'offline',
+    stopping: false,
+    busy: false,
+    recovering: false,
+    joined: false,
+    connected: false,
+  };
+  const check = (patch: Partial<GatewayStatusInput>, label: string, action: string) => {
+    const result = gatewayStatus({ ...offline, ...patch });
+    assert.equal(result.label, label);
+    assert.equal(result.action, action);
+    assert.ok(result.icon && result.hint);
+  };
+  check({}, 'Start', 'connect');
+  check({ phase: 'failed' }, 'Failed', 'connect');
+  check({ busy: true }, 'Connecting', 'disconnect');
+  check({ phase: 'online', connected: true }, 'Online', 'disconnect');
+  check({ phase: 'degraded', connected: true }, 'Degraded', 'controls');
+  check({ joined: true }, 'Joined', 'disconnect');
+  check({ recovering: true, busy: true, connected: true }, 'Recovering', 'disconnect');
+  check({ stopping: true, busy: true, recovering: true, connected: true }, 'Stopping', 'none');
+  assert.equal(gatewayStatus({ ...offline, phase: 'failed' }).warning, true);
+  assert.equal(gatewayStatus(offline).warning, undefined);
+});
 test('connection stages, health degradation, recovery and bounded local activity', () => {
   const state = new ConnectionState();
   state.begin();

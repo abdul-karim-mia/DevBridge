@@ -8,6 +8,7 @@ exports.run = async () => {
   const commands = await vscode.commands.getCommands(true);
   for (const command of [
     'devbridge.connect',
+    'devbridge.toggleGateway',
     'devbridge.openControlCenter',
     'devbridge.restart',
     'devbridge.disconnect',
@@ -24,7 +25,7 @@ exports.run = async () => {
   const clipboard = await vscode.env.clipboard.readText();
   let endpoint;
   try {
-    endpoint = await vscode.commands.executeCommand('devbridge.connect');
+    endpoint = await vscode.commands.executeCommand('devbridge.toggleGateway');
     assert.match(endpoint, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
     const unauthorized = await fetch(endpoint, { method: 'POST' });
     assert.equal(unauthorized.status, 401);
@@ -32,6 +33,8 @@ exports.run = async () => {
     const removed = await fetch(new URL('/.well-known/oauth-protected-resource/mcp', endpoint));
     assert.equal(removed.status, 404);
   } finally {
+    if (endpoint) await vscode.commands.executeCommand('devbridge.toggleGateway');
+    // Ensure cleanup even if the test failed before the gateway started.
     await vscode.commands.executeCommand('devbridge.disconnect');
     await vscode.env.clipboard.writeText(clipboard);
   }

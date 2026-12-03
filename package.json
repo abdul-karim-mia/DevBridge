@@ -7,7 +7,7 @@
     "url": "https://github.com/abdul-karim-mia"
   },
   "icon": "media/logo.png",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "publisher": "devbridge",
   "license": "MIT",
   "repository": {
@@ -36,6 +36,9 @@
     "Other"
   ],
   "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "extensionKind": [
     "workspace"
   ],
@@ -68,6 +71,10 @@
       {
         "command": "devbridge.openControlCenter",
         "title": "DevBridge: Open Control Center"
+      },
+      {
+        "command": "devbridge.toggleGateway",
+        "title": "DevBridge: Toggle Gateway"
       },
       {
         "command": "devbridge.connect",

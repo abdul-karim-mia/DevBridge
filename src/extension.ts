@@ -53,7 +53,7 @@ import {
 import { z } from 'zod';
 import { Sidebar } from './ui/sidebar';
 import { Action, TargetAction, Field, Summary } from './ui/protocol';
-import { ConnectionState } from './core/connection-state';
+import { ConnectionState, gatewayStatus } from './core/connection-state';
 import { ActivityManager } from './core/activity';
 import { ProjectMemory } from './core/project-memory';
 import { executionEnvironment, type EnvironmentMode } from './core/environment';
@@ -116,7 +116,10 @@ class Controller {
   private router?: WorkspaceRouter;
   private approvalLock = new Locks();
   private connection = new ConnectionState();
-  private activityManager = new ActivityManager(() => this.sidebar?.activity());
+  private activityManager = new ActivityManager(() => {
+    this.sidebar?.activity();
+    this.updateStatusBar();
+  });
   private approvalTimer?: ReturnType<typeof setTimeout>;
   private presentingApproval = false;
   private approvals = new ApprovalManager(() => this.scheduleApproval());
@@ -140,7 +143,11 @@ class Controller {
     );
   });
   private savedAudit: SavedAudit;
-  private statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 20);
+  private statusBar = vscode.window.createStatusBarItem(
+    'devbridge.gateway',
+    vscode.StatusBarAlignment.Right,
+    20,
+  );
   private projectStores = new Map<string, ProjectMemory>();
   private projectMemory(id: string) {
     let store = this.projectStores.get(id);
@@ -179,9 +186,7 @@ class Controller {
       },
       () => this.log.appendLine('Persistent audit could not be saved.'),
     );
-    this.statusBar.command = 'devbridge.openControlCenter';
-    this.statusBar.text = '$(plug) DevBridge: Offline';
-    this.statusBar.show();
+    this.statusBar.name = 'DevBridge Gateway';
     this.preset = context.workspaceState.get<string>('preset', 'Developer');
     const savedRules = context.workspaceState.get<Partial<Rules>>('rules', {});
     this.rules = Object.fromEntries(
@@ -240,6 +245,8 @@ class Controller {
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
     );
     context.subscriptions.push(this.log, this.sidebar, this.statusBar);
+    this.updateStatusBar();
+    this.statusBar.show();
   }
   /** Restore validated credential digests and grants, discarding invalid or expired entries. */
   private loadPersistedAgents() {
@@ -489,22 +496,66 @@ class Controller {
       recovery: this.recovery,
     };
   }
+  private gatewayStatus() {
+    return gatewayStatus({
+      phase: this.connection.phase,
+      stopping: !!this.shutdown,
+      busy: this.busy,
+      recovering: !!this.reconnectAbort,
+      joined: !!this.joined,
+      connected: !!this.endpoint,
+    });
+  }
+  private updateStatusBar() {
+    const status = this.gatewayStatus();
+    const agents = this.agents.filter((a) => !a.paused && a.expires > Date.now());
+    this.statusBar.text = '$(' + status.icon + ') DevBridge: ' + status.label;
+    this.statusBar.command = status.action === 'none' ? undefined : 'devbridge.toggleGateway';
+    this.statusBar.backgroundColor = status.warning
+      ? new vscode.ThemeColor('statusBarItem.warningBackground')
+      : undefined;
+    this.statusBar.accessibilityInformation = {
+      label: 'DevBridge: ' + status.label + '. ' + status.hint,
+      role: 'button',
+    };
+    const details = [
+      'DevBridge · ' + status.label,
+      status.hint,
+      '',
+      'Provider: ' + (this.joined ? 'Shared gateway' : this.provider),
+      ...(this.joined
+        ? []
+        : [
+            'Enabled credentials: ' + agents.length,
+            'Turbo-enabled: ' + agents.filter((a) => a.turbo).length,
+            'Active requests: ' + (this.gateway?.stats.active || 0),
+          ]),
+      'Control Center: DevBridge in the Activity Bar',
+    ];
+    this.statusBar.tooltip = details.join('\n');
+  }
   private render() {
-    this.statusBar.text =
-      '$(plug) DevBridge: ' +
-      (this.shutdown
-        ? 'Stopping'
-        : this.busy
-          ? 'Connecting'
-          : this.joined
-            ? 'Joined'
-            : this.endpoint
-              ? this.connection.phase === 'degraded'
-                ? 'Degraded'
-                : 'Online'
-              : 'Offline');
-    this.statusBar.tooltip = 'Open the DevBridge control center';
+    this.updateStatusBar();
     this.sidebar.update();
+  }
+  /** Local status-bar action. Recheck the current state and reuse the existing lifecycle. */
+  async toggleGateway() {
+    try {
+      switch (this.gatewayStatus().action) {
+        case 'connect':
+          return await this.dispatch('connect');
+        case 'disconnect':
+          return await this.dispatch('disconnect');
+        case 'controls':
+          return await this.sidebar.navigate('Home');
+        case 'none':
+          return;
+      }
+    } catch (error) {
+      this.error = redact(error instanceof Error ? error.message : String(error));
+      this.render();
+      void vscode.window.showErrorMessage('DevBridge: ' + this.error);
+    }
   }
   private async dispatch(action: Action) {
     if (Object.hasOwn(setupLinks, action)) {
@@ -2232,6 +2283,7 @@ class Controller {
         );
         if (!controller.signal.aborted && this.gateway === gateway) {
           this.connection.health(result.healthy, result.last, Date.now() - start);
+          this.updateStatusBar();
           this.sidebar.activity();
         }
       } catch {
@@ -3285,6 +3337,7 @@ export async function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
+    vscode.commands.registerCommand('devbridge.toggleGateway', () => controller?.toggleGateway()),
     vscode.commands.registerCommand('devbridge.openControlCenter', () =>
       controller?.sidebar.focus(),
     ),
