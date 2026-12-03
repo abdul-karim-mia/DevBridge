@@ -2,6 +2,7 @@
 import type { Inspection, ActivityViewState } from './activity-view';
 import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from './components';
 import { mount } from './reconcile';
+import { motionMark, revealField } from './motion';
 import { setupLinks } from '../core/setup-guide';
 import { createPopup, reviewContent, copyControls } from './popup';
 import { emptyPatch, dirtyPatch, type AccessPatch } from '../core/access-model';
@@ -160,7 +161,7 @@ setInterval(() => {
     requestInspection();
 }, 1000);
 /** Reconcile keyed nodes and restore the visible scroll anchor during live updates. */
-function overview() {
+function overview(allowArrivals = false) {
   if (!state) return;
   syncAccess();
   const previous = app.firstElementChild;
@@ -214,7 +215,7 @@ function overview() {
   }
   page.append(tabs);
   if (state.error) {
-    const box = keyed(el('div', 'error'), 'connection-error');
+    const box = motionMark(keyed(el('div', 'error'), 'connection-error'), 'presence');
     box.setAttribute('role', 'alert');
     box.append(el('p', '', state.error));
     if (state.recovery === 'ngrok-auth')
@@ -236,7 +237,7 @@ function overview() {
     page.append(box);
   }
   if (state.notice || localMessage) {
-    const notice = keyed(el('p', 'notice', localMessage || state.notice), 'notice');
+    const notice = motionMark(keyed(el('p', 'notice', localMessage || state.notice), 'notice'), 'presence');
     notice.setAttribute('role', 'status');
     page.append(notice);
   }
@@ -315,7 +316,7 @@ function overview() {
       paused: !!frozen,
       togglePause: () => {
         frozen = frozen ? undefined : structuredClone(state?.records || []);
-        overview();
+        overview(!frozen);
       },
       copy: (kind, id) => api.postMessage({ type: 'copyInspection', kind, id }),
       setFollow: (value) => {
@@ -332,6 +333,7 @@ function overview() {
     },
   });
   view.dataset.key = 'view-' + selected;
+  motionMark(view, 'page');
   page.append(view);
   if (state.uiBusy) {
     for (const b of view.querySelectorAll<HTMLButtonElement>('button'))
@@ -344,7 +346,7 @@ function overview() {
         b.disabled = true;
   }
   page.append(keyed(el('footer', 'muted', 'Local-first | No telemetry'), 'footer'));
-  mount(app, page);
+  mount(app, page, allowArrivals);
   if (anchor?.isConnected && anchorTop !== undefined) {
     const delta = anchor.getBoundingClientRect().top - anchorTop;
     if (delta) window.scrollBy(0, delta);
@@ -416,10 +418,12 @@ function renderForm(f: FormRequest) {
     for (const field of f.fields) {
       const c = controls.get(field.key);
       if (c) {
+        const wasHidden = c.container.hidden;
         c.container.hidden =
           !visible(field) ||
           (f.filterFields === true && !!filter && !field.label.toLowerCase().includes(filter));
         c.sync();
+        if (wasHidden && !c.container.hidden && !filter && activePopup?.open) revealField(c.container);
       }
     }
     if (f.kind === 'oauth-approval' && submitButton && !submitButton.hasAttribute('aria-busy')) {
@@ -711,7 +715,10 @@ window.addEventListener('message', (event) => {
   if (message.type === 'formCopied' && form && message.id === currentForm) {
     const label = form.copyActions?.find((a) => a.key === message.key)?.label;
     const status = activePopup?.querySelector('.popup-copy-status');
-    if (label && status) status.textContent = label + ' copied to clipboard.';
+    if (label && status instanceof HTMLElement) {
+      status.textContent = label + ' copied to clipboard.';
+      revealField(status);
+    }
     return;
   }
   if (message.type === 'formError' && message.id === currentForm && error) {
@@ -745,7 +752,7 @@ window.addEventListener('message', (event) => {
     state = message.state;
     if (state?.captureDetails === false) frozen = undefined;
     checkSelection();
-    if (!form) overview();
+    if (!form) overview(true);
     return;
   }
   if (message.type !== 'state') return;
@@ -766,7 +773,7 @@ window.addEventListener('message', (event) => {
     activePopup?.remove();
     activePopup = undefined;
     app.inert = false;
-    overview();
+    overview(true);
     if (wasOpen) {
       if (previousFocus?.isConnected) previousFocus.focus();
       else app.querySelector<HTMLElement>('[aria-current="page"]')?.focus();

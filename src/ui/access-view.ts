@@ -1,4 +1,5 @@
 import type { Summary } from './protocol';
+import { motionDisclosure } from './motion';
 import type { Decision, Group, WorkspaceGrant } from '../policy';
 import {
   type AccessPatch,
@@ -434,6 +435,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       const values = all.flatMap(effectiveValues);
       const state = common(values),
         expanded = p.expanded.has(tool) || !!q;
+      motionDisclosure(card, expanded);
       const head = button(
         '',
         () => p.toggle(tool),
@@ -453,7 +455,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
               : ''),
         ),
         pill(all.length ? display(state) : tool === 'discover' ? 'System' : 'Unavailable'),
-        el('span', '', expanded ? '−' : '+'),
+        el('span', 'motion-chevron'),
       );
       head.setAttribute('aria-expanded', String(expanded));
       card.append(head);

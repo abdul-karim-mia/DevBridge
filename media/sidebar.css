@@ -556,21 +556,33 @@ footer {
 .trace-top {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-wrap: nowrap;
+  gap: 6px;
   min-width: 0;
 }
 .trace-top:after {
-  content: '+';
-  font-size: 14px;
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
   color: var(--db-muted);
+  transform: translateY(-2px) rotate(45deg);
+  margin: 0 3px;
 }
 .trace-toggle[aria-expanded='true'] .trace-top:after {
-  content: '\2212';
+  transform: translateY(2px) rotate(225deg);
 }
 .trace-tool {
+  flex: 0 0 auto;
   font-size: 10px;
+  line-height: 1.4;
   color: var(--db-muted);
+  border: 1px solid var(--db-line);
+  border-radius: 4px;
+  padding: 1px 5px;
+  white-space: nowrap;
 }
 .operation-name {
   flex: 1 1 65px;
@@ -1019,14 +1031,20 @@ input[type='radio'] {
 .trace-top > .glyph:first-child {
   color: var(--db-fg);
 }
-.trace-top > .glyph[data-key='icon-success'] {
-  color: var(--vscode-testing-iconPassed, var(--db-fg));
+.trace-top > .trace-status {
+  flex: 0 0 17px;
 }
-.trace-top > .glyph[data-key='icon-failed'] {
-  color: var(--vscode-errorForeground, var(--db-fg));
+.trace-top > .glyph[data-key='icon-success'] {
+  color: var(--vscode-testing-iconPassed, #3fb950);
+}
+.trace-top > .glyph[data-key='icon-activityFailed'] {
+  color: var(--vscode-errorForeground, #f85149);
 }
 .trace-top > .glyph[data-key='icon-clock'] {
-  color: var(--vscode-textLink-foreground, var(--db-fg));
+  color: var(--vscode-editorWarning-foreground, #d29922);
+}
+.trace-top > .glyph[data-key='icon-stop'] {
+  color: var(--db-muted);
 }
 .pill.good {
   border-color: currentColor;
@@ -1484,5 +1502,135 @@ button:focus-visible {
 @media (max-width: 250px) {
   .tabs {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Shared motion tokens. Keyed insertions and measured disclosures use motion.ts. */
+:root {
+  --motion-arrival: 440ms;
+  --motion-disclosure: 300ms;
+  --motion-enter: 240ms;
+  --motion-feedback: 160ms;
+  --motion-ease: cubic-bezier(0.25, 0.6, 0.25, 1);
+}
+.trace-reveal {
+  display: grid;
+  min-width: 0;
+}
+.motion-chevron,
+.agent-more::after,
+details.access-limits > summary::after {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+  color: var(--db-muted);
+}
+.agent-more::after,
+details.access-limits > summary::after {
+  content: '';
+  margin-left: 6px;
+}
+details.access-limits > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.access-limits > summary::-webkit-details-marker {
+  display: none;
+}
+[aria-expanded='true'] > .motion-chevron,
+.agent-more[aria-expanded='true']::after,
+details.access-limits[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  button, .option, .pill, .steps li, .steps li::before, select, input {
+    transition: background-color var(--motion-feedback), border-color var(--motion-feedback), color var(--motion-feedback), box-shadow var(--motion-feedback);
+  }
+  .trace-toggle .trace-top:after,
+  .motion-chevron, .agent-more::after, details.access-limits > summary::after {
+    transition: transform var(--motion-feedback) var(--motion-ease);
+  }
+  .trace-reveal {
+    animation: motion-detail-in var(--motion-disclosure) var(--motion-ease) both;
+  }
+  .shared-popup[open] {
+    animation: popup-in var(--motion-enter) var(--motion-ease) both;
+  }
+  .shared-popup[open]::backdrop {
+    animation: motion-backdrop var(--motion-enter) var(--motion-ease) both;
+  }
+  .steps .current::before {
+    animation: motion-step 1.8s ease-in-out infinite;
+  }
+  button:not(:disabled):active {
+    filter: brightness(0.93);
+  }
+  .popup-actions button[aria-busy='true']::after {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-left: 6px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: motion-spin 0.9s linear infinite;
+  }
+}
+@keyframes motion-detail-in {
+  from { opacity: 0.35; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes motion-backdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes motion-step {
+  50% { opacity: 0.55; }
+}
+@keyframes motion-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .trace-running .operation-name,
+  .motion-shimmer {
+    background-image: linear-gradient(
+      105deg,
+      var(--db-fg) 38%,
+      color-mix(in srgb, var(--db-fg) 50%, var(--db-accent)) 50%,
+      var(--db-fg) 62%
+    );
+    background-size: 260% 100%;
+    background-position: 100% 0;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: trace-shimmer 2.8s ease-in-out 1.2s infinite;
+  }
+}
+@keyframes trace-shimmer {
+  0%,
+  12% {
+    background-position: 100% 0;
+  }
+  65%,
+  100% {
+    background-position: 0% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace-card,
+  .trace-reveal {
+    animation: none;
+  }
+  .trace-toggle .trace-top:after,
+  .motion-chevron,
+  .agent-more::after,
+  details.access-limits > summary::after {
+    transition: none;
   }
 }

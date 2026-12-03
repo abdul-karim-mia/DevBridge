@@ -1,5 +1,6 @@
 /** Reconcile local, trusted DOM trees; never parse payload text as HTML.
  * Keys keep live rows, focus and consoles stable during snapshot refreshes. */
+import { MotionBatch } from './motion';
 function key(node: Node): string | undefined {
   if (!(node instanceof HTMLElement)) return;
   return node.dataset.key || node.dataset.focus || node.dataset.scrollKey || node.id || undefined;
@@ -8,9 +9,10 @@ function compatible(a: Node, b: Node) {
   return a.nodeType === b.nodeType && a.nodeName === b.nodeName && key(a) === key(b);
 }
 /** Reuse compatible nodes by stable identity, synchronizing handlers and properties while preserving focus and console elements where possible. */
-export function reconcile(current: Node, next: Node): Node {
+export function reconcile(current: Node, next: Node, motion = new MotionBatch()): Node {
   if (!compatible(current, next)) {
     current.parentNode?.replaceChild(next, current);
+    motion.insert(next);
     return next;
   }
   if (current.nodeType === Node.TEXT_NODE) {
@@ -18,6 +20,8 @@ export function reconcile(current: Node, next: Node): Node {
     return current;
   }
   if (!(current instanceof HTMLElement) || !(next instanceof HTMLElement)) return current;
+  motion.beforeDisclosure(current, next);
+  motion.beforeValue(current, next);
   for (const attr of Array.from(current.attributes))
     if (!next.hasAttribute(attr.name)) current.removeAttribute(attr.name);
   for (const attr of Array.from(next.attributes))
@@ -40,12 +44,13 @@ export function reconcile(current: Node, next: Node): Node {
         : undefined;
     if (existing && used.has(existing)) existing = undefined;
     if (existing && compatible(existing, fresh)) {
-      const node = reconcile(existing, fresh);
+      const node = reconcile(existing, fresh, motion);
       used.add(node);
       if (node !== cursor) current.insertBefore(node, cursor);
       cursor = node.nextSibling;
     } else {
       current.insertBefore(fresh, cursor);
+      motion.insert(fresh);
       used.add(fresh);
     }
   }
@@ -63,8 +68,11 @@ export function reconcile(current: Node, next: Node): Node {
   if (current.dataset.follow === 'true') current.scrollTop = current.scrollHeight;
   return current;
 }
-export function mount(root: HTMLElement, next: HTMLElement) {
+export function mount(root: HTMLElement, next: HTMLElement, allowArrivals = true) {
   const first = root.firstElementChild;
-  if (first && root.childElementCount === 1 && compatible(first, next)) reconcile(first, next);
-  else root.replaceChildren(next);
+  if (first && root.childElementCount === 1 && compatible(first, next)) {
+    const motion = new MotionBatch(allowArrivals);
+    reconcile(first, next, motion);
+    motion.flush();
+  } else root.replaceChildren(next);
 }

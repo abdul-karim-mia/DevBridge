@@ -21,6 +21,7 @@ const names = {
   back: 'arrow-left-s-fill',
   success: 'checkbox-circle-fill',
   failed: 'error-warning-fill',
+  activityFailed: 'close-circle-fill',
   pause: 'pause-circle-fill',
   resume: 'play-circle-fill',
   stop: 'stop-circle-fill',

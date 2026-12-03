@@ -1,4 +1,5 @@
 import { activityView, type ActivityViewState } from './activity-view';
+import { motionMark, motionDisclosure, motionValue } from './motion';
 import type { Summary, AgentCard } from './protocol';
 import { accessEditor, type AccessEditor } from './access-view';
 import {
@@ -41,8 +42,8 @@ function pageTitle(title: string, subtitle: string, tag?: string) {
   return h;
 }
 function summaryMetric(value: number | string, label: string) {
-  const n = el('div', 'summary-metric');
-  n.append(el('strong', '', String(value)), el('span', 'muted', label));
+  const n = keyed(el('div', 'summary-metric'), 'metric-' + label);
+  n.append(motionValue(el('strong', '', String(value))), el('span', 'muted', label));
   return n;
 }
 /** Keep secondary credential actions collapsed until requested; retain stable agent identity during updates. */
@@ -50,6 +51,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
   const s = c.state,
     card = keyed(el('article', 'item-card'), 'agent-' + a.id),
     name = el('div', 'item-title');
+  motionMark(card, 'arrival');
   const status = a.paused
     ? 'Paused'
     : !s.connected
@@ -95,12 +97,12 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
   const task = active[0] || records[0];
   if (jobs.length)
     card.append(
-      el('p', '', jobs[0].taskLabel || 'Managed process'),
+      el('p', 'motion-shimmer', jobs[0].taskLabel || 'Managed process'),
       el('p', 'muted', jobs.length + ' active process' + (jobs.length === 1 ? '' : 'es')),
     );
   if (task)
     card.append(
-      el('p', '', task.label || task.operation),
+      el('p', task.status === 'running' ? 'motion-shimmer' : '', task.label || task.operation),
       el(
         'p',
         'muted',
@@ -108,6 +110,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       ),
     );
   const expanded = !compact && c.expandedAgents.has(a.id);
+  motionDisclosure(card, expanded);
   if (expanded) {
     const info = el('div', 'card-details');
     info.append(
@@ -139,6 +142,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       a.id + 'more',
     );
     more.setAttribute('aria-expanded', String(expanded));
+    more.classList.add('agent-more');
     card.append(
       row(
         button(
@@ -205,6 +209,7 @@ function connection(c: Context) {
   const s = c.state,
     card = el('section', 'connection-card');
   const top = el('div', 'item-title');
+  motionDisclosure(card, s.busy && s.connection?.phase === 'connecting');
   const provider = el('span', 'provider-identity');
   provider.append(
     s.joined ? glyph('plug') : clientGlyph(s.provider),
@@ -232,6 +237,7 @@ function connection(c: Context) {
         i < s.connection!.step ? 'complete' : i === s.connection!.step ? 'current' : '',
         step,
       );
+      keyed(li, 'connection-step-' + i);
       steps.append(li);
     });
     card.append(steps);
@@ -280,8 +286,8 @@ function metrics(s: Summary) {
     ['Queue', s.queuedRequests],
     ['Jobs', s.jobs],
   ] as const) {
-    const item = el('div', 'metric');
-    item.append(el('strong', '', String(value)), el('span', 'muted', name));
+    const item = keyed(el('div', 'metric'), 'metric-' + name);
+    item.append(motionValue(el('strong', '', String(value))), el('span', 'muted', name));
     m.append(item);
   }
   return m;
@@ -303,10 +309,10 @@ function events(c: Context, limit = 100, activeOnly = false) {
     return list;
   }
   for (const e of records) {
-    const item = el('div', 'event-row');
+    const item = motionMark(keyed(el('div', 'event-row'), 'event-' + e.id), 'arrival');
     const top = el('div', 'item-title');
     top.append(
-      el('strong', '', e.label || e.operation),
+      el('strong', e.status === 'running' ? 'motion-shimmer' : '', e.label || e.operation),
       pill(e.status, e.status === 'ok' ? 'good' : 'warn'),
     );
     item.append(
@@ -340,12 +346,12 @@ function home(c: Context) {
       button('+ Connect agent', () => c.send('add'), 'primary', s.busy, 'add'),
     );
   }
-  const a = section('Agents');
+  const a = keyed(section('Agents'), 'home-agents');
   for (const card of (s.agentCards || []).slice(0, 3)) a.append(agentCard(card, c, true));
   if (!s.agentCards?.length) a.append(empty('No saved agent credentials.'));
   a.append(button('Manage agents', () => c.navigate('Agents'), 'link'));
   root.append(a);
-  const w = section('Workspaces');
+  const w = keyed(section('Workspaces'), 'home-workspaces');
   for (const ws of s.workspaces) w.append(detail(ws.name, ws.kind));
   if (!s.workspaces.length) w.append(empty('Open a trusted local folder.'));
   w.append(button('Manage access', () => c.navigate('Access'), 'link'));
@@ -353,11 +359,11 @@ function home(c: Context) {
   if (
     (s.records || []).some((r) => ['running', 'queued', 'awaiting-approval'].includes(r.status))
   ) {
-    const working = section('Currently working');
+    const working = motionMark(keyed(section('Currently working'), 'working'), 'presence');
     working.append(events({ ...c, query: '' }, 4, true));
     root.append(working);
   }
-  const act = section('Recent activity');
+  const act = keyed(section('Recent activity'), 'recent-activity');
   act.append(
     events({ ...c, query: '' }, 3),
     button('All activity', () => c.navigate('Activity'), 'link'),
@@ -447,7 +453,7 @@ function project(c: Context) {
   );
   root.append(actions);
   for (const p of s.projects) {
-    const card = section(p.name);
+    const card = motionMark(keyed(section(p.name), 'project-' + p.id), 'arrival');
     if (p.error) {
       card.append(el('p', 'muted', p.error));
       root.append(card);
@@ -466,7 +472,7 @@ function project(c: Context) {
     ])
       if (value) card.append(el('h3', 'eyebrow', label), el('p', 'project-text', value));
     for (const task of p.tasks || []) {
-      const r = el('div', 'item-title');
+      const r = motionMark(keyed(el('div', 'item-title'), 'task-' + task.id), 'arrival');
       r.append(
         el('strong', '', task.title),
         pill(
@@ -480,11 +486,11 @@ function project(c: Context) {
       );
       card.append(r);
     }
-    for (const decision of p.decisions || [])
-      card.append(
-        el('strong', '', decision.title),
-        el('p', 'muted project-text', decision.reason.slice(0, 300)),
-      );
+    for (const decision of p.decisions || []) {
+      const item = motionMark(keyed(el('div', 'stack'), 'decision-' + decision.id), 'arrival');
+      item.append(el('strong', '', decision.title), el('p', 'muted project-text', decision.reason.slice(0, 300)));
+      card.append(item);
+    }
     root.append(card);
   }
   return root;

@@ -1,4 +1,5 @@
 import type { ActivityDetail, ActivityRecord, Payload } from '../core/activity';
+import { motionMark, motionDisclosure, motionValue } from './motion';
 import type { Summary, JobCard } from './protocol';
 import {
   el,
@@ -6,7 +7,6 @@ import {
   row,
   heading,
   section,
-  pill,
   date,
   duration,
   empty,
@@ -57,14 +57,26 @@ export interface ActivityContext {
   filter: (value: string) => void;
   activity: ActivityViewState;
 }
-function statusTone(status: string) {
-  return status === 'ok' || status === 'done'
-    ? 'good'
-    : status === 'running' || status === 'queued'
-      ? 'live'
-      : status === 'cancelled'
-        ? 'neutral'
-        : 'warn';
+function activityStatus(status: string) {
+  const active = ['running', 'queued', 'awaiting-approval', 'stopping'].includes(status);
+  const icon = glyph(
+    status === 'ok' || status === 'done'
+      ? 'success'
+      : active
+        ? 'clock'
+        : status === 'cancelled'
+          ? 'stop'
+          : 'activityFailed',
+  );
+  icon.classList.add('trace-status');
+  icon.setAttribute('aria-hidden', 'false');
+  icon.setAttribute('role', 'img');
+  icon.setAttribute('aria-label', statusName(status));
+  icon.title = statusName(status);
+  return icon;
+}
+function toolBadge(tool: string) {
+  return el('span', 'trace-tool', tool.charAt(0).toUpperCase() + tool.slice(1));
 }
 function statusName(status: string) {
   return (
@@ -74,6 +86,7 @@ function statusName(status: string) {
         done: 'Completed',
         running: 'Running',
         queued: 'Queued',
+        stopping: 'Stopping',
         'awaiting-approval': 'Awaiting approval',
         error: 'Error',
         denied: 'Denied',
@@ -147,7 +160,14 @@ function matches(r: ActivityRecord, q: string, status: string) {
 function callCard(r: ActivityRecord, c: ActivityContext) {
   const a = c.activity,
     open = a.selected?.kind === 'trace' && a.selected.id === r.id;
-  const item = keyed(el('article', 'trace-card ' + (open ? 'expanded' : '')), 'call-' + r.id);
+  const item = keyed(
+    el(
+      'article',
+      'trace-card ' + (open ? 'expanded' : '') + (r.status === 'running' ? ' trace-running' : ''),
+    ),
+    'call-' + r.id,
+  );
+  motionMark(motionDisclosure(item, open), 'arrival');
   const head = button(
     '',
     () => (open ? a.close() : a.inspect('trace', r.id)),
@@ -158,16 +178,9 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
   head.setAttribute('aria-expanded', String(open));
   const top = el('span', 'trace-top');
   top.append(
-    glyph(
-      r.status === 'ok'
-        ? 'success'
-        : ['running', 'queued', 'awaiting-approval'].includes(r.status)
-          ? 'clock'
-          : 'failed',
-    ),
-    el('span', 'trace-tool', r.tool || 'tool'),
+    activityStatus(r.status),
     el('strong', 'operation-name' + (r.label ? ' task-title' : ''), r.label || r.operation),
-    pill(statusName(r.status), statusTone(r.status)),
+    toolBadge(r.tool || 'tool'),
   );
   const meta = el('span', 'trace-meta');
   meta.append(
@@ -263,7 +276,9 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
           'secondary',
         ),
       );
-    item.append(detail);
+    const reveal = el('div', 'trace-reveal');
+    reveal.append(detail);
+    item.append(reveal);
   }
   return item;
 }
@@ -272,9 +287,15 @@ function jobCard(j: JobCard, c: ActivityContext) {
   const a = c.activity,
     open = a.selected?.kind === 'job' && a.selected.id === j.id;
   const item = keyed(
-    el('article', 'trace-card job-card ' + (open ? 'expanded' : '')),
+    el(
+      'article',
+      'trace-card job-card ' +
+        (open ? 'expanded' : '') +
+        (j.state === 'running' ? ' trace-running' : ''),
+    ),
     'job-' + j.id,
   );
+  motionMark(motionDisclosure(item, open), 'arrival');
   const header = button(
     '',
     () => (open ? a.close() : a.inspect('job', j.id)),
@@ -285,13 +306,13 @@ function jobCard(j: JobCard, c: ActivityContext) {
   header.setAttribute('aria-expanded', String(open));
   const top = el('span', 'trace-top');
   top.append(
-    glyph('terminal'),
+    activityStatus(j.state),
     el(
       'strong',
       'operation-name' + (j.taskLabel ? ' task-title' : ''),
       j.taskLabel || j.label || 'Command job',
     ),
-    pill(statusName(j.state), statusTone(j.state)),
+    toolBadge('process'),
   );
   const meta = el('span', 'trace-meta');
   meta.append(
@@ -372,7 +393,9 @@ function jobCard(j: JobCard, c: ActivityContext) {
           j.id + 'stop',
         ),
       );
-    item.append(details);
+    const reveal = el('div', 'trace-reveal');
+    reveal.append(details);
+    item.append(reveal);
   }
   return item;
 }
@@ -398,8 +421,8 @@ export function activityView(c: ActivityContext) {
     [running, 'Active'],
     [jobs.filter((j) => j.state === 'running').length, 'Processes'],
   ]) {
-    const n = el('div', 'activity-total');
-    n.append(el('strong', '', String(v)), el('span', 'muted', String(l)));
+    const n = keyed(el('div', 'activity-total'), 'total-' + l);
+    n.append(motionValue(el('strong', '', String(v))), el('span', 'muted', String(l)));
     totals.append(n);
   }
   root.append(totals);
