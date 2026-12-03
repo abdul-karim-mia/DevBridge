@@ -1,5 +1,6 @@
 /** Coordinates local UI, trusted workspace grants, gateway lifecycle and persisted credential digests. Remote operations never mutate these settings directly. */
 import * as vscode from 'vscode';
+import { AutomationManager, automationOperations, permittedUpstreamTool } from './core/automation/manager';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
@@ -122,6 +123,8 @@ class Controller {
   private error = '';
   private recovery: Summary['recovery'];
   private gateway?: Gateway;
+  private automation?: AutomationManager;
+  private automationSetup?: { engine: 'browser' | 'computer'; agentId: string };
   private oauth?: OAuthServer;
   private oauthState?: OAuthState;
   private oauthVault?: OAuthVault;
@@ -541,7 +544,29 @@ class Controller {
       connection: this.connection.snapshot(),
       agentCards,
       accessModel: this.accessModel(),
+      deviceFeatures: { browser: this.deviceFeature('browser'), computer: this.deviceFeature('computer'), supported: !vscode.env.remoteName && !this.joined },
+      automation:
+        this.automation && this.endpoint
+          ? {
+              browser: this.agents.filter((a) => this.automation?.isEnabled('browser', a.id))
+                .length,
+              computer: this.agents.filter((a) => this.automation?.isEnabled('computer', a.id))
+                .length,
+              agents: this.agents.map((a) => ({ id: a.id, browser: this.automation!.permission('browser', a.id), computer: this.automation!.permission('computer', a.id), rules: { browser: this.automation!.permissionRule('browser', a.id), computer: this.automation!.permissionRule('computer', a.id) }, overrides: { browser: this.automation!.overrides('browser', a.id), computer: this.automation!.overrides('computer', a.id) } })),
+              operations: { browser: automationOperations('browser'), computer: automationOperations('computer') },
+              preparing: this.automationSetup,
+            }
+          : !vscode.env.remoteName && !this.joined ? {
+              browser: 0, computer: 0,
+              agents: this.agents.map((a) => {
+                const rule = (engine: 'browser' | 'computer') => this.deviceFeature(engine) ? a.deviceGrants?.[engine]?.rule || 'block' : 'block';
+                const effective = (engine: 'browser' | 'computer'): Decision => { const r = rule(engine); return r === 'inherit' ? (a.turbo ? 'allow' : 'ask') : r; };
+                return { id: a.id, browser: effective('browser'), computer: effective('computer'), rules: { browser: rule('browser'), computer: rule('computer') }, overrides: { browser: this.deviceFeature('browser') ? a.deviceGrants?.browser?.overrides || {} : {}, computer: this.deviceFeature('computer') ? a.deviceGrants?.computer?.overrides || {} : {} } };
+              }),
+              operations: { browser: automationOperations('browser'), computer: automationOperations('computer') },
+            } : undefined,
       records: this.activityManager.recent(),
+      totalCalls: this.activityManager.totalCalls,
       captureDetails: this.activityManager.capturing,
       shellPermission: this.shellPermission,
       jobCards: this.jobs.snapshot().map((j) => ({
@@ -658,6 +683,8 @@ class Controller {
       add('$(person-add) Connect new agent / export configuration', () => this.localAction('add'));
       add('$(debug-restart) Restart gateway', () => this.localAction('restart'));
       add('$(server) Authorize existing local service', () => this.manageLocalServices());
+      if (this.automation)
+        add('$(device-desktop) Device tool settings', () => this.manageAutomation());
     }
     add('$(shield) Permissions', () => this.permissions());
     add('$(zap) Manage per-agent Turbo Mode', () => this.manageAgents());
@@ -804,6 +831,25 @@ class Controller {
       join: () => this.joinGateway(),
       share: () => this.shareGateway(),
       settings: () => this.settings(),
+      automation: () => this.manageAutomation(),
+      browserEnable: () => this.setDeviceFeature('browser', true),
+      browserDisable: () => this.setDeviceFeature('browser', false),
+      computerEnable: () => this.setDeviceFeature('computer', true),
+      computerDisable: () => this.setDeviceFeature('computer', false),
+      automationStop: async () => {
+        const manager = this.automation;
+        if (!manager) return;
+        for (const agent of this.agents) {
+          if (!manager.isEnabled('browser', agent.id) && !manager.isEnabled('computer', agent.id)) continue;
+          this.approvals.cancelAgent(agent.id);
+          this.gateway?.cancelOwner(agent.id, false);
+        }
+        await manager.dispose();
+        for (const agent of this.agents) agent.deviceGrants = {};
+        await this.saveAgents();
+        this.notice = 'Device automation stopped and grants revoked.';
+        this.render();
+      },
       output: () => this.log.show(),
       toggleCapture: async () => {
         const enable = !this.activityManager.capturing;
@@ -871,7 +917,9 @@ class Controller {
                   ? 'Git push sends local commits to the configured upstream. Always allow permits future pushes without another review for this agent and workspace.'
                   : entry.rememberable
                     ? 'Review the request. You can allow it once or save a scoped permission.'
-                    : 'This operation requires review because of its dependency, effective shell policy or mandatory folder review.',
+                    : entry.workspace === 'Device'
+                      ? 'Review this device action. Automation can access resources outside the workspace.'
+                      : 'This operation requires review because of its dependency, effective shell policy or mandatory folder review.',
               fields: [],
               initial: {},
               submit: 'Allow Once',
@@ -959,7 +1007,9 @@ class Controller {
         ([tool, v]) =>
           v === 'allow' && model.operations.some((o) => o.tool === tool && o.group !== 'read'),
       ) ||
-      Object.entries(patch.operations).some(([id, v]) => v === 'allow' && model.operations.some((o) => o.id === id && o.forceAsk)) ||
+      Object.entries(patch.operations).some(
+        ([id, v]) => v === 'allow' && model.operations.some((o) => o.id === id && o.forceAsk),
+      ) ||
       Object.values(patch.rules).filter((v) => v === 'allow').length >= 5 ||
       patch.shell === 'allow'
     ) {
@@ -972,7 +1022,11 @@ class Controller {
       if (!accepted) throw Error('Permission changes cancelled');
       if (
         this.accessModel().revision !== revision ||
-        this.busy || this.shutdown || this.reconnectAbort || this.joined || !vscode.workspace.isTrusted
+        this.busy ||
+        this.shutdown ||
+        this.reconnectAbort ||
+        this.joined ||
+        !vscode.workspace.isTrusted
       )
         throw Error('Permissions or connection changed; reset and retry');
     }
@@ -991,7 +1045,7 @@ class Controller {
         this.shellPermission = shell;
         for (const a of this.agents) {
           this.approvals.cancelAgent(a.id);
-          this.gateway?.cancelOwner(a.id);
+          this.gateway?.cancelOwner(a.id, false);
           this.router?.clearOwner(a);
         }
       }
@@ -1036,9 +1090,9 @@ class Controller {
       for (const p of planned) {
         p.agent.workspaces ??= {};
         if (p.grant) p.agent.workspaces[p.id] = p.grant;
-        else delete p.agent.workspaces[p.id];
+        else { delete p.agent.workspaces[p.id]; p.agent.deviceGrants = {}; }
         this.approvals.cancelAgent(p.agent.id);
-        this.gateway?.cancelOwner(p.agent.id);
+        this.gateway?.cancelOwner(p.agent.id, !p.grant);
         router?.clearOwner(p.agent, p.id, !!p.grant);
       }
       await this.saveAgents();
@@ -1095,6 +1149,39 @@ class Controller {
   }
 
   private async dispatchTarget(action: TargetAction, id: string) {
+    if (action === 'agentDeviceOperation') {
+      const [agentId, engine, name, rule] = id.split(':');
+      if ((engine !== 'browser' && engine !== 'computer') || !permittedUpstreamTool(engine, name) ||
+          (rule !== 'allow' && rule !== 'ask' && rule !== 'block' && rule !== 'inherit')) throw Error('Invalid device operation permission');
+      const agent = this.agents.find((a) => a.id === agentId);
+      const manager = this.automation;
+      const gateway = this.gateway;
+      const active = () => !!agent && !!manager && !!gateway && this.automation === manager && this.gateway === gateway &&
+        this.agents.includes(agent) && agent.expires > Date.now() && !agent.paused && !this.busy && !this.shutdown && !this.joined && !this.reconnectAbort &&
+        !this.automationSetup && this.deviceFeature(engine) && vscode.workspace.isTrusted && manager.isEnabled(engine, agentId);
+      if (!agent || !manager || !gateway || !active()) throw Error('Device operation unavailable');
+      const before = manager.permission(engine, agentId);
+      const previous = manager.overrides(engine, agentId)[name];
+      if ((rule === 'allow' || (rule === 'inherit' && before === 'allow')) && !(await this.sidebar.confirm(
+        'Allow unattended device operation?', name + ' can interact with resources outside your workspace.', 'Confirm Allow', true))) return;
+      if (!active() || manager.permission(engine, agentId) !== before || manager.overrides(engine, agentId)[name] !== previous) throw Error('Device permission changed');
+      manager.setOperationPermission(engine, agentId, name, rule);
+      this.approvals.cancelAgent(agentId);
+      gateway.cancelOwner(agentId, false);
+      await this.persistDeviceGrant(agent, engine, manager);
+      this.notice = 'Device operation permission saved.';
+      this.render();
+      return;
+    }
+    if ((action === 'agentPreset' || action === 'agentShell') && id.includes(':')) {
+      const [agentId, value] = id.split(':');
+      const agent = this.agents.find((a) => a.id === agentId && a.expires > Date.now());
+      if (!agent) throw Error('Credential unavailable');
+      if (action === 'agentPreset') await this.configureAgentPreset(agent, value);
+      else await this.configureAgentShell(agent, value);
+      return;
+    }
+    if (id.includes(':')) throw Error('Invalid target');
     if (action === 'jobStop') {
       if (
         await this.sidebar.confirm(
@@ -1121,6 +1208,12 @@ class Controller {
       await this.configureAgentPreset(agent);
       return;
     }
+    if (action.startsWith('agentBrowser') || action.startsWith('agentComputer')) {
+      const engine = action.startsWith('agentBrowser') ? 'browser' : 'computer';
+      const policy = action.endsWith('Inherit') ? 'inherit' : action.endsWith('Allow') ? 'allow' : action.endsWith('Ask') ? 'ask' : action.endsWith('Deny') ? 'block' : undefined;
+      await this.configureAutomation(agent, engine, policy);
+      return;
+    }
     if (action === 'agentTurbo') {
       await this.setTurbo(agent, !agent.turbo);
       return;
@@ -1145,7 +1238,7 @@ class Controller {
     if (action === 'agentRotate') await this.rotateAgent(agent);
   }
   /** Shell access is an explicit local decision, never a remotely writable setting. */
-  private async configureAgentShell(agent: Agent) {
+  private async configureAgentShell(agent: Agent, requested?: string) {
     const available = () =>
       this.agents.includes(agent) &&
       agent.expires > Date.now() &&
@@ -1157,7 +1250,9 @@ class Controller {
     if (!available()) throw Error('Agent shell settings unavailable');
     const revision = this.accessModel().revision;
     const previous = { shellPermission: agent.shellPermission, turboShell: agent.turboShell };
-    const result = await this.sidebar.ask({
+    const result = requested !== undefined
+      ? { policy: requested === 'inheritTurbo' ? 'inherit' : requested, turboShell: requested === 'inheritTurbo' }
+      : await this.sidebar.ask({
       title: 'Shell execution · ' + agent.name,
       description:
         'Applies only to this credential in its authorized workspaces. Shell commands run with your OS privileges, outside filesystem restrictions. Global Deny always blocks shell; mandatory standalone-folder reviews still apply.',
@@ -1215,7 +1310,7 @@ class Controller {
     Object.assign(agent, next);
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
-    this.gateway?.cancelOwner(agent.id);
+    this.gateway?.cancelOwner(agent.id, false);
     this.router?.clearOwner(agent);
     try {
       await this.saveAgents();
@@ -1223,7 +1318,7 @@ class Controller {
       Object.assign(agent, previous);
       agent.workspaces = structuredClone(agent.workspaces || {});
       this.approvals.cancelAgent(agent.id);
-      this.gateway?.cancelOwner(agent.id);
+      this.gateway?.cancelOwner(agent.id, false);
       this.router?.clearOwner(agent);
       throw error;
     }
@@ -1231,51 +1326,149 @@ class Controller {
     this.render();
   }
   /** Preset changes are local-only and never authorize additional workspaces. */
-  private async configureAgentPreset(agent: Agent) {
+  private async configureAgentPreset(agent: Agent, requested?: string) {
     const revision = this.accessModel().revision;
-    const result = await this.sidebar.ask({
+    const result = requested !== undefined ? { preset: requested } : await this.sidebar.ask({
       title: 'Permission preset · ' + agent.name,
-      description: 'Applies to every existing workspace grant for this agent. Safe and Auto restrict access; Developer runs trusted project scripts without repeated reviews; Turbo allows all operations except hard security limits.',
-      fields: [{ key: 'preset', label: 'Preset', kind: 'choice', options: agentPresets.map((value) => ({ value, label: value, description: value === 'Safe' ? 'Read only' : value === 'Auto' ? 'Ask for changes; remember approved calls' : value === 'Developer' ? 'Edit, test, build and commit; review risky actions' : 'Full operation access, including shell' })) }],
-      initial: { preset: agent.turbo ? 'Turbo' : presetName(agent.rules) === 'Custom' ? 'Auto' : presetName(agent.rules) },
+      description:
+        'Applies to every existing workspace grant. Safe revokes device access; Auto and Developer reset enabled devices to Ask; Turbo preserves explicit device policies. No preset enables a disabled device.',
+      fields: [
+        {
+          key: 'preset',
+          label: 'Preset',
+          kind: 'choice',
+          options: agentPresets.map((value) => ({
+            value,
+            label: value,
+            description:
+              value === 'Safe'
+                ? 'Read only'
+                : value === 'Auto'
+                  ? 'Ask for changes; remember approved calls'
+                  : value === 'Developer'
+                    ? 'Edit, test, build and commit; review risky actions'
+                    : 'Full operation access, including shell',
+          })),
+        },
+      ],
+      initial: {
+        preset: agent.turbo
+          ? 'Turbo'
+          : presetName(agent.rules) === 'Custom'
+            ? 'Auto'
+            : presetName(agent.rules),
+      },
       submit: 'Apply preset',
     });
     if (!result) return;
     const name = String(result.preset);
     if (!agentPresets.some((p) => p === name)) throw Error('Invalid preset');
-    if (this.accessModel().revision !== revision || !this.agents.includes(agent) || this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted) throw Error('Agent or permissions changed; reopen settings');
-    if (name === 'Turbo') { await this.setTurbo(agent, true); return; }
-    if (name === 'Developer' && !(await this.sidebar.confirm('Enable unattended development?', 'Project build, test, lint and typecheck scripts and Git commit hooks run with your OS privileges. Apply only to trusted workspaces.', 'Apply Developer', true))) return;
-    if (this.accessModel().revision !== revision || !this.agents.includes(agent) || agent.expires <= Date.now() || this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted) throw Error('Permissions changed; reopen settings');
-    const previous = { rules: agent.rules, workspaces: agent.workspaces, turbo: agent.turbo, turboShell: agent.turboShell, shellPermission: agent.shellPermission };
+    if (
+      this.accessModel().revision !== revision ||
+      !this.agents.includes(agent) ||
+      this.busy ||
+      this.shutdown ||
+      this.joined ||
+      this.reconnectAbort ||
+      !vscode.workspace.isTrusted
+    )
+      throw Error('Agent or permissions changed; reopen settings');
+    if (name === 'Turbo') {
+      await this.setTurbo(agent, true);
+      return;
+    }
+    if (
+      name === 'Developer' &&
+      !(await this.sidebar.confirm(
+        'Enable unattended development?',
+        'Project build, test, lint and typecheck scripts and Git commit hooks run with your OS privileges. Apply only to trusted workspaces.',
+        'Apply Developer',
+        true,
+      ))
+    )
+      return;
+    if (
+      this.accessModel().revision !== revision ||
+      !this.agents.includes(agent) ||
+      agent.expires <= Date.now() ||
+      this.busy ||
+      this.shutdown ||
+      this.joined ||
+      this.reconnectAbort ||
+      !vscode.workspace.isTrusted
+    )
+      throw Error('Permissions changed; reopen settings');
+    const previous = {
+      rules: agent.rules,
+      workspaces: agent.workspaces,
+      turbo: agent.turbo,
+      turboShell: agent.turboShell,
+      shellPermission: agent.shellPermission,
+      deviceGrants: agent.deviceGrants,
+    };
     const rules = { ...permissionPresets[name as Preset] };
     const next = structuredClone(agent.workspaces || {});
     for (const [id, grant] of Object.entries(next)) {
-      const ops = this.router?.all().find((r) => r.id === id)?.registry.catalog() || this.permissionCatalog;
-      next[id] = { generation: grant.generation, ...applyPatch({ rules }, presetPatch(name, rules, ops), ops) };
+      const ops =
+        this.router
+          ?.all()
+          .find((r) => r.id === id)
+          ?.registry.catalog() || this.permissionCatalog;
+      next[id] = {
+        generation: grant.generation,
+        ...applyPatch({ rules }, presetPatch(name, rules, ops), ops),
+      };
     }
     agent.rules = rules;
     agent.workspaces = next;
     agent.turbo = false;
     agent.turboShell = false;
     if (agent.shellPermission !== 'block') agent.shellPermission = 'ask';
+    const grants = { ...agent.deviceGrants };
+    for (const engine of ['browser', 'computer'] as const) {
+      if (name === 'Safe') delete grants[engine];
+      else if (grants[engine]) grants[engine] = { rule: grants[engine]!.rule === 'inherit' ? 'inherit' : 'ask', overrides: {} };
+      this.automation?.clearRemembered(engine, agent.id);
+    }
+    agent.deviceGrants = grants;
     this.approvals.cancelAgent(agent.id);
-    this.gateway?.cancelOwner(agent.id);
+    this.gateway?.cancelOwner(agent.id, false);
     this.router?.clearOwner(agent);
-    try { await this.saveAgents(); } catch (error) { Object.assign(agent, previous); throw error; }
+    try {
+      await this.saveAgents();
+    } catch (error) {
+      Object.assign(agent, previous);
+      throw error;
+    }
+    if (this.automation) {
+      for (const engine of ['browser', 'computer'] as const) {
+        if (!this.automation.isEnabled(engine, agent.id)) continue;
+        if (name === 'Safe') await this.automation.revoke(engine, agent.id);
+        else {
+          this.automation.setPermission(engine, agent.id, this.automation.permissionRule(engine, agent.id) === 'inherit' ? 'inherit' : 'ask');
+          this.automation.resetOperationPermissions(engine, agent.id);
+        }
+      }
+    }
     this.notice = name + ' preset applied.';
     this.render();
   }
   /** Local-only, reversible per-agent overlay; invalidate all in-flight work on change. */
   private async setTurbo(agent: Agent, enabled: boolean) {
     const revision = this.accessModel().revision;
-    if (this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted)
+    if (
+      this.busy ||
+      this.shutdown ||
+      this.joined ||
+      this.reconnectAbort ||
+      !vscode.workspace.isTrusted
+    )
       throw Error('Turbo Mode unavailable during connection changes');
     if (
       enabled &&
       !(await this.sidebar.confirm(
         'Enable Turbo Mode for ' + agent.name + '?',
-        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global Deny and mandatory standalone reviews still apply. Commands run with your OS privileges.',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global Deny and mandatory standalone reviews still apply. Previously authorized device tools set to Inherit also follow Turbo; explicit device permissions remain unchanged. Commands run with your OS privileges.',
         'Enable Turbo Mode',
         true,
       ))
@@ -1296,11 +1489,12 @@ class Controller {
     const previousShell = agent.turboShell;
     const previousPolicy = agent.shellPermission;
     agent.turbo = enabled;
+    for (const engine of ['browser', 'computer'] as const) this.automation?.clearRemembered(engine, agent.id);
     agent.turboShell = enabled;
     if (enabled && agent.shellPermission === 'ask') agent.shellPermission = undefined;
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
-    this.gateway?.cancelOwner(agent.id);
+    this.gateway?.cancelOwner(agent.id, false);
     this.router?.clearOwner(agent);
     try {
       await this.saveAgents();
@@ -1310,7 +1504,7 @@ class Controller {
       agent.shellPermission = previousPolicy;
       agent.workspaces = structuredClone(agent.workspaces || {});
       this.approvals.cancelAgent(agent.id);
-      this.gateway?.cancelOwner(agent.id);
+      this.gateway?.cancelOwner(agent.id, false);
       this.router?.clearOwner(agent);
       throw error;
     }
@@ -1325,7 +1519,9 @@ class Controller {
     agent.paused = paused;
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
-    this.gateway?.cancelOwner(agent.id);
+    this.gateway?.cancelOwner(agent.id, false);
+    if (paused) await Promise.all((['browser', 'computer'] as const).map((engine) => this.automation?.suspend(engine, agent.id)));
+    else this.restoreDeviceGrants(agent);
     this.router?.clearOwner(agent);
     await this.saveAgents();
     this.render();
@@ -1416,6 +1612,7 @@ class Controller {
         'Credential storage failed; rotation was not confirmed. The copied credential may be invalid.',
       );
     }
+    this.restoreDeviceGrants(replacement);
     this.notice = 'New credential copied. Old credential revoked.';
     this.render();
   }
@@ -1670,8 +1867,21 @@ class Controller {
     // The wizard changes the template only, never the existing agent grants.
     const name = String(result.preset) as Preset;
     if (!Object.hasOwn(permissionPresets, name)) throw Error('Invalid preset');
-    const next = applyPatch({ rules: permissionPresets[name] }, presetPatch(name, permissionPresets[name], this.permissionCatalog), this.permissionCatalog);
-    if (name === 'Developer' && !(await this.sidebar.confirm('Enable unattended development?', 'Trusted project scripts and Git hooks can run without individual review.', 'Apply Developer', true))) return;
+    const next = applyPatch(
+      { rules: permissionPresets[name] },
+      presetPatch(name, permissionPresets[name], this.permissionCatalog),
+      this.permissionCatalog,
+    );
+    if (
+      name === 'Developer' &&
+      !(await this.sidebar.confirm(
+        'Enable unattended development?',
+        'Trusted project scripts and Git hooks can run without individual review.',
+        'Apply Developer',
+        true,
+      ))
+    )
+      return;
     await this.context.workspaceState.update('rules', next.rules);
     await this.context.workspaceState.update('preset', name);
     await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
@@ -2446,6 +2656,40 @@ class Controller {
         this.provider === 'Localhost',
       );
       const gateway = this.gateway;
+      if (!vscode.env.remoteName) {
+        const automation = new AutomationManager(
+          p.join(this.context.globalStorageUri.fsPath, 'automation'),
+          () => this.render(),
+          (id) => this.agents.some((a) => a.id === id && a.turbo === true),
+        );
+        this.automation = automation;
+        gateway.setAutomation(automation, async (agent, engine, operation, args, signal) => {
+          const active = () =>
+            !signal.aborted && this.gateway === gateway && this.automation === automation &&
+            vscode.workspace.isTrusted && this.agents.includes(agent) && !agent.paused &&
+            agent.expires > Date.now() && this.deviceFeature(engine) && automation.isEnabled(engine, agent.id) &&
+            !(this.automationSetup?.engine === engine && this.automationSetup.agentId === agent.id);
+          if (!active()) return false;
+          const policy = automation.operationPermission(engine, agent.id, operation);
+          if (policy === 'block') return false;
+          if (policy === 'allow') return true;
+          const task = currentTask();
+          if (task) this.activityManager.setAwaitingApproval(task.requestId, true);
+          try {
+            const result = await this.approvals.request(
+              { agentId: agent.id, agent: agent.name, workspace: 'Device', operation: engine + '.' + operation,
+                rememberable: false, label: task?.label },
+              'Device access · ' + agent.name + ' · ' + engine + ' / ' + operation +
+                '\n\n' + JSON.stringify(args, null, 2).slice(0, 12000) +
+                '\n\nAutomation can interact with resources outside your workspace.',
+              active, signal, 120000,
+            );
+            return result === true && active() && automation.operationPermission(engine, agent.id, operation) !== 'block';
+          } finally {
+            if (task) this.activityManager.setAwaitingApproval(task.requestId, false);
+          }
+        });
+      }
       const port = await gateway.start(this.connectionPreference('localPort', 0));
       check();
       this.connection.advance(2);
@@ -2672,6 +2916,7 @@ class Controller {
       }
       verifyScope();
       this.endpoint = endpoint;
+      for (const agent of this.agents) this.restoreDeviceGrants(agent);
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
         if (
@@ -3101,6 +3346,7 @@ class Controller {
       if (!Object.hasOwn(agent.workspaces || {}, id)) continue;
       this.router.clearOwner(agent, id);
       delete agent.workspaces![id];
+      agent.deviceGrants = {};
       this.gateway?.cancelOwner(agent.id);
     }
     this.rotateRootGeneration(id);
@@ -3950,6 +4196,7 @@ class Controller {
     const stoppingJobs = this.jobs.stopAll();
     const gateway = this.gateway;
     this.gateway = undefined;
+    this.automation = undefined;
     await Promise.all([
       this.tunnel.stop(),
       gateway?.stop(),
@@ -3964,6 +4211,152 @@ class Controller {
     if (this.jobs.running)
       throw Error('Previous jobs are still stopping; reconnect only after they exit.');
     this.render();
+  }
+  private restoreDeviceGrants(agent: Agent) {
+    const manager = this.automation;
+    if (!manager || !vscode.workspace.isTrusted || agent.expires <= Date.now() || !this.router?.all().some((r) => agent.workspaces?.[r.id]?.generation === r.generation)) return;
+    for (const engine of ['browser', 'computer'] as const) {
+      const grant = agent.deviceGrants?.[engine];
+      if (!grant || !this.deviceFeature(engine)) continue;
+      try { manager.restoreGrant(engine, agent.id, grant); }
+      catch { this.log.appendLine('Saved device grant not restored: invalid or conflicting authorization.'); }
+    }
+  }
+  private async persistDeviceGrant(agent: Agent, engine: 'browser' | 'computer', manager: AutomationManager) {
+    if (!this.agents.includes(agent)) throw Error('Credential unavailable');
+    const previous = agent.deviceGrants;
+    const grants = { ...previous };
+    const rule = manager.permissionRule(engine, agent.id);
+    if (rule === 'block') delete grants[engine];
+    else grants[engine] = { rule, overrides: manager.overrides(engine, agent.id) };
+    agent.deviceGrants = grants;
+    try {
+      await this.saveAgents();
+      if (!this.agents.includes(agent)) throw Error('Credential storage unavailable');
+    }
+    catch (error) {
+      // Do not leave an unpersisted authorization active.
+      await manager.revoke(engine, agent.id);
+      delete grants[engine];
+      await this.saveAgents().catch(() => {});
+      throw error;
+    }
+  }
+  private deviceFeature(engine: 'browser' | 'computer') {
+    return !vscode.env.remoteName && this.context.workspaceState.get<boolean>('deviceFeature.' + engine, false) === true;
+  }
+  private async setDeviceFeature(engine: 'browser' | 'computer', enabled: boolean) {
+    if (vscode.env.remoteName || this.joined || this.busy || this.shutdown || this.reconnectAbort || !vscode.workspace.isTrusted || this.automationSetup)
+      throw Error('Device settings unavailable');
+    if (this.deviceFeature(engine) === enabled) return;
+    const manager = this.automation;
+    if (!enabled && manager) {
+      const owners = this.agents.filter((a) => manager.isEnabled(engine, a.id));
+      const stopping = manager.stop(engine);
+      for (const agent of owners) {
+        this.approvals.cancelAgent(agent.id);
+        this.gateway?.cancelOwner(agent.id, false);
+      }
+      await stopping;
+    }
+    if (!enabled) await this.context.workspaceState.update('deviceFeature.' + engine, false);
+    // A deliberate off/on cycle never reactivates previous grants, even after a failed write.
+    for (const agent of this.agents) if (agent.deviceGrants) delete agent.deviceGrants[engine];
+    await this.saveAgents();
+    if (enabled) await this.context.workspaceState.update('deviceFeature.' + engine, true);
+    this.notice = (engine === 'browser' ? 'BrowserUse' : 'ComputerUse') + (enabled ? ' enabled. Grant access in Permissions.' : ' disabled. Device access revoked.');
+    this.render();
+  }
+  /** Local command palette entry; no remote operation may grant device access. */
+  async manageAutomation() {
+    await this.sidebar.navigate('Settings');
+  }
+
+  private async configureAutomation(agent: Agent, engine: 'browser' | 'computer', requested?: 'inherit' | 'allow' | 'ask' | 'block') {
+    const automation = this.automation;
+    const gateway = this.gateway;
+    const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+    const active = () =>
+      !!automation && !!gateway && this.automation === automation && this.gateway === gateway &&
+      !!this.endpoint && !this.busy && !this.shutdown && !this.joined &&
+      this.deviceFeature(engine) && vscode.workspace.isTrusted && this.agents.includes(agent) && !agent.paused &&
+      agent.expires > Date.now();
+    if (!automation || !gateway || !active() || this.automationSetup)
+      throw Error('Device automation is unavailable');
+    const before = automation.permissionRule(engine, agent.id);
+    const turbo = agent.turbo === true;
+    const answer = requested === undefined ? await this.sidebar.ask({
+      title: label + ' · ' + agent.name,
+      description: 'Device access is outside workspace permissions. Inherit follows Turbo (Allow), otherwise Ask. Explicit rules override Inherit. Deny disables the engine. Grants are saved for this credential; active sessions end when the gateway stops.',
+      fields: [{
+        key: 'policy', label: 'Permission', kind: 'segments', required: true,
+        options: [
+          { value: 'inherit', label: 'Inherit' },
+          { value: 'allow', label: 'Allow' },
+          { value: 'ask', label: 'Ask' },
+          { value: 'block', label: 'Deny' },
+        ],
+      }],
+      initial: { policy: before },
+      submit: 'Save permission',
+      cancelLabel: 'Cancel',
+      danger: true,
+    }) : { policy: requested };
+    if (!answer) return;
+    const policy = answer.policy;
+    if (policy !== 'inherit' && policy !== 'allow' && policy !== 'ask' && policy !== 'block') throw Error('Invalid device permission');
+    if (!active() || automation.permissionRule(engine, agent.id) !== before || this.automationSetup || (agent.turbo === true) !== turbo)
+      throw Error('Agent or device permission changed');
+    if (policy === before) return;
+    if (policy === 'block') {
+      const closing = automation.revoke(engine, agent.id);
+      this.approvals.cancelAgent(agent.id);
+      gateway.cancelOwner(agent.id, false);
+      await closing;
+      await this.persistDeviceGrant(agent, engine, automation);
+      this.notice = label + ' denied.';
+      this.render();
+      return;
+    }
+    if (before === 'block' || policy === 'allow' || (policy === 'inherit' && turbo)) {
+      if (!(await this.sidebar.confirm(
+        'Authorize ' + label + ' for ' + agent.name + '?',
+        'DevBridge will reuse or install the pinned engine and its dependencies. Device access extends outside your workspace. ' +
+          (policy === 'inherit' ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.' : policy === 'allow' ? 'Actions can run without individual approval.' : 'Actions require local review.'),
+        'Authorize', true,
+      ))) return;
+      if (!active() || automation.permissionRule(engine, agent.id) !== before || this.automationSetup || (agent.turbo === true) !== turbo)
+        throw Error('Agent or device permission changed');
+    }
+    if (before === 'block') {
+      this.automationSetup = { engine, agentId: agent.id };
+      this.notice = 'Preparing ' + label + '…';
+      this.render();
+      try {
+        await automation.enable(engine, agent.id);
+        if (!active() || !automation.isEnabled(engine, agent.id) || (agent.turbo === true) !== turbo) {
+          await automation.revoke(engine, agent.id);
+          return;
+        }
+        automation.setPermission(engine, agent.id, policy);
+        await this.persistDeviceGrant(agent, engine, automation);
+        this.notice = label + ' ready. Refresh the MCP tool list in your agent.';
+      } catch (error) {
+        this.notice = '';
+        this.error = label + ' setup failed: ' + redact(error instanceof Error ? error.message : 'Unknown error');
+      } finally {
+        this.automationSetup = undefined;
+        this.render();
+      }
+    } else {
+      automation.setPermission(engine, agent.id, policy);
+      automation.resetOperationPermissions(engine, agent.id);
+      this.approvals.cancelAgent(agent.id);
+      gateway.cancelOwner(agent.id, false);
+      await this.persistDeviceGrant(agent, engine, automation);
+      this.notice = label + ' permission saved.';
+      this.render();
+    }
   }
   async dispose() {
     for (const timer of this.expiryTimers.values()) clearTimeout(timer);
@@ -3994,6 +4387,7 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
     vscode.commands.registerCommand('devbridge.toggleGateway', () => controller?.toggleGateway()),
     vscode.commands.registerCommand('devbridge.quickActions', () => controller?.quickActions()),
+    vscode.commands.registerCommand('devbridge.automation', () => controller?.manageAutomation()),
     vscode.commands.registerCommand('devbridge.localServices', () =>
       controller?.manageLocalServices(),
     ),

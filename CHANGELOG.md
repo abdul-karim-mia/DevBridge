@@ -1,13 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 - Unified automation permissions
 
+- Integrate device-level tool and operation permissions into the shared Access editor and agent presets.
+- Preserve explicit device authorization, enforce operation-level denies, and reuse custom approval dialogs.
+
+## 0.11.0 - Managed browser and desktop automation
+
+- Add optional BrowserUse (Playwright MCP) and ComputerUse (Zavora MCP), with automatic version-pinned installation and compatible local engine reuse.
+- Expose device-level tools only to locally authorized agents, with separate per-action approval, isolated browser sessions, bounded media responses, metadata-only audit and emergency stop.
+- Integrate automation controls into Access, Settings and the command palette while preserving the existing nine tools.
+- Add installer, policy and authenticated MCP gateway regressions.
 - Simplify per-agent permissions to Safe, Auto, Developer and Turbo, with advanced individual tool and operation controls. Preserve workspace authorization, hard security limits and existing saved grants.
 - Remember only exact validated calls after successful eligible Allow Always approvals; expose individual revocation in Access and clear affected approvals when permissions change.
 - Harden Git filename filtering and command environment handling; strengthen bounded native file reads and local HTTP listener identity checks before sending request bytes.
 - Recheck OAuth authorization-code expiry after reading requests and separate verified credential request budgets from public route budgets. Tighten best-effort credential redaction.
 - Simplify activity status icons and tool labels; add shared, reduced-motion-aware animation across the control center, with 440ms new activity entrances.
-- Add focused security, permission and browser regressions. Final integrated validation and release remain pending.
+- Add focused security, permission and browser regressions. Include integrated regression coverage.
 
 ## 0.10.8 - Individual shell execution permissions
 

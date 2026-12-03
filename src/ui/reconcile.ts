@@ -20,6 +20,7 @@ export function reconcile(current: Node, next: Node, motion = new MotionBatch())
     return current;
   }
   if (!(current instanceof HTMLElement) || !(next instanceof HTMLElement)) return current;
+  const selectValue = next instanceof HTMLSelectElement ? next.value : undefined;
   motion.beforeDisclosure(current, next);
   motion.beforeValue(current, next);
   for (const attr of Array.from(current.attributes))
@@ -59,12 +60,8 @@ export function reconcile(current: Node, next: Node, motion = new MotionBatch())
     if (current.value !== next.value) current.value = next.value;
     current.checked = next.checked;
   }
-  if (
-    current instanceof HTMLSelectElement &&
-    next instanceof HTMLSelectElement &&
-    current.value !== next.value
-  )
-    current.value = next.value;
+  if (current instanceof HTMLSelectElement && selectValue !== undefined && current.value !== selectValue)
+    current.value = selectValue;
   if (current.dataset.follow === 'true') current.scrollTop = current.scrollHeight;
   return current;
 }

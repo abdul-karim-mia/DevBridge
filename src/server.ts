@@ -22,6 +22,8 @@ import { Media, isMedia } from './media';
 import { Limits, profiles, Scheduler } from './scheduler';
 import type { OAuthServer } from './core/oauth';
 import { brand } from './core/branding';
+import type { AutomationManager } from './core/automation/manager';
+import type { Engine } from './core/automation/installer';
 export type TransportMode = 'Automatic' | 'JSON' | 'SSE';
 export function effectiveTransport(mode: TransportMode, provider: string): 'JSON' | 'SSE' {
   if (provider === 'Cloudflare Quick Tunnel') return 'JSON';
@@ -39,6 +41,18 @@ type LegacySession = {
 export class Gateway {
   private server?: Server;
   private oauth?: OAuthServer;
+  private automation?: AutomationManager;
+  private approveAutomation?: (
+    agent: Agent,
+    engine: Engine,
+    operation: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal,
+  ) => Promise<boolean>;
+  setAutomation(manager: AutomationManager, approve: NonNullable<Gateway['approveAutomation']>) {
+    this.automation = manager;
+    this.approveAutomation = approve;
+  }
   setOAuth(oauth: OAuthServer) {
     this.oauth?.close();
     this.oauth = oauth;
@@ -112,7 +126,11 @@ export class Gateway {
     return (server.address() as AddressInfo).port;
   }
   /** Cancel scheduled and active requests associated with a credential. */
-  cancelOwner(owner: string) {
+  cancelOwner(owner: string, revokeAutomation = true) {
+    if (revokeAutomation) {
+      void this.automation?.revoke('browser', owner);
+      void this.automation?.revoke('computer', owner);
+    }
     for (const [controller, id] of this.requests) if (id === owner) controller.abort();
     this.scheduler.cancel(owner);
     for (const [id, session] of this.legacySessions)
@@ -143,6 +161,7 @@ export class Gateway {
     for (const controller of this.requests.keys()) controller.abort();
     const server = this.server;
     this.server = undefined;
+    await this.automation?.dispose();
     if (server) {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -527,6 +546,120 @@ export class Gateway {
           }
         },
       );
+    }
+    // Automation is device-scoped, never inherited from a workspace or Turbo preset.
+    const automation = this.automation;
+    const approve = this.approveAutomation;
+    if (automation && approve && retainMedia) {
+      for (const engine of ['browser', 'computer'] as const) {
+        if (!automation.isEnabled(engine, agent.id)) continue;
+        mcp.registerTool(
+          engine,
+          {
+            description:
+              'Locally authorized ' +
+              engine +
+              ' automation. Use operation "list" for reviewed upstream names; pass args.name to retrieve one input schema. Actions follow local device permissions.',
+            inputSchema: {
+              operation: z.string().min(1).max(100),
+              label: taskLabelSchema,
+              args: z.record(z.string(), z.unknown()).optional(),
+            },
+            _meta: security,
+            annotations: { openWorldHint: true },
+          },
+          async (a, extra) => {
+            const task = createTask(engine, a.operation, a.label);
+            // Automation content may contain personal desktop data. Audit metadata only.
+            const trace = observe(engine, a.operation, undefined, {}, task);
+            try {
+              const result = await schedule(() =>
+                withTask(task, async () => {
+                  started(trace);
+                  const signal = AbortSignal.any([controller.signal, extra.signal]);
+                  if (a.operation === 'list') {
+                    const tools = await automation.list(engine, agent.id);
+                    const name = a.args?.name;
+                    if (name !== undefined) {
+                      if (typeof name !== 'string') throw Error('Expected a tool name');
+                      const tool = tools.find((t) => t.name === name);
+                      if (!tool) throw Error('Unknown automation operation');
+                      return text(
+                        bounded(
+                          {
+                            name: tool.name,
+                            description: tool.description,
+                            inputSchema: tool.inputSchema,
+                          },
+                          this.maxOutput(),
+                        ),
+                      );
+                    }
+                    return text(
+                      bounded(
+                        tools.map((t) => ({
+                          name: t.name,
+                          description: t.description?.slice(0, 120),
+                        })),
+                        this.maxOutput(),
+                      ),
+                    );
+                  }
+                  const response = await automation.call(
+                    engine,
+                    agent.id,
+                    a.operation,
+                    a.args ?? {},
+                    async () =>
+                      stillActive() &&
+                      (await approve(agent, engine, a.operation, a.args ?? {}, signal)) &&
+                      stillActive(),
+                    signal,
+                  );
+                  if (!stillActive() || signal.aborted || !automation.isEnabled(engine, agent.id))
+                    throw Error('Automation cancelled');
+                  const parts = Array.isArray(response.content) ? response.content : [];
+                  const content: (
+                    | { type: 'text'; text: string }
+                    | { type: 'image'; data: string; mimeType: string }
+                  )[] = [];
+                  let remaining = this.maxOutput();
+                  let mediaRemaining = 5_333_336;
+                  for (const part of parts) {
+                    if (part.type === 'text' && typeof part.text === 'string' && remaining > 0) {
+                      content.push({ type: 'text', text: part.text.slice(0, remaining) });
+                      remaining -= Math.min(remaining, part.text.length);
+                    } else if (
+                      part.type === 'image' &&
+                      typeof part.data === 'string' &&
+                      ['image/png', 'image/jpeg', 'image/webp'].includes(String(part.mimeType)) &&
+                      part.data.length <= mediaRemaining
+                    ) {
+                      mediaRemaining -= part.data.length;
+                      content.push({
+                        type: 'image',
+                        data: part.data,
+                        mimeType: String(part.mimeType),
+                      });
+                    }
+                  }
+                  if (!content.length)
+                    content.push({ type: 'text', text: 'No supported output returned' });
+                  return { content, isError: response.isError === true };
+                }),
+              );
+              finish(trace, 'isError' in result && result.isError ? 'error' : 'ok', {
+                automation: engine,
+                operation: a.operation,
+              });
+              return result;
+            } catch (e) {
+              finish(trace, errorTag(e), { automation: engine, operation: a.operation });
+              return error(e);
+            }
+          },
+        );
+      }
     }
     return mcp;
   }

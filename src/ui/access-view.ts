@@ -44,16 +44,18 @@ export interface AccessEditor {
   revision: string;
   patch: AccessPatch;
   pending: boolean;
-  expanded: Set<string>;
+  expanded: Map<string, boolean>;
   filter: string;
   select: (scope: string, root: string) => void;
   change: (patch: AccessPatch) => void;
-  toggle: (tool: string) => void;
+  toggle: (tool: string, open: boolean) => void;
   search: (text: string) => void;
   save: () => void;
   reset: () => void;
-  configurePreset?: (id: string) => void;
-  configureShell?: (id: string) => void;
+  configurePreset?: (id: string, preset: string) => void;
+  configureShell?: (id: string, policy: string) => void;
+  tab: 'permissions' | 'workspaces';
+  setTab: (tab: 'permissions' | 'workspaces') => void;
 }
 const tools = [
   'context',
@@ -86,11 +88,16 @@ function selectControl(
   }
   select.value = value;
   select.disabled = disabled;
-  select.onchange = (e) => onChange((e.currentTarget as HTMLSelectElement).value);
+  select.onchange = (e) => {
+    const control = e.currentTarget as HTMLSelectElement;
+    const next = control.value;
+    control.value = value;
+    if (next !== value) onChange(next);
+  };
   root.append(labelNode, select);
   return root;
 }
-export function accessEditor(s: Summary, p: AccessEditor) {
+export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElement) {
   const m = s.accessModel;
   const root = section('Permissions');
   if (!m) {
@@ -152,15 +159,21 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   );
   const effectiveValues = (o: AccessOperation) => effective.get(o.id) || [];
   const presets = s.presets || {};
-  const activePreset = Object.keys(presets).find((n) => drafts.length && drafts.every((d) =>
-    Object.keys(permissionLabels).every((k) => d.rules[k as Group] === presets[n][k as Group])
-  )) || 'Custom';
-  const advanced = el('details', 'access-limits');
-  advanced.open = p.expanded.has('@advanced') || dirty || !!p.filter;
-  motionDisclosure(advanced, advanced.open);
-  const advancedHeader = el('summary', 'permission-label', 'Advanced permissions');
-  advancedHeader.onclick = (event) => { event.preventDefault(); p.toggle('@advanced'); };
-  advanced.append(advancedHeader);
+  const presetGrants = agent ? Object.entries(agent.grants).map(([id, grant]) => ({ grant, ops: m.roots.find((r) => r.id === id)?.operations || m.operations })) : drafts.map((grant, i) => ({ grant, ops: catalogs[i] }));
+  const activePreset = Object.keys(presets).find((n) => presetGrants.length && presetGrants.every(({ grant, ops: catalog }) => {
+    const expected = applyPatch({ rules: presets[n], toolRules: {}, overrides: {} }, presetPatch(n, presets[n], catalog), catalog);
+    return Object.keys(permissionLabels).every((k) => grant.rules[k as Group] === expected.rules[k as Group]) &&
+      Object.keys(grant.toolRules || {}).length === 0 &&
+      [...new Set([...Object.keys(grant.overrides || {}), ...Object.keys(expected.overrides)])].every((key) => grant.overrides?.[key] === expected.overrides[key]);
+  })) || 'Custom';
+  const advancedOpen = p.expanded.get('@advanced') ?? false;
+  const advancedPanel = keyed(el('div', 'access-limits'), 'access-advanced');
+  motionDisclosure(advancedPanel, advancedOpen);
+  const advancedHeader = button('', () => p.toggle('@advanced', !advancedOpen), 'access-tool-heading', false, 'access-advanced-toggle');
+  advancedHeader.append(el('strong', '', 'Advanced permissions'), el('span', 'motion-chevron'));
+  advancedHeader.setAttribute('aria-expanded', String(advancedOpen));
+  advancedPanel.append(advancedHeader);
+  const advanced = el('div', 'stack');
   root.append(
     selectControl(
       'Permission scope',
@@ -203,24 +216,10 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   );
   if (agent && p.configurePreset) {
     root.append(
-      row(
-        el('strong', '', 'Permission preset'),
-        pill(agent.turbo ? 'Turbo' : activePreset, agent.turbo ? 'warn' : 'neutral'),
-        button(
-          'Change preset',
-          () => p.configurePreset!(agent.id),
-          'small',
-          locked || dirty,
-          'permission-turbo',
-        ),
-      ),
-      el(
-        'p',
-        'muted',
-        agent.turbo
-          ? 'Turbo allows operations without review, subject to hard security limits. Choose another preset to exit Turbo.'
-          : 'Choose Safe, Auto, Developer or Turbo for this agent. Individual tool and operation settings remain below.',
-      ),
+      selectControl('Permission preset', ['Safe', 'Auto', 'Developer', 'Turbo', ...(activePreset === 'Custom' ? ['Custom'] : [])].map((n) => ({ value: n, label: n })),
+        agent.turbo ? 'Turbo' : activePreset, locked || dirty,
+        (n) => { if (n !== 'Custom') p.configurePreset!(agent.id, n); }),
+      el('p', 'muted', agent.turbo ? 'Turbo overrides workspace rules; hard security limits still apply.' : 'Presets apply to all existing grants for this agent.'),
     );
   } else if (p.scope === 'all' && m.agents.some((a) => a.turbo)) {
     root.append(
@@ -233,30 +232,12 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   }
   if (agent && p.configureShell) {
     advanced.append(
-      row(
-        el('strong', '', 'Agent shell policy'),
-        pill(display(agentShellDecision(m.shell, agent)), 'neutral'),
-      ),
-      el(
-        'p',
-        'muted',
-        'Shell policy: ' +
-          display(agent.shellPermission || 'inherit') +
-          ' · Include shell in Turbo: ' +
-          (agent.turboShell ? 'On' : 'Off'),
-      ),
-      button(
-        'Configure agent shell',
-        () => p.configureShell!(agent.id),
-        'secondary',
-        locked || dirty,
-        'agent-shell-settings',
-      ),
-      el(
-        'p',
-        'muted',
-        'Global Deny always blocks shell. Standalone-folder mandatory write reviews remain. Shell commands run with OS privileges.',
-      ),
+      selectControl('Shell policy', [
+        { value: 'inherit', label: 'Inherit' }, { value: 'inheritTurbo', label: 'Inherit + Turbo shell' },
+        { value: 'allow', label: 'Allow' }, { value: 'ask', label: 'Ask' }, { value: 'block', label: 'Deny' },
+      ], agent.shellPermission || (agent.turboShell ? 'inheritTurbo' : 'inherit'), locked || dirty,
+      (v) => p.configureShell!(agent.id, v)),
+      el('p', 'muted', 'Effective: ' + display(agentShellDecision(m.shell, agent)) + ' · Global Deny always applies. Shell runs with OS privileges.'),
     );
   }
   if (single) {
@@ -297,7 +278,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     }
     const summary = el('div', 'access-limits');
     summary.append(
-      el('h3', 'eyebrow', 'Effective permissions · ' + ops.length + ' operations'),
+      el('h3', 'eyebrow', 'Workspace permissions · ' + ops.length + ' operations'),
       row(
         pill(counts.allow + ' Allow', 'good'),
         button(counts.ask + ' Ask', () => p.search('@ask'), 'small', false, 'access-show-ask'),
@@ -308,7 +289,8 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         'muted',
         'Counts reflect the selected scope, including unsaved changes. Mixed grants may count in both Ask and Deny.',
       ),
-      button('Show all operations', () => p.search('@all'), 'secondary', false, 'access-show-all'),
+      button(p.filter === '@all' ? 'Hide all operations' : 'Show all operations',
+        () => p.search(p.filter === '@all' ? '' : '@all'), 'secondary', false, 'access-show-all'),
     );
     if (p.scope === 'defaults' && m.agents.length)
       summary.append(
@@ -325,10 +307,10 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       el(
         'span',
         'permission-label',
-        'All tools & operations' + (globalRule === 'mixed' ? ' · Mixed' : ''),
+        'All workspace tools' + (globalRule === 'mixed' ? ' · Mixed' : ''),
       ),
       segments<Decision | 'mixed'>(
-        'All tools & operations',
+        'All workspace tools',
         decisions,
         globalRule,
         (v) => {
@@ -340,7 +322,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       el(
         'p',
         'muted',
-        'Sets security limits and every tool in the selected scope. Allow explicitly enables unattended operations. Standalone-folder write reviews and global shell restrictions still apply. Save to apply.',
+        'Applies to workspace tools only. Allow enables unattended operations within hard security limits. Save to apply.',
       ),
     );
     advanced.append(master);
@@ -386,13 +368,13 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       limits.append(r);
     }
     advanced.append(limits);
-    const toolSection = el('div', 'access-tools');
+    const toolSection = keyed(el('div', 'access-tools'), 'access-tool-list');
     toolSection.append(
       el('h3', 'eyebrow', 'Tool & operation permissions'),
       el(
         'p',
         'muted',
-        'Set a persistent rule for a tool, or expand it to customize individual operations. Inherit follows the tool rule; a denied tool or security limit cannot be bypassed.',
+        'Expand a tool for individual operations. Hard denies take precedence.',
       ),
     );
     const search = keyed(el('input'), 'access-search');
@@ -426,11 +408,11 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       const card = keyed(el('article', 'access-tool-card'), 'tool-' + tool);
       const values = all.flatMap(effectiveValues);
       const state = common(values),
-        expanded = p.expanded.has(tool) || !!q;
+        expanded = p.expanded.get(tool) ?? !!q;
       motionDisclosure(card, expanded);
       const head = button(
         '',
-        () => p.toggle(tool),
+        () => p.toggle(tool, !expanded),
         'access-tool-heading',
         false,
         'tool-' + tool + '-toggle',
@@ -539,12 +521,19 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         }
       toolSection.append(card);
     }
-    advanced.append(toolSection);
+    if (deviceTools) toolSection.append(...Array.from(deviceTools.children));
+    root.append(toolSection);
   }
   if (single && authorized) {
     const saved = selected[0].grant.rememberedCalls || [];
-    const approvals = el('div', 'access-tools');
-    approvals.append(el('h3', 'eyebrow', 'Remembered approvals'), el('p', 'muted', 'Exact validated calls. Parameter fingerprints are shown instead of storing potentially sensitive arguments. Save permissions to apply revocations.'));
+    const approvals = keyed(el('div', 'access-tools'), 'remembered-approvals');
+    const approvalsOpen = p.expanded.get('@remembered') ?? false;
+    motionDisclosure(approvals, approvalsOpen);
+    const approvalsHead = button('', () => p.toggle('@remembered', !approvalsOpen), 'access-tool-heading', false, 'remembered-toggle');
+    approvalsHead.setAttribute('aria-expanded', String(approvalsOpen));
+    approvalsHead.append(el('strong', '', 'Remembered approvals · ' + saved.length), el('span', 'motion-chevron'));
+    approvals.append(approvalsHead);
+    if (approvalsOpen) {
     if (!saved.length) approvals.append(el('p', 'muted', 'No remembered approvals.'));
     for (const key of saved) {
       const [operation, fingerprint] = key.split(':');
@@ -552,7 +541,8 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       const approvalRow = motionMark(keyed(row(el('span', '', operation + ' · ' + fingerprint.slice(0, 12)), button(pending ? 'Undo' : 'Revoke', () => set({ ...p.patch, revokeRemembered: pending ? (p.patch.revokeRemembered || []).filter((item) => item !== key) : [...(p.patch.revokeRemembered || []), key] }), 'small', locked)), 'remembered-' + key), 'arrival');
       approvals.append(approvalRow);
     }
-    advanced.append(approvals);
+    }
+    root.append(approvals);
   }
   if (p.scope !== 'defaults')
     advanced.append(
@@ -585,13 +575,15 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     );
     advanced.append(shell);
   }
-  root.append(advanced);
+  if (!canEdit && deviceTools && deviceTools.childElementCount) root.append(deviceTools);
+  if (advancedOpen) advancedPanel.append(advanced);
+  root.append(advancedPanel);
   if (stale && dirty)
     root.append(el('p', 'error', 'Permissions changed. Reset the draft before saving.'));
   if (dirty)
     root.append(el('p', 'muted', 'Unsaved changes. Reset or save before switching scope.'));
   for (const b of root.querySelectorAll<HTMLButtonElement>('.segment'))
-    if (locked || (agent?.turbo && !b.dataset.focus?.startsWith('workspace-access')))
+    if (locked || (agent?.turbo && !b.closest('[data-key^="device-permission-"]') && !b.dataset.focus?.startsWith('workspace-access')))
       b.disabled = true;
   root.append(
     row(

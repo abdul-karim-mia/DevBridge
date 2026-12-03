@@ -331,8 +331,8 @@ export class Sidebar implements vscode.WebviewViewProvider {
       }
       return;
     }
-    if ((this.pending || this.running) && msg.action !== 'disconnect') return;
-    if (msg.action === 'disconnect') {
+    if ((this.pending || this.running) && msg.action !== 'disconnect' && msg.action !== 'automationStop') return;
+    if (msg.action === 'disconnect' || msg.action === 'automationStop') {
       try {
         await this.onAction(msg.action);
       } catch (e) {
@@ -368,7 +368,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.lastPulse = fingerprint;
     void this.view?.webview.postMessage({ type: 'activity', state });
   }
-  async navigate(page: 'Home' | 'Access' | 'Agents' | 'Project' | 'Activity') {
+  async navigate(page: 'Home' | 'Access' | 'Agents' | 'Project' | 'Activity' | 'Settings') {
     await this.focus();
     void this.view?.webview.postMessage({ type: 'navigate', page });
   }

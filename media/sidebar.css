@@ -1395,6 +1395,13 @@ button:focus-visible {
   }
 }
 
+/* Access and device settings */
+.device-switch { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; padding: 6px 0; background: transparent; border: 0; color: var(--db-fg); }
+.device-switch-track { width: 30px; height: 16px; padding: 2px; border-radius: 10px; background: var(--db-line); border: 1px solid var(--db-muted); box-sizing: border-box; flex: none; }
+.device-switch-thumb { display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--db-fg); }
+.device-switch[aria-checked='true'] .device-switch-track { background: var(--vscode-button-background); border-color: var(--vscode-button-background); }
+.device-switch[aria-checked='true'] .device-switch-thumb { transform: translateX(14px); background: var(--vscode-button-foreground); }
+@media (prefers-reduced-motion: no-preference) { .device-switch-thumb { transition: transform var(--motion-feedback) var(--motion-ease); } }
 /* Unified access editor */
 .access-select,
 .access-limits,

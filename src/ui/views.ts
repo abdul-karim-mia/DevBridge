@@ -2,6 +2,7 @@ import { activityView, type ActivityViewState } from './activity-view';
 import { motionMark, motionDisclosure, motionValue } from './motion';
 import type { Summary, AgentCard } from './protocol';
 import { accessEditor, type AccessEditor } from './access-view';
+import { dirtyPatch } from '../core/access-model';
 import {
   el,
   button,
@@ -10,6 +11,7 @@ import {
   heading,
   nav,
   row,
+  segments,
   pill,
   date,
   duration,
@@ -119,6 +121,10 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       detail('Available roots', a.available + ' / ' + a.roots.length),
       detail('Shell policy', a.shellPermission || 'Inherit'),
       detail('Shell in Turbo', a.turboShell ? 'On' : 'Off'),
+      ...(['browser', 'computer'] as const).map((engine) => {
+        const policy = s.automation?.agents?.find((item) => item.id === a.id)?.[engine] || 'block';
+        return detail(engine === 'browser' ? 'BrowserUse' : 'ComputerUse', policy === 'block' ? 'Deny' : policy === 'allow' ? 'Allow' : 'Ask');
+      }),
       detail(
         'Recent calls',
         records.length + ' · ' + records.filter((r) => r.status === 'ok').length + ' successful',
@@ -152,13 +158,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
           s.busy,
           a.id + 'pause',
         ),
-        button(
-          'Permission preset',
-          () => c.target('agentPreset', a.id),
-          'small',
-          s.busy || s.joined || !!s.uiBusy,
-          a.id + 'turbo',
-        ),
+        button('Permissions', () => c.openAccess(a.id), 'small', false, a.id + 'rules'),
         more,
       ),
     );
@@ -172,14 +172,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
             s.busy,
             a.id + 'expiry',
           ),
-          button('Permissions', () => c.openAccess(a.id), 'small', s.busy, a.id + 'rules'),
-          button(
-            'Shell settings',
-            () => c.target('agentShell', a.id),
-            'small',
-            s.busy || s.joined || !!s.uiBusy,
-            a.id + 'shell',
-          ),
+
         ),
         row(
           ...(a.mode === 'OAuth'
@@ -397,12 +390,92 @@ function agents(c: Context) {
     );
   return root;
 }
+function automationControls(c: Context) {
+  const s = c.state;
+  const panel = el('div', 'access-tools');
+  const status = s.automation;
+  const enabled = (['browser', 'computer'] as const).filter((engine) => s.deviceFeatures?.[engine]);
+  if (!enabled.length) return panel;
+  if (!status || c.access.scope === 'defaults') {
+    for (const engine of enabled) {
+      const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+      const filter = c.access.filter.trim().toLowerCase();
+      if (filter && filter !== '@all' && filter !== '@deny' && !label.toLowerCase().includes(filter)) continue;
+      const card = keyed(el('article', 'access-tool-card'), 'device-permission-unassigned-' + engine);
+      card.append(row(el('strong', '', label), pill('Deny')), el('p', 'muted', !status ? 'Connect the local gateway to grant access.' : 'Select an agent to grant access.'));
+      panel.append(card);
+    }
+    return panel;
+  }
+  const agents = (s.agentCards || []).filter((a) => a.expires > Date.now() &&
+    (c.access.scope === 'all' || c.access.scope === a.id));
+  if (!agents.length) panel.append(empty('No matching agents.'));
+  for (const agent of agents) {
+    const permissions = status.agents?.find((a) => a.id === agent.id);
+    for (const engine of enabled) {
+      const policy = permissions?.[engine] || 'block';
+      const rule = permissions?.rules?.[engine] || policy;
+      const preparing = status.preparing?.agentId === agent.id && status.preparing.engine === engine;
+      const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+      const ownerConflict = engine === 'computer' && (status.agents || []).some((a) => a.id !== agent.id && a.computer !== 'block');
+      const locked = !s.connected || agent.paused || s.busy || !!s.uiBusy || !!status.preparing || c.access.pending || dirtyPatch(c.access.patch);
+      const choices = ['inherit', 'allow', 'ask', 'block'] as const;
+      const display = (v: typeof choices[number]) => v === 'inherit' ? 'Inherit' : v === 'allow' ? 'Allow' : v === 'ask' ? 'Ask' : 'Deny';
+      const controls = segments(label + ' · ' + agent.name, choices, rule, (v) => {
+        if (locked || v === rule || (ownerConflict && v !== 'block')) return;
+        const actions = engine === 'browser'
+          ? { inherit: 'agentBrowserInherit', allow: 'agentBrowserAllow', ask: 'agentBrowserAsk', block: 'agentBrowserDeny' } as const
+          : { inherit: 'agentComputerInherit', allow: 'agentComputerAllow', ask: 'agentComputerAsk', block: 'agentComputerDeny' } as const;
+        c.target(actions[v], agent.id);
+      }, agent.id + '-' + engine, display);
+      for (const b of controls.querySelectorAll<HTMLButtonElement>('button')) {
+        b.disabled = locked || (ownerConflict && !b.dataset.focus?.endsWith('-block'));
+      }
+      const key = 'device-' + agent.id + '-' + engine;
+      const operations = status.operations?.[engine] || [];
+      const filter = c.access.filter.trim().toLowerCase();
+      const rules = permissions?.overrides?.[engine] || {};
+      const effective = (name: string) => policy === 'block' ? 'block' : rules[name] || policy;
+      const visible = operations.filter((name) => !filter || filter === '@all' || (filter === '@ask' ? effective(name) === 'ask' : filter === '@deny' ? effective(name) === 'block' : (label + ' ' + name).toLowerCase().includes(filter)));
+      if (filter && !visible.length) continue;
+      const expanded = c.access.expanded.get(key) ?? !!filter;
+      const field = keyed(el('article', 'access-tool-card'), 'device-permission-' + key);
+      motionDisclosure(field, expanded);
+      const head = button('', () => c.access.toggle(key, !expanded), 'access-tool-heading', false, key + '-toggle');
+      head.setAttribute('aria-expanded', String(expanded));
+      head.append(el('strong', preparing ? 'motion-shimmer' : '', label + (c.access.scope === 'all' ? ' · ' + agent.name : '')), el('span', 'muted', operations.length + ' operations' + (s.connected ? '' : ' · Offline') + (rule === 'inherit' ? ' · Inherit' : '')),
+        pill(preparing ? 'Preparing…' : display(policy), preparing ? 'warn' : policy === 'allow' ? 'good' : 'neutral'), el('span', 'motion-chevron'));
+      field.append(head, controls);
+      if (expanded) for (const name of visible) {
+        const item = keyed(el('div', 'access-operation'), key + '-' + name);
+        const values = ['inherit', 'allow', 'ask', 'block'] as const;
+        const opControls = segments(name, values, rules[name] || 'inherit', (v) => {
+          if (!locked && policy !== 'block') c.target('agentDeviceOperation', agent.id + ':' + engine + ':' + name + ':' + v);
+        }, key + '-' + name, (v) => v === 'inherit' ? 'Inherit' : display(v));
+        for (const b of opControls.querySelectorAll<HTMLButtonElement>('button')) b.disabled = locked || policy === 'block';
+        item.append(row(el('strong', '', name), pill(display(effective(name)))), opControls);
+        field.append(item);
+      }
+      if (preparing) field.append(el('p', 'muted', 'Preparing engine…'));
+      else if (ownerConflict && policy === 'block') field.append(el('p', 'muted', 'Desktop assigned to another agent.'));
+      panel.append(field);
+    }
+  }
+  return panel;
+}
 function access(c: Context) {
   const s = c.state,
     root = el('div', 'stack');
   root.append(
     pageTitle('Access', 'Control which folders and operations agents can access.', 'Security'),
   );
+  const tabs = segments('Access sections', ['permissions', 'workspaces'] as const, c.access.tab, c.access.setTab, 'access-tabs', (v) => v === 'permissions' ? 'Permissions' : 'Workspaces');
+  for (const b of tabs.querySelectorAll('button')) b.classList.add('access-tab');
+  root.append(tabs);
+  if (c.access.tab === 'permissions') {
+    root.append(accessEditor(s, c.access, automationControls(c)));
+    return root;
+  }
   const ws = section('Workspaces');
   for (const w of s.workspaces) {
     const item = el('div', 'workspace-row');
@@ -420,7 +493,6 @@ function access(c: Context) {
     ),
   );
   root.append(ws);
-  root.append(accessEditor(s, c.access));
   return root;
 }
 function project(c: Context) {
@@ -488,7 +560,10 @@ function project(c: Context) {
     }
     for (const decision of p.decisions || []) {
       const item = motionMark(keyed(el('div', 'stack'), 'decision-' + decision.id), 'arrival');
-      item.append(el('strong', '', decision.title), el('p', 'muted project-text', decision.reason.slice(0, 300)));
+      item.append(
+        el('strong', '', decision.title),
+        el('p', 'muted project-text', decision.reason.slice(0, 300)),
+      );
       card.append(item);
     }
     root.append(card);
@@ -546,6 +621,21 @@ function settings(c: Context) {
     ),
   );
   root.append(runtime);
+  const devices = section('Device tools');
+  for (const engine of ['browser', 'computer'] as const) {
+    const enabled = s.deviceFeatures?.[engine] === true;
+    const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+    const control = button('', () => c.send(engine === 'browser' ? (enabled ? 'browserDisable' : 'browserEnable') : (enabled ? 'computerDisable' : 'computerEnable')), 'device-switch', !s.deviceFeatures?.supported || s.busy || !!s.uiBusy, 'device-feature-' + engine);
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-checked', String(enabled));
+    control.setAttribute('aria-label', 'Enable ' + label);
+    const track = el('span', 'device-switch-track');
+    track.append(el('span', 'device-switch-thumb'));
+    control.append(el('strong', '', label), track);
+    devices.append(control);
+  }
+  devices.append(el('p', 'muted', 'Enabled tools appear in Access. Agent grants are separate and engines are prepared on first authorization. Permissions are saved per agent. Turning a tool off revokes its grants and sessions.'));
+  root.append(devices);
   const privacy = section('Diagnostics');
   privacy.append(
     detail('Tool detail capture', s.captureDetails === false ? 'Off' : 'On (session only)'),

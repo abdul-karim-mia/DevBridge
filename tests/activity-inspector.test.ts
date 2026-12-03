@@ -35,12 +35,17 @@ test('tool trace lifecycle and session-only bounds, clear and disable capture', 
   for (let i = 0; i < 101; i++)
     manager.begin('a', 'Agent', 'root', 'read', 'file.read', {}).finish('ok', { text: 'x' });
   assert.equal(manager.recent().length, 100);
+  assert.equal(manager.totalCalls, 102);
   assert.equal(manager.detail(id), undefined);
   manager.setCapture(false);
   assert.ok(manager.recent().every((r) => !r.hasDetail && !r.requestPreview && !r.responsePreview));
   const pending = manager.begin('a', 'Agent', 'root', 'run', 'command.shell', {});
   manager.clear();
   pending.finish('ok', {});
+  assert.equal(manager.totalCalls, 0);
+  manager.begin('a', 'Agent', 'root', 'read', 'file.read', {}).finish('ok', {});
+  assert.equal(manager.totalCalls, 1);
+  manager.clear();
   assert.equal(manager.recent().length, 0);
 });
 test('trace payloads mask credential fields, bearer secrets and binary and cap retained text', () => {
@@ -180,6 +185,7 @@ test('active calls survive completion-history churn while retention stays bounde
   for (let i = 0; i < 150; i++)
     manager.begin('a', 'Agent', 'root', 'read', 'file.read', {}).finish('ok', { text: 'x' });
   assert.equal(manager.recent().length, 100);
+  assert.equal(manager.totalCalls, 151);
   assert.ok(manager.recent().some((r) => r.id === id && r.status === 'running'));
   assert.ok(manager.detail(id));
   active.finish('ok', { text: 'done' });

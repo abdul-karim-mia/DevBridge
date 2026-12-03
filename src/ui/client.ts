@@ -30,6 +30,9 @@ let selected: Page = pages.includes(api.getState?.()?.page as Page)
   query = '';
 let activityMode: 'calls' | 'jobs' = 'calls',
   callStatus = 'all',
+  activityFiltersOpen = false,
+  showDiscovery = false,
+  frozenTotal: number | undefined,
   callFilters = { agent: '', workspace: '', tool: '' },
   selectionDetail: ActivityViewState['selected'],
   inspection: Inspection | undefined,
@@ -48,7 +51,8 @@ let accessScope = '',
   accessPatch: AccessPatch = emptyPatch(),
   accessPending = false,
   accessFilter = '';
-const accessExpanded = new Set<string>();
+const accessExpanded = new Map<string, boolean>();
+let accessTab: 'permissions' | 'workspaces' = 'permissions';
 let activePopup: HTMLDialogElement | undefined;
 let previousFocus: HTMLElement | undefined;
 function requestInspection() {
@@ -243,7 +247,7 @@ function overview(allowArrivals = false) {
   }
   const visibleState = {
     ...state,
-    ...(selected === 'Activity' && frozen ? { records: frozen } : {}),
+    ...(selected === 'Activity' && frozen ? { records: frozen, totalCalls: frozenTotal } : {}),
   };
   const view = renderView(selected, {
     state: visibleState,
@@ -268,21 +272,31 @@ function overview(allowArrivals = false) {
         accessPatch = patch;
         overview();
       },
-      toggle: (tool) => {
-        if (accessExpanded.has(tool)) accessExpanded.delete(tool);
-        else accessExpanded.add(tool);
+      toggle: (tool, open) => {
+        accessExpanded.set(tool, open);
         overview();
       },
       search: (filter) => {
+        if (filter !== accessFilter) {
+          if (filter === '@all' || (accessFilter === '@all' && !filter)) {
+            // Reset tool disclosures, preserving independent advanced settings and approvals.
+            for (const key of accessExpanded.keys()) if (!key.startsWith('@')) accessExpanded.delete(key);
+          } else if (filter.trim()) {
+            for (const [key, open] of accessExpanded) if (!open && !key.startsWith('@')) accessExpanded.delete(key);
+          }
+        }
         accessFilter = filter;
         overview();
       },
       save: saveAccess,
       reset: resetAccess,
-      configurePreset: (id) => target('agentPreset', id),
-      configureShell: (id) => target('agentShell', id),
+      configurePreset: (id, preset) => target('agentPreset', id + ':' + preset),
+      configureShell: (id, policy) => target('agentShell', id + ':' + policy),
+      tab: accessTab,
+      setTab: (tab) => { accessTab = tab; overview(); },
     },
     openAccess: (id) => {
+      accessTab = 'permissions';
       selectAccess(id, '*');
       navigate('Access');
     },
@@ -296,6 +310,10 @@ function overview(allowArrivals = false) {
       mode: activityMode,
       status: callStatus,
       filters: callFilters,
+      filtersOpen: activityFiltersOpen,
+      toggleFilters: () => { activityFiltersOpen = !activityFiltersOpen; overview(); },
+      showDiscovery,
+      toggleDiscovery: () => { showDiscovery = !showDiscovery; overview(); },
       setFilter: (key, value) => {
         callFilters = { ...callFilters, [key]: value };
         overview();
@@ -315,6 +333,7 @@ function overview(allowArrivals = false) {
       },
       paused: !!frozen,
       togglePause: () => {
+        frozenTotal = frozen ? undefined : state?.totalCalls;
         frozen = frozen ? undefined : structuredClone(state?.records || []);
         overview(!frozen);
       },
@@ -340,8 +359,12 @@ function overview(allowArrivals = false) {
       if (
         !b.closest('.trace-toggle') &&
         !b.classList.contains('segment') &&
+        !b.classList.contains('access-tool-heading') &&
+        !b.classList.contains('access-tab') &&
         b.dataset.focus !== 'disconnect' &&
-        b.dataset.focus !== 'pause-feed'
+        b.dataset.focus !== 'pause-feed' &&
+        b.dataset.focus !== 'activity-filters-toggle' &&
+        b.dataset.focus !== 'activity-discovery-toggle'
       )
         b.disabled = true;
   }

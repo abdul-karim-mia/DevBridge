@@ -145,7 +145,16 @@ export interface Summary {
     archivedCount?: number;
   }[];
   accessModel?: AccessModel;
+  deviceFeatures?: { browser: boolean; computer: boolean; supported: boolean };
+  automation?: {
+    browser: number;
+    computer: number;
+    agents?: { id: string; browser: Decision; computer: Decision; rules?: { browser: Decision | 'inherit'; computer: Decision | 'inherit' }; overrides?: { browser: Record<string, Decision>; computer: Record<string, Decision> } }[];
+    operations?: { browser: string[]; computer: string[] };
+    preparing?: { engine: 'browser' | 'computer'; agentId: string };
+  };
   records?: ActivityRecord[];
+  totalCalls?: number;
   captureDetails?: boolean;
   shellPermission?: 'allow' | 'ask' | 'block';
   jobCards?: JobCard[];
@@ -199,6 +208,12 @@ export const actions = [
   'join',
   'share',
   'settings',
+  'automation',
+  'automationStop',
+  'browserEnable',
+  'browserDisable',
+  'computerEnable',
+  'computerDisable',
   'output',
   'clearActivity',
   'toggleCapture',
@@ -208,6 +223,17 @@ export const targetActions = [
   'agentExpiry',
   'agentPause',
   'agentTurbo',
+  'agentBrowser',
+  'agentComputer',
+  'agentBrowserInherit',
+  'agentBrowserAllow',
+  'agentBrowserAsk',
+  'agentBrowserDeny',
+  'agentComputerInherit',
+  'agentComputerAllow',
+  'agentComputerAsk',
+  'agentComputerDeny',
+  'agentDeviceOperation',
   'agentPreset',
   'agentShell',
   'agentRevoke',
@@ -246,7 +272,10 @@ export const inbound = z.discriminatedUnion('type', [
             )
             .refine((v) => Object.keys(v).length <= 300),
           shell: z.enum(['allow', 'ask', 'block']).optional(),
-          revokeRemembered: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9.]{0,99}:[a-f0-9]{64}$/)).max(300).optional(),
+          revokeRemembered: z
+            .array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9.]{0,99}:[a-f0-9]{64}$/))
+            .max(300)
+            .optional(),
           access: z.enum(['allow', 'block']).optional(),
         })
         .strict(),
@@ -279,7 +308,7 @@ export const inbound = z.discriminatedUnion('type', [
     .object({
       type: z.literal('target'),
       action: z.enum(targetActions),
-      id: z.string().regex(/^(?:[a-f0-9]{16}|[a-f0-9-]{36})$/),
+      id: z.string().regex(/^(?:[a-f0-9]{16}|[a-f0-9-]{36}|[a-f0-9]{16}:(?:browser|computer):[a-z_]{1,64}:(?:allow|ask|block|inherit)|[a-f0-9]{16}:(?:Safe|Auto|Developer|Turbo|inherit|inheritTurbo|allow|ask|block))$/),
     })
     .strict(),
   z

@@ -127,6 +127,10 @@ function jobId(result: unknown): string | undefined {
 export class ActivityManager {
   private records: ActivityRecord[] = [];
   private sequence = 0;
+  private clearedAt = 0;
+  get totalCalls() {
+    return this.sequence - this.clearedAt;
+  }
   private details = new Map<number, ActivityDetail>();
   private last = new Map<string, number>();
   private capture = true;
@@ -281,6 +285,7 @@ export class ActivityManager {
     this.last.delete(agentId);
   }
   clear() {
+    this.clearedAt = this.sequence;
     this.records = [];
     this.details.clear();
     this.last.clear();

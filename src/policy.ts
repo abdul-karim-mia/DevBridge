@@ -53,6 +53,24 @@ export interface WorkspaceGrant {
 export interface ScopedAgent extends Agent {
   scope: { parent: Agent; workspace: string; grant: WorkspaceGrant };
 }
+export type DeviceGrant = { rule: 'inherit' | 'allow' | 'ask'; overrides: Record<string, Decision> };
+export type DeviceGrants = Partial<Record<'browser' | 'computer', DeviceGrant>>;
+/** Persist only explicit local grants; malformed entries fail closed. */
+export function parseDeviceGrants(raw: unknown): DeviceGrants {
+  const result: DeviceGrants = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  for (const engine of ['browser', 'computer'] as const) {
+    const entry = (raw as Record<string, unknown>)[engine];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const { rule, overrides } = entry as Record<string, unknown>;
+    if (rule !== 'inherit' && rule !== 'allow' && rule !== 'ask') continue;
+    if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) continue;
+    const pairs = Object.entries(overrides);
+    if (pairs.length > 100 || pairs.some(([key, value]) => !/^[a-z][a-z_]{0,63}$/.test(key) || ['constructor', 'prototype'].includes(key) || (value !== 'allow' && value !== 'ask' && value !== 'block'))) continue;
+    result[engine] = { rule, overrides: Object.fromEntries(pairs) as Record<string, Decision> };
+  }
+  return result;
+}
 export interface Agent {
   id: string;
   name: string;
@@ -67,6 +85,7 @@ export interface Agent {
   shellPermission?: Decision;
   turboShell?: boolean;
   authSource?: 'manual' | 'direct' | 'oauth';
+  deviceGrants?: DeviceGrants;
 }
 export const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 export function isPermanent(agent: Pick<Agent, 'expires'>): boolean {
@@ -205,6 +224,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
     seen.add(a.id);
     const overrides = validOverrides(a.overrides);
     const toolRules = validOverrides(a.toolRules);
+    const deviceGrants = parseDeviceGrants(a.deviceGrants);
     out.push({
       id: a.id,
       name: a.name,
@@ -225,6 +245,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
               : 'block') as Decision,
           }),
       ...(a.turboShell === true ? { turboShell: true } : {}),
+      ...(Object.keys(deviceGrants).length ? { deviceGrants } : {}),
       authSource,
     });
   }

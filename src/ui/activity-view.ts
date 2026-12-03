@@ -33,6 +33,10 @@ export interface ActivityViewState {
   status: string;
   filters: { agent: string; workspace: string; tool: string };
   setFilter: (key: 'agent' | 'workspace' | 'tool', value: string) => void;
+  filtersOpen: boolean;
+  toggleFilters: () => void;
+  showDiscovery: boolean;
+  toggleDiscovery: () => void;
   selected?: { kind: 'trace' | 'job'; id: string | number };
   inspection?: Inspection;
   detailTab: 'request' | 'response' | 'info';
@@ -75,8 +79,17 @@ function activityStatus(status: string) {
   icon.title = statusName(status);
   return icon;
 }
+function toolName(tool: string) {
+  return tool === 'browser' ? 'BrowserUse' : tool === 'computer' ? 'ComputerUse' : tool.charAt(0).toUpperCase() + tool.slice(1);
+}
 function toolBadge(tool: string) {
-  return el('span', 'trace-tool', tool.charAt(0).toUpperCase() + tool.slice(1));
+  return el('span', 'trace-tool', toolName(tool));
+}
+function isDiscovery(r: ActivityRecord) {
+  return r.tool === 'discover' || ((r.tool === 'browser' || r.tool === 'computer') && r.operation === 'list');
+}
+function isActive(status: string) {
+  return ['running', 'queued', 'awaiting-approval', 'stopping'].includes(status);
 }
 function statusName(status: string) {
   return (
@@ -139,9 +152,9 @@ function matches(r: ActivityRecord, q: string, status: string) {
   return (
     (status === 'all' ||
       (status === 'active'
-        ? ['running', 'queued', 'awaiting-approval'].includes(r.status)
+        ? isActive(r.status)
         : status === 'errors'
-          ? !['ok', 'running', 'queued', 'awaiting-approval'].includes(r.status)
+          ? r.status !== 'ok' && !isActive(r.status)
           : r.status === status)) &&
     (!q ||
       [
@@ -185,8 +198,7 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
   const meta = el('span', 'trace-meta');
   meta.append(
     el('span', '', time(r.time)),
-    el('span', '', r.agent + ' / ' + r.workspace),
-    ...(r.label ? [el('span', '', r.operation)] : []),
+    el('span', '', r.agent),
     el(
       'span',
       '',
@@ -200,7 +212,7 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
     ),
   );
   head.append(top, meta);
-  if (!open && (r.requestPreview || r.responsePreview))
+  if (!open && !['browser', 'computer'].includes(r.tool || '') && (r.requestPreview || r.responsePreview))
     head.append(el('span', 'trace-preview', r.requestPreview || r.responsePreview));
   item.append(head);
   if (open) {
@@ -231,7 +243,7 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
       for (const [k, v] of [
         ['Agent', r.agent],
         ['Workspace', r.workspace],
-        ['Tool', r.tool || 'tool'],
+        ['Tool', toolName(r.tool || 'tool')],
         ['Operation', r.operation],
         ['Purpose', r.label || r.operation],
         ['Purpose source', r.labelSource === 'agent' ? 'Agent-provided' : 'Generated'],
@@ -406,9 +418,7 @@ export function activityView(c: ActivityContext) {
     a = c.activity;
   const calls = s.records || [],
     jobs = s.jobCards || [],
-    running = calls.filter((r) =>
-      ['running', 'queued', 'awaiting-approval'].includes(r.status),
-    ).length;
+    running = calls.filter((r) => isActive(r.status)).length;
   root.append(
     row(
       heading('Activity'),
@@ -417,7 +427,7 @@ export function activityView(c: ActivityContext) {
   );
   const totals = el('div', 'activity-totals');
   for (const [v, l] of [
-    [calls.length, 'Calls'],
+    [s.totalCalls ?? calls.length, 'Calls'],
     [running, 'Active'],
     [jobs.filter((j) => j.state === 'running').length, 'Processes'],
   ]) {
@@ -462,7 +472,12 @@ export function activityView(c: ActivityContext) {
     }
     filter.value = a.status;
     filter.onchange = (e) => a.setStatus((e.currentTarget as HTMLSelectElement).value);
-    root.append(filter);
+    const filterRow = el('div', 'activity-filter-row');
+    const count = Object.values(a.filters).filter(Boolean).length + Number(a.showDiscovery);
+    const filterToggle = button('Filters' + (count ? ' (' + count + ')' : ''), a.toggleFilters, 'small', false, 'activity-filters-toggle');
+    filterToggle.setAttribute('aria-expanded', String(a.filtersOpen));
+    filterRow.append(filter, filterToggle);
+    root.append(filterRow);
     const filters = el('div', 'activity-dimensions');
     for (const [key, values] of [
       ['agent', calls.map((r) => r.agent)],
@@ -472,18 +487,26 @@ export function activityView(c: ActivityContext) {
       const select = el('select', 'activity-filter');
       select.setAttribute('aria-label', 'Filter by ' + key);
       select.dataset.focus = 'activity-' + key;
-      for (const value of ['', ...new Set([...values, a.filters[key]])].sort()) {
-        const option = el('option', '', value || 'All ' + key + 's');
+      for (const value of [...new Set(['', ...values, a.filters[key]])].sort()) {
+        const option = el('option', '', value ? (key === 'tool' ? toolName(value) : value) : 'All ' + key + 's');
         option.value = value;
         select.append(option);
       }
       select.value = a.filters[key];
-      select.onchange = () => a.setFilter(key, select.value);
+      select.onchange = (e) => a.setFilter(key, (e.currentTarget as HTMLSelectElement).value);
       filters.append(select);
     }
-    root.append(filters);
+    if (a.filtersOpen) {
+      const advanced = el('div', 'stack activity-advanced');
+      advanced.append(filters);
+      const discovery = button(a.showDiscovery ? 'Hide discovery calls' : 'Show discovery calls', a.toggleDiscovery, 'small', false, 'activity-discovery-toggle');
+      discovery.setAttribute('aria-pressed', String(a.showDiscovery));
+      advanced.append(discovery);
+      root.append(advanced);
+    }
     const filtered = calls.filter(
       (r) =>
+        (a.showDiscovery || !isDiscovery(r) || (r.status !== 'ok' && !isActive(r.status)) || !!c.query) &&
         matches(r, c.query, a.status) &&
         (!a.filters.agent || r.agent === a.filters.agent) &&
         (!a.filters.workspace || r.workspace === a.filters.workspace) &&
@@ -491,7 +514,7 @@ export function activityView(c: ActivityContext) {
     );
     const toolbar = el('div', 'item-title');
     toolbar.append(
-      el('span', 'muted', filtered.length + ' calls · latest first'),
+      el('span', 'muted', filtered.length + ' shown · ' + calls.length + ' retained'),
       button(
         s.captureDetails === false ? 'Enable details' : 'Disable details',
         () => c.send('toggleCapture'),
@@ -503,7 +526,7 @@ export function activityView(c: ActivityContext) {
     root.append(toolbar);
     if (s.captureDetails !== false)
       root.append(
-        el('p', 'muted privacy-note', 'Session-only payloads · redaction is best effort.'),
+        el('p', 'muted privacy-note', 'Session-only details · device content not retained.'),
       );
     const list = el('div', 'event-list');
     for (const r of filtered) list.append(callCard(r, c));
