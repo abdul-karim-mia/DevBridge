@@ -19,9 +19,22 @@ function build(env) {
     env: { ...clean, ...env },
     stdio: 'pipe',
   });
+  // Verification files must remain byte-for-byte identical and retain their .html URLs.
+  for (const name of fs.readdirSync(web).filter((name) => /^google[a-f0-9]+\.html$/i.test(name))) {
+    assert.deepEqual(fs.readFileSync(path.join(dist, name)), fs.readFileSync(path.join(web, name)));
+  }
 }
 try {
   build({ SITE_URL: origin, VERCEL_ENV: 'production' });
+  const routing = JSON.parse(fs.readFileSync(path.join(web, 'vercel.json'), 'utf8'));
+  assert.equal(routing.cleanUrls, false, 'Google verification needs literal .html URLs');
+  for (const page of pages.filter((page) => page !== 'index')) {
+    assert.ok(
+      routing.rewrites.some(
+        (rule) => rule.source === route(page) && rule.destination === route(page) + '.html',
+      ),
+    );
+  }
   const titles = new Set();
   const descriptions = new Set();
   const assets = fs

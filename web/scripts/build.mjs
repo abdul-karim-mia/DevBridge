@@ -3,7 +3,7 @@
  * Production origins come from SITE_URL or Vercel's stable production URL,
  * never the transient preview URL. Only the deployable files go to dist/.
  */
-import { readFile, writeFile, mkdir, rm, cp } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm, cp, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
@@ -66,6 +66,15 @@ await mkdir(join(out, 'assets'), { recursive: true });
 await cp(join(root, 'assets'), join(out, 'assets'), { recursive: true });
 for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES']) {
   await cp(join(root, file), join(out, file), { recursive: true });
+}
+// Google Search Console requires the original filename and unmodified payload at the site root.
+// Only copy recognized verification filenames, never arbitrary files from the source directory.
+for (const entry of await readdir(root, { withFileTypes: true })) {
+  if (!entry.isFile() || !/^google[a-f0-9]+\.html$/i.test(entry.name)) continue;
+  const payload = await readFile(join(root, entry.name));
+  if (payload.toString('utf8').trim() !== 'google-site-verification: ' + entry.name)
+    throw Error('Invalid Google verification file: ' + entry.name);
+  await writeFile(join(out, entry.name), payload);
 }
 // Use a real parser for minification; hash the exact deployed content.
 const assets = {};

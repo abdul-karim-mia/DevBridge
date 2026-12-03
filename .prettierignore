@@ -5,3 +5,6 @@ src/ui/icon-assets.ts
 package-lock.json
 THIRD_PARTY_LICENSES/
 .vscode/
+
+# Keep the Google Search Console verification payload unchanged.
+web/googled9e6b5871b665461.html
