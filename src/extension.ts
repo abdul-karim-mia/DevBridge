@@ -59,7 +59,7 @@ import { ProjectMemory } from './core/project-memory';
 import { executionEnvironment, type EnvironmentMode } from './core/environment';
 import { SavedAudit } from './core/saved-audit';
 import { ApprovalManager, formatApprovalDetail, type ApprovalDecision } from './core/approvals';
-import { credentialText, rotateDigest } from './core/credential-format';
+import { credentialText, rotateDigest, type CredentialFormat } from './core/credential-format';
 import {
   setupLinks,
   clientLink,
@@ -83,6 +83,7 @@ import {
   sameSet,
   remoteConsentKey,
   hasRemoteConsent,
+  approvedStartupFolders,
 } from './core/recovery';
 import { Provider, Tunnel } from './tunnel';
 import {
@@ -153,6 +154,11 @@ class Controller {
     'devbridge.gateway',
     vscode.StatusBarAlignment.Right,
     20,
+  );
+  private quickActionsBar = vscode.window.createStatusBarItem(
+    'devbridge.quickActions',
+    vscode.StatusBarAlignment.Right,
+    19,
   );
   private projectStores = new Map<string, ProjectMemory>();
   private projectMemory(id: string) {
@@ -250,7 +256,16 @@ class Controller {
         kind === 'trace' ? this.activityManager.detail(Number(id)) : this.jobs.localLog(String(id)),
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
     );
-    context.subscriptions.push(this.log, this.sidebar, this.statusBar);
+    this.quickActionsBar.name = 'DevBridge Quick Actions';
+    this.quickActionsBar.text = '$(ellipsis)';
+    this.quickActionsBar.tooltip = 'DevBridge quick actions';
+    this.quickActionsBar.command = 'devbridge.quickActions';
+    this.quickActionsBar.accessibilityInformation = {
+      label: 'DevBridge quick actions',
+      role: 'button',
+    };
+    this.quickActionsBar.show();
+    context.subscriptions.push(this.log, this.sidebar, this.statusBar, this.quickActionsBar);
     this.updateStatusBar();
     this.statusBar.show();
   }
@@ -561,6 +576,140 @@ class Controller {
       this.error = redact(error instanceof Error ? error.message : String(error));
       this.render();
       void vscode.window.showErrorMessage('DevBridge: ' + this.error);
+    }
+  }
+  async localAction(action: Action) {
+    try {
+      return await this.dispatch(action);
+    } catch (error) {
+      this.error = redact(error instanceof Error ? error.message : String(error));
+      this.render();
+      void vscode.window.showErrorMessage('DevBridge: ' + this.error);
+    }
+  }
+  async quickActions() {
+    const items: (vscode.QuickPickItem & { run?: () => unknown })[] = [];
+    const add = (label: string, run: () => unknown, description?: string) =>
+      items.push({ label, run, description });
+    const status = this.gatewayStatus();
+    if (status.action !== 'none')
+      add(
+        '$(plug) ' + status.hint.replace('Click to ', ''),
+        () => this.toggleGateway(),
+        status.label,
+      );
+    if (this.endpoint && !this.busy && !this.shutdown && !this.joined) {
+      add('$(copy) Copy MCP endpoint', () => this.localAction('copyEndpoint'));
+      add('$(person-add) Connect new agent / export configuration', () => this.localAction('add'));
+      add('$(debug-restart) Restart gateway', () => this.localAction('restart'));
+      add('$(server) Authorize existing local service', () => this.manageLocalServices());
+    }
+    add('$(shield) Permissions', () => this.permissions());
+    add('$(zap) Manage per-agent Turbo Mode', () => this.manageAgents());
+    add('$(list-tree) Activity', () => this.sidebar.navigate('Activity'));
+    add('$(output) Output log', () => this.localAction('output'));
+    add('$(gear) Settings', () => this.localAction('settings'));
+    if (!this.endpoint && !this.joined && !this.busy && !this.shutdown)
+      add('$(trash) Reset workspace / prepare for uninstall', () =>
+        this.localAction('resetWorkspace'),
+      );
+    if (!this.endpoint && !this.joined && !this.busy && !this.shutdown)
+      add('$(plug) Connection setup', () => this.localAction('provider'));
+    add('$(layout-sidebar-left) Open Control Center', () => this.sidebar.focus());
+    const choice = await vscode.window.showQuickPick(items, {
+      title: 'DevBridge quick actions',
+      matchOnDescription: true,
+    });
+    if (choice?.run) await choice.run();
+  }
+  async manageLocalServices() {
+    try {
+      const router = this.router;
+      if (
+        !router ||
+        !this.endpoint ||
+        this.busy ||
+        this.joined ||
+        this.shutdown ||
+        !vscode.workspace.isTrusted
+      )
+        throw Error('Connect a trusted workspace before authorizing a service');
+      const choices = this.agents
+        .filter((a) => !a.paused && a.expires > Date.now())
+        .flatMap((agent) =>
+          router
+            .list(agent)
+            .map((root) => ({ label: agent.name, description: root.name, agent, root })),
+        );
+      if (!choices.length) throw Error('Connect an agent with a workspace grant first');
+      const choice = await vscode.window.showQuickPick(choices, {
+        title: 'Select agent and authorized workspace',
+      });
+      if (!choice || router !== this.router) return;
+      const { root, scoped } = router.resolve(choice.agent, choice.root.id);
+      const grants = root.registry.listAuthorizedServers(scoped);
+      const action = await vscode.window.showQuickPick(
+        [
+          { label: 'Authorize an existing local service', id: '' },
+          ...grants.map((g) => ({
+            label:
+              'Revoke ' + g.protocol + '://' + (g.host === '::1' ? '[::1]' : g.host) + ':' + g.port,
+            description: 'PID ' + g.pid,
+            id: g.id,
+          })),
+        ],
+        { title: 'Local service grants · ' + choice.agent.name },
+      );
+      if (!action || router !== this.router || !router.isActive(scoped)) return;
+      if (action.id) {
+        root.registry.revokeServer(scoped, action.id);
+        void vscode.window.showInformationMessage('DevBridge: Local service grant revoked.');
+        return;
+      }
+      const answer = await this.sidebar.ask({
+        title: 'Authorize existing local development service',
+        description:
+          'Grant only this agent access to a specific loopback listener in the selected workspace. Verify the PID and port yourself. The service can expose or change local data. Grants expire on disconnect or access changes. TLS validation stays enabled.',
+        fields: [
+          { key: 'pid', label: 'Listener process ID', kind: 'number', min: 1, max: 4294967295 },
+          { key: 'port', label: 'Loopback port', kind: 'number', min: 1, max: 65535 },
+          {
+            key: 'protocol',
+            label: 'Protocol',
+            kind: 'segments',
+            options: [
+              { value: 'http', label: 'HTTP' },
+              { value: 'https', label: 'HTTPS' },
+            ],
+          },
+          {
+            key: 'consent',
+            label: 'Authorize this specific local service for ' + choice.agent.name,
+            kind: 'checkbox',
+            required: true,
+          },
+        ],
+        initial: { pid: 1, port: 3000, protocol: 'http', consent: false },
+        submit: 'Verify & authorize',
+      });
+      if (!answer || answer.consent !== true || router !== this.router || !router.isActive(scoped))
+        return;
+      if (answer.protocol !== 'http' && answer.protocol !== 'https')
+        throw Error('Invalid protocol');
+      await root.registry.authorizeServer(
+        scoped,
+        Number(answer.pid),
+        Number(answer.port),
+        answer.protocol,
+      );
+      if (router !== this.router || !router.isActive(scoped)) return;
+      this.notice = 'Existing local service authorized for ' + choice.agent.name + '.';
+      this.render();
+      void vscode.window.showInformationMessage('DevBridge: Local service authorized.');
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        'DevBridge: ' + redact(error instanceof Error ? error.message : String(error)),
+      );
     }
   }
   private async dispatch(action: Action) {
@@ -1000,6 +1149,10 @@ class Controller {
             [
               'Authorization header value',
               'MCP JSON configuration',
+              'Gemini CLI JSON',
+              'VS Code MCP JSON',
+              'Cursor MCP JSON',
+              'Claude Code JSON',
               'Bearer token',
               ...(this.legacyEnabled ? ['Legacy SSE configuration'] : []),
             ],
@@ -1037,7 +1190,15 @@ class Controller {
               ? 'bearer'
               : format === 'Legacy SSE configuration'
                 ? 'legacy'
-                : 'json',
+                : format === 'Gemini CLI JSON'
+                  ? 'geminiCli'
+                  : format === 'VS Code MCP JSON'
+                    ? 'vscode'
+                    : format === 'Cursor MCP JSON'
+                      ? 'cursor'
+                      : format === 'Claude Code JSON'
+                        ? 'claudeCode'
+                        : 'json',
       ),
     );
     if (this.endpoint !== endpoint || !this.agents.includes(agent) || agent.expires <= Date.now())
@@ -1157,6 +1318,13 @@ class Controller {
           when: { key: 'executionEnvironment', values: ['project'] },
         },
         {
+          key: 'autoStartApproved',
+          label: 'Start previously approved gateway when the editor opens',
+          kind: 'checkbox',
+          description:
+            'Off by default. Starts only an unchanged, previously successful localhost or stable remote configuration. Never installs a provider, takes over a tunnel or starts a temporary remote URL automatically.',
+        },
+        {
           key: 'forgetRemoteConsent',
           label: 'Forget remembered remote-access approval',
           kind: 'checkbox',
@@ -1178,6 +1346,13 @@ class Controller {
           description: 'Machine-specific trusted executable path.',
         },
         {
+          key: 'ngrokSdkPath',
+          label: 'Experimental native ngrok SDK package directory',
+          kind: 'text',
+          description:
+            'Optional absolute path to a separately installed official @ngrok/ngrok@1.8.1 package outside exposed roots. Empty uses the verified CLI. Native mode requires a saved token and stable hostname, and starts manually only.',
+        },
+        {
           key: 'ngrokPath',
           label: 'ngrok executable',
           kind: 'text',
@@ -1186,6 +1361,8 @@ class Controller {
         },
       ],
       initial: {
+        autoStartApproved:
+          this.context.workspaceState.get<boolean>('autoStartApproved', false) === true,
         forgetRemoteConsent: false,
         autoReconnect: config.get('autoReconnect', false),
         sessionHours: config.get('sessionHours', 8),
@@ -1199,6 +1376,7 @@ class Controller {
         persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
         cloudflaredPath: config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
         ngrokPath: config.inspect<string>('ngrokPath')?.globalValue || 'ngrok',
+        ngrokSdkPath: config.inspect<string>('ngrokSdkPath')?.globalValue || '',
       },
       submit: 'Save settings',
     });
@@ -1221,9 +1399,16 @@ class Controller {
     );
     await config.update('executionEnvironmentVariables', names, vscode.ConfigurationTarget.Global);
     await config.update('persistAudit', result.persistAudit, vscode.ConfigurationTarget.Global);
-    for (const key of ['cloudflaredPath', 'ngrokPath'] as const)
+    for (const key of ['cloudflaredPath', 'ngrokPath', 'ngrokSdkPath'] as const)
       await config.update(key, result[key], vscode.ConfigurationTarget.Global);
+    await this.context.workspaceState.update(
+      'autoStartApproved',
+      result.autoStartApproved === true,
+    );
     if (result.forgetRemoteConsent === true) {
+      await this.context.workspaceState.update('startupConsent', undefined);
+      await this.context.workspaceState.update('startupFolders', undefined);
+      await this.context.workspaceState.update('startupOpenFolders', undefined);
       await this.context.workspaceState.update('remoteAccessConsent', undefined);
       this.recoveryPlan = undefined;
       this.reconnectAbort?.abort();
@@ -1791,7 +1976,7 @@ class Controller {
     return this.connect();
   }
   /** Coordinate trusted-root selection, provider startup, endpoint verification and MCP probing before enabling access. */
-  async connect(recovery?: RecoveryPlan) {
+  async connect(recovery?: RecoveryPlan, startup = false) {
     if (this.shutdown) await this.shutdown;
     if (this.endpoint || this.busy || this.joined || (this.reconnectAbort && !recovery)) return;
     if (this.jobs.running) throw Error('Previous command jobs have not stopped yet');
@@ -1815,24 +2000,33 @@ class Controller {
       const folders =
         vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') || [];
       if (!folders.length) throw Error('Open a local folder first');
+      const approvedFolders = startup
+        ? approvedStartupFolders(
+            folders.map((f) => f.uri.fsPath),
+            this.context.workspaceState.get('startupOpenFolders'),
+            this.context.workspaceState.get('startupFolders'),
+          )
+        : [];
       const selected = recovery
         ? folders.filter((f) => recovery.folders.includes(f.uri.fsPath))
-        : folders.length === 1
-          ? folders
-          : (
-              await this.sidebar.pick(
-                folders.map((folder) => ({
-                  label: folder.name,
-                  description: folder.uri.fsPath,
-                  folder,
-                })),
-                {
-                  canPickMany: true,
-                  title: 'Authorize workspace folders',
-                  placeHolder: 'Select only folders you want DevBridge to expose',
-                },
-              )
-            )?.map((item) => item.folder);
+        : startup
+          ? folders.filter((f) => approvedFolders.includes(f.uri.fsPath))
+          : folders.length === 1
+            ? folders
+            : (
+                await this.sidebar.pick(
+                  folders.map((folder) => ({
+                    label: folder.name,
+                    description: folder.uri.fsPath,
+                    folder,
+                  })),
+                  {
+                    canPickMany: true,
+                    title: 'Authorize workspace folders',
+                    placeHolder: 'Select only folders you want DevBridge to expose',
+                  },
+                )
+              )?.map((item) => item.folder);
       if (
         !selected?.length ||
         (recovery &&
@@ -1842,6 +2036,15 @@ class Controller {
           ))
       )
         return;
+      const exposureConfiguration = JSON.stringify(this.remoteConsentConfiguration());
+      const ngrokSdkPath =
+        this.provider === 'ngrok'
+          ? vscode.workspace
+              .getConfiguration('devbridge')
+              .inspect<string>('ngrokSdkPath')
+              ?.globalValue?.trim() || ''
+          : '';
+      if (ngrokSdkPath && (startup || recovery)) return;
       let domain: string | undefined, named: string | undefined;
       if (this.provider === 'ngrok') {
         domain = this.context.workspaceState.get('ngrokUrl', '');
@@ -1866,9 +2069,29 @@ class Controller {
           this.remoteConsentConfiguration(),
           prepared.map(({ workspace }) => rootId(workspace.root)),
         );
+      if (exposureConfiguration !== JSON.stringify(this.remoteConsentConfiguration()))
+        throw Error('Connection configuration changed; retry');
       const key = consentKey();
       const verifyScope = () => {
         check();
+        if (
+          startup &&
+          (this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
+            !sameSet(
+              approvedStartupFolders(
+                (vscode.workspace.workspaceFolders || [])
+                  .filter((f) => f.uri.scheme === 'file')
+                  .map((f) => f.uri.fsPath),
+                this.context.workspaceState.get('startupOpenFolders'),
+                this.context.workspaceState.get('startupFolders'),
+              ),
+              selected.map((f) => f.uri.fsPath),
+            ) ||
+            !hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
+            (this.provider !== 'Localhost' &&
+              !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key)))
+        )
+          throw Error('Automatic startup authorization changed');
         if (
           key !== consentKey() ||
           !selected.every((folder) =>
@@ -1880,7 +2103,17 @@ class Controller {
           throw Error('Connection configuration or workspace selection changed; connect again');
       };
       if (
+        startup &&
+        (this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
+          !hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
+          (this.provider !== 'Localhost' &&
+            (!domain ||
+              !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key))))
+      )
+        return;
+      if (
         !recovery &&
+        !startup &&
         this.provider !== 'Localhost' &&
         !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key)
       ) {
@@ -1891,10 +2124,11 @@ class Controller {
             detail:
               'Provider: ' +
               this.provider +
+              (ngrokSdkPath ? ' (experimental native SDK)' : '') +
               '\nAuthorized folders:\n' +
               prepared.map(({ workspace }) => workspace.root).join('\n') +
               '\n\nOnly authenticated agents can access these roots. Tool results may be processed by the tunnel provider and connected AI service.' +
-              (this.provider === 'ngrok'
+              (this.provider === 'ngrok' && !ngrokSdkPath
                 ? ' Connecting replaces any previous DevBridge-owned tunnel recorded for this workspace.'
                 : '') +
               (vscode.workspace.getConfiguration('devbridge').get('autoReconnect', false)
@@ -1994,7 +2228,8 @@ class Controller {
         const managed = managedPath(directory);
         if (await executableAvailable(managed)) cloudflared = managed;
         else {
-          if (recovery) throw Error('Provider binary unavailable during recovery');
+          if (recovery || startup)
+            throw Error('Provider binary unavailable during automatic startup or recovery');
           const consent = await this.sidebar.confirm(
             'Install cloudflared?',
             'Download the official Cloudflare CLI into DevBridge local storage. SHA-256 digest verification is required.',
@@ -2010,12 +2245,13 @@ class Controller {
       let ngrok = config.inspect<string>('ngrokPath')?.globalValue || 'ngrok';
       let ngrokToken: string | undefined, ngrokConfig: string | undefined;
       if (this.provider === 'ngrok') {
-        if (!(await executableAvailable(ngrok))) {
+        if (!ngrokSdkPath && !(await executableAvailable(ngrok))) {
           const directory = p.join(this.context.globalStorageUri.fsPath, 'bin');
           const managed = managedNgrokPath(directory);
           if (ngrok === 'ngrok' && (await executableAvailable(managed))) ngrok = managed;
           else {
-            if (recovery || ngrok !== 'ngrok') throw providerFailure('ngrok', '', 'spawn');
+            if (recovery || startup || ngrok !== 'ngrok')
+              throw providerFailure('ngrok', '', 'spawn');
             const windows = process.platform === 'win32';
             if (
               !(await this.sidebar.confirm(
@@ -2038,7 +2274,11 @@ class Controller {
         }
         ngrokToken = await this.context.secrets.get(NGROK_SECRET);
         check();
-        if (ngrokToken) {
+        if (ngrokSdkPath && (!ngrokToken || !domain))
+          throw Error(
+            'Native ngrok requires a saved authtoken and configured stable HTTPS hostname',
+          );
+        if (ngrokToken && !ngrokSdkPath) {
           const dir = this.context.globalStorageUri.fsPath;
           await fs.mkdir(dir, { recursive: true, mode: 0o700 });
           ngrokConfig = p.join(dir, 'ngrok-private.yml');
@@ -2048,6 +2288,10 @@ class Controller {
       check();
       this.connection.advance(3);
       this.render();
+      const sdkRoots = ngrokSdkPath
+        ? await Promise.all(folders.map(async (f) => (await Workspace.open(f.uri.fsPath)).root))
+        : undefined;
+      verifyScope();
       const endpoint = await this.tunnel.start(
         this.provider,
         port,
@@ -2056,6 +2300,8 @@ class Controller {
           ngrok,
           ngrokToken,
           ngrokConfig,
+          ngrokSdkPath,
+          workspaceRoots: sdkRoots,
           domain,
           named,
           protocol: this.connectionPreference<'auto' | 'http2' | 'quic'>(
@@ -2073,9 +2319,9 @@ class Controller {
                   .join('|'),
             ),
           ),
-          takeover: !recovery,
+          takeover: !recovery && !startup,
           confirmDomainTakeover: async (targets) => {
-            if (attempt.signal.aborted) return false;
+            if (attempt.signal.aborted || startup) return false;
             return this.sidebar.confirm(
               'Replace conflicting ngrok endpoint?',
               targets
@@ -2098,6 +2344,8 @@ class Controller {
         attempt.signal,
       );
       check();
+      if (startup && this.provider !== 'Localhost' && endpoint !== new URL(domain!).origin + '/mcp')
+        throw Error('Public hostname changed; automatic startup stopped');
       if (recovery && endpoint !== recovery.endpoint)
         throw Error('Public hostname changed; automatic recovery stopped');
       this.connection.advance(4);
@@ -2174,10 +2422,28 @@ class Controller {
         gateway.setOAuth(oauth);
       }
       check();
+      if (
+        !recovery &&
+        !startup &&
+        (this.provider === 'Localhost' ||
+          hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key))
+      ) {
+        await this.context.workspaceState.update(
+          'startupFolders',
+          selected.map((f) => f.uri.fsPath),
+        );
+        await this.context.workspaceState.update(
+          'startupOpenFolders',
+          folders.map((f) => f.uri.fsPath),
+        );
+        await this.context.workspaceState.update('startupConsent', key);
+      }
+      verifyScope();
       this.endpoint = endpoint;
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
         if (
+          !ngrokSdkPath &&
           config.get('autoReconnect', false) &&
           stable === endpoint &&
           (this.provider === 'ngrok' || this.provider === 'Cloudflare Named Tunnel')
@@ -2234,6 +2500,19 @@ class Controller {
     }
     return this.endpoint;
   }
+  async startApprovedOnActivation() {
+    if (
+      this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
+      !vscode.workspace.isTrusted
+    )
+      return;
+    try {
+      await this.connect(undefined, true);
+    } catch (error) {
+      this.error = redact(error instanceof Error ? error.message : String(error));
+      this.render();
+    }
+  }
   /** Only configuration relevant to public exposure is included; no credential values are stored. */
   private remoteConsentConfiguration() {
     const config = vscode.workspace.getConfiguration('devbridge');
@@ -2251,9 +2530,11 @@ class Controller {
       this.connectionPreference('cloudflareProtocol', 'auto'),
       this.connectionPreference('localPort', 0),
       config.get('autoReconnect', false),
-      this.provider === 'ngrok'
-        ? config.inspect<string>('ngrokPath')?.globalValue || 'ngrok'
-        : config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
+      this.provider === 'ngrok' && config.inspect<string>('ngrokSdkPath')?.globalValue?.trim()
+        ? ['native-sdk', config.inspect<string>('ngrokSdkPath')?.globalValue?.trim()]
+        : this.provider === 'ngrok'
+          ? config.inspect<string>('ngrokPath')?.globalValue || 'ngrok'
+          : config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
     ];
   }
   private recoverySignature() {
@@ -2267,7 +2548,7 @@ class Controller {
         this.connectionPreference(k, c.get(k)),
       ),
       ...['performance', 'autoReconnect'].map((k) => c.get(k)),
-      ...['cloudflaredPath', 'ngrokPath'].map((k) => c.inspect(k)?.globalValue),
+      ...['cloudflaredPath', 'ngrokPath', 'ngrokSdkPath'].map((k) => c.inspect(k)?.globalValue),
     ]);
   }
   /** Check that a recovery plan still matches current configuration and scope. */
@@ -2446,7 +2727,7 @@ class Controller {
         vscode.workspace.getConfiguration('devbridge').inspect<string>('shell')?.globalValue ||
         'auto',
       active: (a) => router.isActive(a),
-      approve: (a, op, args, signal, rememberable) => {
+      approve: async (a, op, args, signal, rememberable) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;
         const detail = formatApprovalDetail(
           a.name,
@@ -2455,9 +2736,13 @@ class Controller {
           registry.catalog().find((o) => o.id === op)?.tool || 'Tool',
           op,
           args,
-          op === 'checkpoint.restore'
+          op === 'checkpoint.restore' || op === 'checkpoint.restoreChanges'
             ? registry.checkpointDetails(a, (args as { id: string }).id)
-            : undefined,
+            : op === 'directory.delete'
+              ? (
+                  await workspace.planDirectoryDelete((args as { path: string }).path)
+                ).mutations.map(({ path, expected, kind }) => ({ path, hash: expected, kind }))
+              : undefined,
         );
         return this.approvals.request(
           { agentId: parent.id, agent: a.name, workspace: name, operation: op, rememberable },
@@ -3198,9 +3483,19 @@ class Controller {
       );
       return;
     }
-    const format = method as 'direct' | 'json' | 'bearer' | 'header' | 'legacy';
+    const format = method as CredentialFormat;
     if (
-      !['direct', 'json', 'bearer', 'header', 'legacy'].includes(format) ||
+      ![
+        'direct',
+        'json',
+        'bearer',
+        'header',
+        'legacy',
+        'geminiCli',
+        'vscode',
+        'cursor',
+        'claudeCode',
+      ].includes(format) ||
       (format === 'legacy' && !this.legacyEnabled)
     )
       throw Error('Unsupported connection format');
@@ -3253,7 +3548,7 @@ class Controller {
               ? 'Private MCP URL'
               : format === 'header'
                 ? 'Authorization value (Bearer …)'
-                : format === 'json' || format === 'legacy'
+                : !['direct', 'header', 'bearer'].includes(format)
                   ? 'MCP configuration'
                   : 'Raw bearer token',
             description: 'Private credential. Copy only into the client.',
@@ -3438,8 +3733,31 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
     vscode.commands.registerCommand('devbridge.toggleGateway', () => controller?.toggleGateway()),
+    vscode.commands.registerCommand('devbridge.quickActions', () => controller?.quickActions()),
+    vscode.commands.registerCommand('devbridge.localServices', () =>
+      controller?.manageLocalServices(),
+    ),
+    vscode.commands.registerCommand('devbridge.copyEndpoint', () =>
+      controller?.localAction('copyEndpoint'),
+    ),
+    vscode.commands.registerCommand('devbridge.connectAgent', () => controller?.localAction('add')),
+    vscode.commands.registerCommand('devbridge.openSettings', () =>
+      controller?.localAction('settings'),
+    ),
+    vscode.commands.registerCommand('devbridge.openActivity', () =>
+      controller?.sidebar.navigate('Activity'),
+    ),
+    vscode.commands.registerCommand('devbridge.openOutput', () =>
+      controller?.localAction('output'),
+    ),
+    vscode.commands.registerCommand('devbridge.connectionSetup', () =>
+      controller?.localAction('provider'),
+    ),
     vscode.commands.registerCommand('devbridge.openControlCenter', () =>
       controller?.sidebar.focus(),
+    ),
+    vscode.commands.registerCommand('devbridge.prepareUninstall', () =>
+      controller?.localAction('resetWorkspace'),
     ),
     vscode.commands.registerCommand('devbridge.disconnect', () => controller?.disconnect()),
     vscode.commands.registerCommand('devbridge.restart', () => controller?.restart()),
@@ -3453,6 +3771,7 @@ export async function activate(context: vscode.ExtensionContext) {
       void controller?.initializeLocalProjects();
     }),
   );
+  void controller.startApprovedOnActivation();
 }
 export async function deactivate() {
   await controller?.dispose();

@@ -15,7 +15,13 @@ import {
   gatewayStatus,
   type GatewayStatusInput,
 } from '../src/core/connection-state';
-import { RecoveryBudget, sameSet, remoteConsentKey, hasRemoteConsent } from '../src/core/recovery';
+import {
+  RecoveryBudget,
+  sameSet,
+  remoteConsentKey,
+  hasRemoteConsent,
+  approvedStartupFolders,
+} from '../src/core/recovery';
 import { credentialText, rotateDigest } from '../src/core/credential-format';
 import { verifyEndpoint } from '../src/endpoint-check';
 import { globMatcher, RegexSearch } from '../src/safe-search';
@@ -55,6 +61,14 @@ test('remembered remote access is exact, order-independent, and fails closed for
   }
   for (const invalid of [undefined, null, true, { key }, ''])
     assert.equal(hasRemoteConsent(invalid, key), false);
+});
+
+test('automatic startup reuses only the approved subset of an unchanged open-folder set', () => {
+  assert.deepEqual(approvedStartupFolders(['a', 'b'], ['b', 'a'], ['b']), ['b']);
+  assert.deepEqual(approvedStartupFolders(['a', 'b', 'c'], ['a', 'b'], ['b']), []);
+  assert.deepEqual(approvedStartupFolders(['a', 'b'], ['a', 'b'], ['c']), []);
+  assert.deepEqual(approvedStartupFolders(['a', 'b'], ['a', 'b'], ['b', 'b']), []);
+  assert.deepEqual(approvedStartupFolders(['a', 'b'], null, 'b'), []);
 });
 
 test('status bar actions follow the current gateway lifecycle and prioritize cancellation', () => {

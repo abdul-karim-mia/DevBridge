@@ -1,13 +1,17 @@
 """Verify VSIX layout, manifest identity and archive integrity before upload."""
 import hashlib
 import json
+import sys
 from pathlib import Path
 from zipfile import ZipFile
 
 manifest = json.loads(Path("package.json").read_text(encoding="utf-8"))
 filename = f'{manifest["name"]}-{manifest["version"]}.vsix'
 asset = Path(filename)
-assert list(Path(".").glob("*.vsix")) == [asset], "Expected exactly one versioned VSIX"
+if len(sys.argv) == 2:
+    assert Path(sys.argv[1]).resolve() == asset.resolve(), "VSIX path must match current manifest"
+else:
+    assert len(sys.argv) == 1 and list(Path(".").glob("*.vsix")) == [asset], "Expected exactly one versioned VSIX"
 
 # VSCE normalizes the README, changelog and license filenames in the archive.
 # An explicit allowlist prevents accidental publication of local files.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.6 - Workflow and developer capability upgrade
+
+- Add native status-bar Quick Actions and command palette shortcuts; optional remembered startup for unchanged successful local or stable remote configurations.
+- Export client-specific Gemini CLI, VS Code, Cursor and Claude Code configurations.
+- Add mixed versioned file change sets, bounded recursive directory removal, and owner-scoped create/delete recovery checkpoints.
+- Support TLS-verified HTTPS and explicit session-local grants for existing loopback development services, with process identity revalidation.
+- Add an experimental opt-in official native ngrok SDK adapter; the universal verified CLI remains default. Add a supported workspace reset / prepare-for-uninstall command.
+- Expand regression tests and update developer, release and security documentation.
+
+## 0.10.5 - Marketplace publisher and responsive website
+
+- Correct publisher to `akmia51` and host-test identity. Fix mobile table overflow.
+
 ## 0.10.4 - Remote consent build validation
 
 - Correct the explicit workspace preparation type and format remote consent changes for CI.

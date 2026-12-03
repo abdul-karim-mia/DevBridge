@@ -6,6 +6,14 @@ import { sensitive } from './policy';
 import { MEDIA_LIMIT, mediaType } from './media';
 import { globMatcher, RegexSearch } from './safe-search';
 import { IgnoreRules } from './core/ignore-rules';
+import type { ChangeSnapshot } from './core/checkpoints';
+export interface Mutation {
+  path: string;
+  expected: string;
+  result: string | null;
+  kind?: 'directory';
+  mode?: number;
+}
 export const hash = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
 const ignored = new Set([
   '.git',
@@ -409,6 +417,153 @@ export class Workspace {
         throw Error('Batch failed; rollback conflict: ' + rollbackFailed.join(', '));
       throw e;
     }
+  }
+  /** Plan an exact absent, text-file or directory state without following links. */
+  private async prepareMutation(m: Mutation) {
+    const target = await this.resolve(m.path, !m.expected, !m.expected);
+    if (!p.relative(this.root, target)) throw Error('Workspace root cannot be changed');
+    if (!m.expected) {
+      try {
+        await fs.lstat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+          return { target, before: '', mode: m.mode };
+        throw error;
+      }
+      throw Error('Path already exists; changes conflict');
+    }
+    if (m.kind === 'directory') {
+      const st = await fs.lstat(target);
+      if (!st.isDirectory() || m.expected !== 'directory') throw Error('Directory changed');
+      return { target, before: '', mode: st.mode };
+    }
+    const snap = await this.snapshotText(m.path, m.expected);
+    return { target, before: snap.text, mode: snap.mode };
+  }
+  /** Preflight the complete set, then apply in order and roll back matching versions only. */
+  async applyMutations(
+    mutations: Mutation[],
+    preview: boolean,
+    check: () => Promise<void>,
+    onApplied?: (changes: ChangeSnapshot[]) => string | undefined,
+  ) {
+    if (!mutations.length || mutations.length > 100) throw Error('Change set exceeds entry limit');
+    await check();
+    const plan: (Awaited<ReturnType<Workspace['prepareMutation']>> & { m: Mutation })[] = [];
+    let budget = 0;
+    for (const m of mutations) {
+      const item = await this.prepareMutation(m);
+      budget += Buffer.byteLength(item.before) + Buffer.byteLength(m.result ?? '');
+      if (budget > 8_000_000) throw Error('Change set exceeds 8 MB preparation budget');
+      plan.push({ m, ...item });
+    }
+    const keys = plan.map((f) => f.target.normalize('NFC').toLowerCase());
+    if (new Set(keys).size !== keys.length) throw Error('Duplicate path in change set');
+    if (plan.some(({ m }) => m.result !== null && Buffer.byteLength(m.result) > 2_000_000))
+      throw Error('Edited file exceeds limit');
+    if (
+      plan.reduce(
+        (n, f) => n + Buffer.byteLength(f.before) + Buffer.byteLength(f.m.result ?? ''),
+        0,
+      ) > 8_000_000
+    )
+      throw Error('Change set exceeds 8 MB preparation budget');
+    const snapshots: ChangeSnapshot[] = plan.map(({ m, before, mode }) => ({
+      path: m.path,
+      before,
+      beforeHash: m.expected,
+      afterHash: m.result === null ? '' : m.kind ? 'directory' : hash(m.result),
+      kind: m.kind,
+      mode,
+    }));
+    const files = snapshots.map(({ path, beforeHash, afterHash, kind }) => ({
+      path,
+      beforeHash,
+      afterHash,
+      kind,
+    }));
+    if (preview) return { preview: true, files };
+    const written: ChangeSnapshot[] = [];
+    const apply = async (m: Mutation) => {
+      const current = await this.prepareMutation(m);
+      if (m.kind) {
+        if (m.result === null) await fs.rmdir(current.target);
+        else {
+          const target = await this.resolve(m.path, true);
+          await fs.mkdir(target, { mode: m.mode === undefined ? undefined : m.mode & 0o777 });
+        }
+      } else if (m.result === null) {
+        await this.remove(m.path, m.expected);
+      } else if (!m.expected) {
+        const target = await this.resolve(m.path, true);
+        await fs.writeFile(target, m.result, {
+          flag: 'wx',
+          mode: m.mode === undefined ? undefined : m.mode & 0o777,
+        });
+      } else {
+        await this.commit(m.path, current.target, m.expected, m.result, current.mode!);
+      }
+    };
+    try {
+      for (let i = 0; i < mutations.length; i++) {
+        await check();
+        await apply(mutations[i]);
+        written.push(snapshots[i]);
+      }
+      const checkpoint = onApplied?.(snapshots);
+      return { files, ...(checkpoint ? { checkpoint } : {}) };
+    } catch (error) {
+      const failures: string[] = [];
+      for (const c of written.reverse()) {
+        try {
+          await apply({
+            path: c.path,
+            expected: c.afterHash,
+            result: c.beforeHash ? c.before : null,
+            kind: c.kind,
+            mode: c.mode,
+          });
+        } catch {
+          failures.push(c.path);
+        }
+      }
+      if (failures.length)
+        throw Error('Change set failed; rollback conflict: ' + failures.join(', '));
+      throw error;
+    }
+  }
+  /** Bounded text-only recursive removal plan. Protected or linked entries fail closed. */
+  async planDirectoryDelete(path: string) {
+    const base = await this.resolve(path);
+    if (!p.relative(this.root, base)) throw Error('Workspace root cannot be deleted');
+    const mutations: Mutation[] = [];
+    let entries = 0,
+      bytes = 0;
+    const visit = async (target: string) => {
+      const relative = p.relative(this.root, target).split(p.sep).join('/');
+      if (++entries > 100) throw Error('Directory exceeds 100 entry limit');
+      const checked = await this.resolve(relative);
+      const st = await fs.lstat(checked);
+      if (st.isDirectory()) {
+        const names: string[] = [];
+        for await (const item of await fs.opendir(checked)) {
+          names.push(item.name);
+          if (entries + names.length > 100) throw Error('Directory exceeds 100 entry limit');
+        }
+        for (const name of names.sort()) await visit(p.join(checked, name));
+        mutations.push({ path: relative, expected: 'directory', result: null, kind: 'directory' });
+      } else {
+        if (!st.isFile() || st.size > 2_000_000 || (bytes += st.size) > 8_000_000)
+          throw Error('Directory exceeds text snapshot budget');
+        const data = await fs.readFile(checked);
+        if (data.length > 2_000_000 || data.length !== st.size) throw Error('File changed; retry');
+        decodeText(data);
+        mutations.push({ path: relative, expected: hash(data), result: null });
+      }
+    };
+    if (!(await fs.lstat(base)).isDirectory()) throw Error('Not a directory');
+    await visit(base);
+    return { hash: hash(JSON.stringify(mutations)), mutations };
   }
   async replace(path: string, expected: string, oldText: string, newText: string) {
     return this.replaceMany(path, expected, [{ oldText, newText }]);

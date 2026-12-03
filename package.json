@@ -7,7 +7,7 @@
     "url": "https://github.com/abdul-karim-mia"
   },
   "icon": "media/logo.png",
-  "version": "0.10.5",
+  "version": "0.10.6",
   "publisher": "akmia51",
   "license": "MIT",
   "repository": {
@@ -77,6 +77,42 @@
         "title": "DevBridge: Toggle Gateway"
       },
       {
+        "command": "devbridge.quickActions",
+        "title": "DevBridge: Quick Actions"
+      },
+      {
+        "command": "devbridge.localServices",
+        "title": "DevBridge: Manage Local Services"
+      },
+      {
+        "command": "devbridge.copyEndpoint",
+        "title": "DevBridge: Copy MCP Endpoint"
+      },
+      {
+        "command": "devbridge.connectAgent",
+        "title": "DevBridge: Connect Agent / Export Config"
+      },
+      {
+        "command": "devbridge.prepareUninstall",
+        "title": "DevBridge: Reset Workspace / Prepare for Uninstall"
+      },
+      {
+        "command": "devbridge.openSettings",
+        "title": "DevBridge: Open Settings"
+      },
+      {
+        "command": "devbridge.openActivity",
+        "title": "DevBridge: Open Activity"
+      },
+      {
+        "command": "devbridge.openOutput",
+        "title": "DevBridge: Open Output"
+      },
+      {
+        "command": "devbridge.connectionSetup",
+        "title": "DevBridge: Connection Setup"
+      },
+      {
         "command": "devbridge.connect",
         "title": "DevBridge: Connect"
       },
@@ -116,6 +152,12 @@
           "type": "string",
           "default": "cloudflared",
           "description": "Path to the official cloudflared executable.",
+          "scope": "machine"
+        },
+        "devbridge.ngrokSdkPath": {
+          "type": "string",
+          "default": "",
+          "description": "Experimental: absolute directory of an explicitly installed official @ngrok/ngrok@1.8.1 package outside workspace roots. Empty uses CLI. Requires stable hostname and saved token; manual startup only.",
           "scope": "machine"
         },
         "devbridge.ngrokPath": {

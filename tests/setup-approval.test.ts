@@ -26,6 +26,19 @@ test('client setup formats and provider destinations are explicit and allowliste
   assert.equal(credentialText(url, token, 'header'), 'Bearer sample');
   assert.equal(credentialText(url, token, 'bearer'), 'sample');
   assert.equal(JSON.parse(credentialText(url, token, 'json')).mcpServers.devbridge.type, 'http');
+  assert.deepEqual(JSON.parse(credentialText(url, token, 'geminiCli')), {
+    mcpServers: { devbridge: { httpUrl: url, headers: { Authorization: 'Bearer sample' } } },
+  });
+  assert.deepEqual(JSON.parse(credentialText(url, token, 'vscode')), {
+    servers: { devbridge: { type: 'http', url, headers: { Authorization: 'Bearer sample' } } },
+  });
+  assert.deepEqual(JSON.parse(credentialText(url, token, 'cursor')), {
+    mcpServers: { devbridge: { url, headers: { Authorization: 'Bearer sample' } } },
+  });
+  assert.equal(
+    JSON.parse(credentialText(url, token, 'claudeCode')).mcpServers.devbridge.type,
+    'http',
+  );
   assert.equal(
     new URL(credentialText(url, token, 'direct')).searchParams.get('access_token'),
     token,

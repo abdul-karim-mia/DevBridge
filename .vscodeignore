@@ -13,6 +13,24 @@ PLAN.md
 PRODUCT_SPEC.md
 *.vsix
 
+# Never publish local diagnostics, private configuration or credentials.
+**/*.log
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.p12
+**/*.ppk
+**/.npmrc
+**/credentials.json
+**/secrets.json
+**/ngrok-private.yml
+**/ngrok.yml
+**/*.local.json
+**/.cache/**
+**/.tmp/**
+
 .prettierignore
 .prettierrc.json
 SHA256SUMS.txt

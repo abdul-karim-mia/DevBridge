@@ -39,6 +39,24 @@ export function remoteConsentKey(configuration: readonly unknown[], roots: reado
     .update(JSON.stringify([1, configuration, [...new Set(roots)].sort()]))
     .digest('hex');
 }
+/** Only reuse a previously selected subset when the complete open-folder set is unchanged. */
+export function approvedStartupFolders(
+  open: string[],
+  savedOpen: unknown,
+  savedSelected: unknown,
+): string[] {
+  if (
+    !Array.isArray(savedOpen) ||
+    !Array.isArray(savedSelected) ||
+    !savedOpen.every((v) => typeof v === 'string') ||
+    !savedSelected.every((v) => typeof v === 'string') ||
+    !sameSet(open, savedOpen) ||
+    new Set(savedSelected).size !== savedSelected.length ||
+    !savedSelected.every((v) => open.includes(v))
+  )
+    return [];
+  return open.filter((v) => savedSelected.includes(v));
+}
 export function hasRemoteConsent(saved: unknown, key: string) {
   return typeof saved === 'string' && /^[a-f0-9]{64}$/.test(saved) && saved === key;
 }

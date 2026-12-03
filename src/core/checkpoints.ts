@@ -5,6 +5,8 @@ export interface ChangeSnapshot {
   before: string;
   beforeHash: string;
   afterHash: string;
+  kind?: 'directory';
+  mode?: number;
 }
 interface Checkpoint {
   id: string;
@@ -53,10 +55,14 @@ export class Checkpoints {
         id: e.id,
         time: e.time,
         restored: e.restored,
+        restoreOperation: e.changes.some((c) => !c.beforeHash || !c.afterHash || c.kind)
+          ? 'checkpoint.restoreChanges'
+          : 'checkpoint.restore',
         files: e.changes.map((c) => ({
           path: c.path,
           beforeHash: c.beforeHash,
           afterHash: c.afterHash,
+          ...(c.kind ? { kind: c.kind } : {}),
         })),
       }))
       .reverse();

@@ -5,12 +5,13 @@ import { Agent, Decision, Group, redact, sensitive, type ScopedAgent } from './p
 import * as nodePath from 'node:path';
 import { approvalError, type ApprovalDecision } from './core/approvals';
 import { effectiveRule, withDependencies, operationDependencies } from './core/access-model';
-import { Workspace } from './workspace';
+import { Workspace, type Mutation } from './workspace';
 import { Jobs } from './jobs';
 import { Locks } from './locks';
 import { Results } from './results';
 import { detectProject, runtimeInfo } from './core/developer';
 import { Checkpoints, applyHunks } from './core/checkpoints';
+import { AuthorizedServers } from './core/local-server';
 import {
   ProjectMemory,
   memoryPatch,
@@ -66,9 +67,23 @@ export class Registry {
   private operations = new Map<string, Operation>();
   private results: Results;
   private checkpoints: Checkpoints;
+  private authorizedServers = new AuthorizedServers();
+  /** Local editor actions only; the remote registry never grants network targets. */
+  authorizeServer(agent: Agent, pid: number, port: number, protocol: 'http' | 'https') {
+    return this.authorizedServers.authorize(agent.id, pid, port, protocol, () =>
+      this.host.active(agent),
+    );
+  }
+  listAuthorizedServers(agent: Agent) {
+    return this.authorizedServers.list(agent.id);
+  }
+  revokeServer(agent: Agent, id: string) {
+    this.authorizedServers.revoke(agent.id, id);
+  }
   private locks = new Locks();
   private repoKey: string;
   clearResults(owner?: string, keepCheckpoints = false) {
+    this.authorizedServers.clear(owner);
     this.results.clear(owner);
     if (!keepCheckpoints) this.checkpoints.clear(owner);
   }
@@ -78,6 +93,7 @@ export class Registry {
       path: f.path,
       beforeHash: f.beforeHash,
       afterHash: f.afterHash,
+      ...(f.kind ? { kind: f.kind } : {}),
     }));
   }
   async prepareCheckpointPreview(agent: Agent, id: string) {
@@ -85,6 +101,8 @@ export class Registry {
     if (!this.host.active(agent) || this.decision(agent, 'checkpoint.restore', op) === 'block')
       throw Error('Checkpoint unavailable');
     const cp = this.checkpoints.get(agent.id, id);
+    if (cp.changes.some((c) => !c.beforeHash || !c.afterHash || c.kind))
+      throw Error('Use checkpoint.restoreChanges');
     return Promise.all(
       cp.changes.map((f) =>
         this.host.workspace.prepareContent(f.path, f.afterHash, () => f.before),
@@ -516,7 +534,7 @@ export class Registry {
           !(await host.approve(agent, 'file.editMany', a, signal))
         )
           throw Error('Permission denied');
-        return this.locks.withMany(keys, async () => {
+        return this.locks.withMany([this.lockKey(w.root), ...keys], async () => {
           const check = async () => {
             signal?.throwIfAborted();
             if (
@@ -562,7 +580,7 @@ export class Registry {
       if (permission === 'block') throw Error('Blocked by local permission policy');
       const keys = await Promise.all(files.map(async (f) => this.lockKey(await w.resolve(f.path))));
       if (new Set(keys).size !== keys.length) throw Error('Duplicate file in batch');
-      return this.locks.withMany(keys, async () => {
+      return this.locks.withMany([this.lockKey(w.root), ...keys], async () => {
         const check = async () => {
           signal?.throwIfAborted();
           if (
@@ -611,6 +629,143 @@ export class Registry {
         ),
       true,
     );
+    const mutationCheck = (agent: Agent, operation: string, signal?: AbortSignal) => {
+      const op = this.operations.get(operation)!;
+      const decision = this.decision(agent, operation, op);
+      return async (mutations: Mutation[]) => {
+        signal?.throwIfAborted();
+        if (
+          !host.active(agent) ||
+          decision === 'block' ||
+          this.decision(agent, operation, op) !== decision
+        )
+          throw Error('Session or permissions changed; retry');
+        for (const m of mutations) await host.beforeWrite?.(await w.resolve(m.path, true, true));
+      };
+    };
+    add(
+      'file.changeSet',
+      'edit',
+      'Create, patch or delete up to eight text files as a conflict-checked change set. Existing files require SHA-256; create requires absence. Existing parents only. Review by default.',
+      'edit',
+      z
+        .object({
+          files: z
+            .array(
+              z.discriminatedUnion('kind', [
+                z
+                  .object({
+                    kind: z.literal('create'),
+                    path,
+                    content: z
+                      .string()
+                      .max(200000)
+                      .refine((v) => !v.includes('\0'), 'Text only'),
+                  })
+                  .strict(),
+                z
+                  .object({
+                    kind: z.literal('update'),
+                    path,
+                    hash: digest,
+                    patch: z.string().min(1).max(200000),
+                  })
+                  .strict(),
+                z.object({ kind: z.literal('delete'), path, hash: digest }).strict(),
+              ]),
+            )
+            .min(1)
+            .max(8),
+          preview: z.boolean().default(false),
+        })
+        .strict(),
+      async (a, agent, signal) =>
+        this.locks.with(this.lockKey(w.root), async () => {
+          const check = mutationCheck(agent, 'file.changeSet', signal);
+          const mutations: Mutation[] = [];
+          for (const f of a.files) {
+            if (f.kind === 'create') {
+              await w.resolve(f.path, true);
+              mutations.push({ path: f.path, expected: '', result: f.content });
+            } else if (f.kind === 'delete')
+              mutations.push({ path: f.path, expected: f.hash, result: null });
+            else {
+              const prepared = await w.prepareContent(f.path, f.hash, (text) =>
+                applyHunks(text, f.patch),
+              );
+              mutations.push({ path: f.path, expected: f.hash, result: prepared.result });
+            }
+          }
+          return w.applyMutations(
+            mutations,
+            a.preview,
+            () => check(mutations),
+            (items) => this.checkpoints.add(agent.id, items),
+          );
+        }),
+      true,
+    );
+    add(
+      'directory.planDelete',
+      'inspect',
+      'Preview recursive deletion of a directory; returns a bounded text-only manifest and SHA-256. Protected paths, links and oversized trees are rejected.',
+      'read',
+      z.object({ path }).strict(),
+      async (a) => {
+        const plan = await w.planDirectoryDelete(a.path);
+        return {
+          hash: plan.hash,
+          files: plan.mutations.map(({ path, expected, kind }) => ({
+            path,
+            hash: expected,
+            kind: kind ?? 'file',
+          })),
+        };
+      },
+    );
+    add(
+      'directory.delete',
+      'action',
+      'Delete a bounded text-only directory tree using its exact directory.planDelete manifest hash. Rejects protected paths and links; records a checkpoint. Review by default.',
+      'delete',
+      z.object({ path, hash: digest }).strict(),
+      async (a, agent, signal) =>
+        this.locks.with(this.lockKey(w.root), async () => {
+          const check = mutationCheck(agent, 'directory.delete', signal);
+          const plan = await w.planDirectoryDelete(a.path);
+          if (plan.hash !== a.hash) throw Error('Directory changed; preview again');
+          return w.applyMutations(
+            plan.mutations,
+            false,
+            () => check(plan.mutations),
+            (items) => this.checkpoints.add(agent.id, items),
+          );
+        }),
+      true,
+    );
+    add(
+      'checkpoint.restoreChanges',
+      'edit',
+      'Restore a created/deleted file or directory checkpoint or mixed change set. Refuses changed hashes, existing paths or nonempty created directories. Review by default.',
+      'edit',
+      z.object({ id: z.string().uuid() }).strict(),
+      async (a, agent, signal) =>
+        this.locks.with(this.lockKey(w.root), async () => {
+          const check = mutationCheck(agent, 'checkpoint.restoreChanges', signal);
+          const cp = this.checkpoints.get(agent.id, a.id);
+          const mutations: Mutation[] = [...cp.changes].reverse().map((c) => ({
+            path: c.path,
+            expected: c.afterHash,
+            result: c.beforeHash ? c.before : null,
+            kind: c.kind,
+            mode: c.mode,
+          }));
+          const result = await w.applyMutations(mutations, false, () => check(mutations));
+          cp.restored = true;
+          return result;
+        }),
+      true,
+    );
     add(
       'checkpoint.list',
       'inspect',
@@ -627,6 +782,8 @@ export class Registry {
       z.object({ id: z.string().uuid() }).strict(),
       async (a, agent, signal) => {
         const cp = this.checkpoints.get(agent.id, a.id);
+        if (cp.changes.some((c) => !c.beforeHash || !c.afterHash || c.kind))
+          throw Error('Use checkpoint.restoreChanges');
         const result = await batchChange(
           agent,
           signal,
@@ -893,16 +1050,17 @@ export class Registry {
     add(
       'http.request',
       'run',
-      'Send a bounded HTTP request to a verified loopback port (127.0.0.1 or ::1) of your own managed job. No redirects, cookies or arbitrary hosts. Review by default.',
+      'Send a bounded HTTP or TLS-verified HTTPS request to a verified loopback port (127.0.0.1 or ::1) of your own managed job. No redirects, cookies or arbitrary hosts. Review by default.',
       'execute',
       serverTarget
         .extend({
+          protocol: z.enum(['http', 'https']).default('http'),
           method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
           path: z
             .string()
             .min(1)
             .max(2048)
-            .refine((v) => v.startsWith('/') && !v.startsWith('//') && !/[\\r\\n\\x00]/.test(v)),
+            .refine((v) => v.startsWith('/') && !v.startsWith('//') && !/[\r\n\x00]/.test(v)),
           body: z.string().max(64000).optional(),
           contentType: z
             .enum(['application/json', 'text/plain', 'application/x-www-form-urlencoded'])
@@ -920,6 +1078,39 @@ export class Registry {
           },
           signal,
         ),
+      true,
+    );
+    add(
+      'server.authorizedList',
+      'inspect',
+      'List existing loopback development services explicitly granted to this agent in this workspace.',
+      'read',
+      empty,
+      (_, agent) => this.authorizedServers.list(agent.id),
+    );
+    add(
+      'http.authorizedRequest',
+      'run',
+      'Make a bounded HTTP or TLS-verified HTTPS request to an explicitly authorized existing local service. Never accepts arbitrary hostnames, ports or headers. Review by default.',
+      'execute',
+      z
+        .object({
+          id: z.string().uuid(),
+          method: z.enum(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
+          path: z
+            .string()
+            .min(1)
+            .max(2048)
+            .refine((v) => v.startsWith('/') && !v.startsWith('//') && !/[\r\n\x00]/.test(v)),
+          body: z.string().max(64000).optional(),
+          contentType: z
+            .enum(['application/json', 'text/plain', 'application/x-www-form-urlencoded'])
+            .optional(),
+          timeoutMs: z.number().int().min(500).max(10000).default(5000),
+        })
+        .strict(),
+      (a, agent, signal) =>
+        this.authorizedServers.call(agent.id, a.id, a, () => host.active(agent), signal),
       true,
     );
     add(
@@ -1352,34 +1543,72 @@ export class Registry {
           id === 'file.create' || id === 'directory.create',
           id === 'file.create' && !!(parsed as { parents?: boolean }).parents,
         );
-        value = await this.locks.with(this.lockKey(target), async () => {
-          const a = parsed as { path: string; hash?: string };
-          const versioned =
-            ['file.replace', 'file.replaceMany', 'file.editLines', 'file.append'].includes(id) &&
-            a.hash;
-          const before = versioned
-            ? await this.host.workspace.snapshotText(a.path, a.hash!)
-            : undefined;
-          const result = await execute();
-          if (
-            before &&
-            result &&
-            typeof result === 'object' &&
-            'hash' in result &&
-            typeof result.hash === 'string'
-          ) {
-            const checkpoint = this.checkpoints.add(agent.id, [
-              {
-                path: a.path,
-                before: before.text,
-                beforeHash: before.expected,
-                afterHash: result.hash,
-              },
-            ]);
-            return { ...result, ...(checkpoint ? { checkpoint } : {}) };
-          }
-          return result;
-        });
+        value = await this.locks.withMany(
+          [this.lockKey(this.host.workspace.root), this.lockKey(target)],
+          async () => {
+            const a = parsed as { path: string; hash?: string };
+            const versioned =
+              ['file.replace', 'file.replaceMany', 'file.editLines', 'file.append'].includes(id) &&
+              a.hash;
+            const before = versioned
+              ? await this.host.workspace.snapshotText(a.path, a.hash!)
+              : id === 'file.delete' && a.hash
+                ? await this.host.workspace.snapshotText(a.path, a.hash).catch((error) => {
+                    if (
+                      error instanceof Error &&
+                      /Binary file|Invalid UTF-8 text/.test(error.message)
+                    )
+                      return undefined;
+                    throw error;
+                  })
+                : undefined;
+            const result = await execute();
+            if (result && typeof result === 'object') {
+              const change =
+                id === 'file.create' && 'hash' in result && typeof result.hash === 'string'
+                  ? { path: a.path, before: '', beforeHash: '', afterHash: result.hash }
+                  : id === 'file.delete' && before
+                    ? {
+                        path: a.path,
+                        before: before.text,
+                        beforeHash: before.expected,
+                        afterHash: '',
+                        mode: before.mode,
+                      }
+                    : id === 'directory.create'
+                      ? {
+                          path: a.path,
+                          before: '',
+                          beforeHash: '',
+                          afterHash: 'directory',
+                          kind: 'directory' as const,
+                        }
+                      : undefined;
+              if (change) {
+                const checkpoint = this.checkpoints.add(agent.id, [change]);
+                return { ...result, ...(checkpoint ? { checkpoint } : {}) };
+              }
+            }
+            if (
+              before &&
+              result &&
+              typeof result === 'object' &&
+              'hash' in result &&
+              typeof result.hash === 'string'
+            ) {
+              const checkpoint = this.checkpoints.add(agent.id, [
+                {
+                  path: a.path,
+                  before: before.text,
+                  beforeHash: before.expected,
+                  afterHash: result.hash,
+                },
+              ]);
+              return { ...result, ...(checkpoint ? { checkpoint } : {}) };
+            }
+            return result;
+          },
+        );
       } else value = await execute();
       // Save only after the exact locally approved operation was accepted; the current call retains its original grant identity.
       if (

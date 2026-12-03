@@ -368,7 +368,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.lastPulse = fingerprint;
     void this.view?.webview.postMessage({ type: 'activity', state });
   }
-  async navigate(page: 'Home' | 'Access' | 'Agents' | 'Project') {
+  async navigate(page: 'Home' | 'Access' | 'Agents' | 'Project' | 'Activity') {
     await this.focus();
     void this.view?.webview.postMessage({ type: 'navigate', page });
   }

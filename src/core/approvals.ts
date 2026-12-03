@@ -15,7 +15,8 @@ export function formatApprovalDetail(
   checkpointFiles?: unknown,
 ): string {
   const payload =
-    op === 'checkpoint.restore' && checkpointFiles !== undefined
+    ['checkpoint.restore', 'checkpoint.restoreChanges', 'directory.delete'].includes(op) &&
+    checkpointFiles !== undefined
       ? { ...(args as object), files: checkpointFiles }
       : args;
   let note = '';
@@ -38,9 +39,9 @@ export function formatApprovalDetail(
   ) {
     note =
       '\nCommands and Git hooks run as your OS user and may access files outside the workspace.';
-  } else if (op === 'checkpoint.restore') {
+  } else if (op === 'checkpoint.restore' || op === 'checkpoint.restoreChanges') {
     note = '\nRestore affects only the checkpoint files whose current hashes match.';
-  } else if (op === 'http.request') {
+  } else if (op === 'http.request' || op === 'http.authorizedRequest') {
     note = '\nThe request can affect the verified local service.';
   }
   return (

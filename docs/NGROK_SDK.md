@@ -12,4 +12,10 @@ Keep the existing verified managed CLI as the default. The official JavaScript S
 - Exercise actual connect, cancellation, repeated start/stop, process/extension-host crash, domain conflict, reconnect, revoked credentials and cleanup in isolated CI. Prove listener closure before declaring disconnect successful.
 - Review SDK dependency licenses, native artifact provenance and checksums. Do not modify vendor loaders or copy proprietary code.
 
-No SDK dependency was added in this implementation. Research establishes feasibility, not equivalent reliability. A separate experimental provider requires isolated live credentials, platform verification and a release decision.
+## Experimental backend (opt-in)
+
+The universal VSIX now contains a native SDK adapter, not the native dependency itself. The verified CLI stays the default. Install the official supported package in a trusted directory outside any authorized workspace, for example `npm install --prefix <trusted-directory> --ignore-scripts --save-exact @ngrok/ngrok@1.8.1`. Set the machine-level `devbridge.ngrokSdkPath` to the absolute directory `<trusted-directory>/node_modules/@ngrok/ngrok`. It is a trusted executable-code location, equivalent to choosing an external CLI; never point it at an agent-writable or untrusted package. The adapter checks package identity/version and rejects a package inside the current opened roots. The operator is responsible for the package provenance, integrity and all dependencies.
+
+Configure ngrok with a saved SecretStorage authtoken and a stable HTTPS hostname. Native mode starts manually only, uses the exact selected hostname, never automatically takes over a conflicting tunnel and never falls back to the CLI or a temporary URL. Endpoint and MCP probes still run before activation. Disconnect awaits the specific listener close; an unresolved close blocks replacement. Set the SDK path to an empty string to return to the CLI after disconnect. Normal health monitoring still reports failures. Automatic recovery and approved startup are intentionally disabled for the experimental backend.
+
+Unit tests cover the adapter contract and cancellation. Live public endpoint, Electron compatibility, crash recovery and the full platform matrix still require isolated native SDK validation before it can become the default.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import {
   advertisedPorts,
+  AuthorizedServers,
   localHttp,
   ownsListener,
   verifiedListenerAddress,
@@ -50,6 +51,11 @@ test('HTTP request is bounded, loopback-only, has no redirect and hides cookies'
     assert.equal(result.truncated, true);
     assert.equal(result.body.length, 128000);
     assert.equal(result.headers['set-cookie'], undefined);
+    // HTTPS must not silently downgrade to plaintext when a listener does not support TLS.
+    await assert.rejects(
+      localHttp({ port, protocol: 'https', method: 'GET', path: '/', timeoutMs: 1500 }),
+      /Local HTTP request/,
+    );
     assert.equal(
       (await localHttp({ port, method: 'GET', path: '/redirect', timeoutMs: 5000 })).status,
       302,
@@ -107,4 +113,35 @@ test('IPv6 loopback listeners are verified and reachable via verifyServer and re
   } finally {
     await jobs.stopAll();
   }
+});
+
+test('authorized existing services are owner-scoped, pinned to the verified listener and revocable', async () => {
+  let birth = 'start-1';
+  let requested: unknown;
+  const grants = new AuthorizedServers(
+    async (pid, port) => ({ pid, port, birth, host: '127.0.0.1' }),
+    async (input, signal) => {
+      signal?.throwIfAborted();
+      requested = input;
+      return { status: 200, headers: {}, body: 'ok', durationMs: 1, truncated: false };
+    },
+  );
+  const input = { method: 'GET' as const, path: '/', timeoutMs: 1000 };
+  const active = () => true;
+  await assert.rejects(
+    grants.authorize('a', 123, 3000, 'http', () => false),
+    /unavailable/,
+  );
+  const id = await grants.authorize('a', 123, 3000, 'https', active);
+  assert.equal(grants.list('b').length, 0);
+  await assert.rejects(grants.call('b', id, input, active), /unavailable/);
+  assert.equal((await grants.call('a', id, input, active)).status, 200);
+  assert.deepEqual(requested, { ...input, host: '127.0.0.1', port: 3000, protocol: 'https' });
+  birth = 'start-2';
+  await assert.rejects(grants.call('a', id, input, active), /Listener changed/);
+  assert.equal(grants.list('a').length, 0);
+  const second = await grants.authorize('a', 123, 3000, 'http', active);
+  assert.throws(() => grants.revoke('b', second), /unavailable/);
+  grants.clear('a');
+  await assert.rejects(grants.call('a', second, input, active), /unavailable/);
 });

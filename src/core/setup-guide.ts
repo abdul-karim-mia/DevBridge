@@ -48,7 +48,7 @@ export const setupLinkKeys = [
 ] as const;
 export type SetupLink = (typeof setupLinkKeys)[number];
 export type Client = 'chatgpt' | 'claude' | 'gemini' | 'token';
-export type Method = 'cimd' | 'dcr' | 'manual' | 'direct' | 'header' | 'json' | 'bearer' | 'legacy';
+export type Method = 'cimd' | 'dcr' | 'manual' | import('./credential-format').CredentialFormat;
 export function clientLink(profile: Client): SetupLink {
   return profile === 'token'
     ? 'projectGuide'
@@ -69,7 +69,7 @@ export function connectionMethods(profile: Client, oauth: boolean, legacy: boole
   if (profile === 'chatgpt') modes.push('direct');
   else if (profile === 'claude') modes.push('header', 'direct');
   else if (profile === 'token') {
-    modes.push('direct', 'header', 'json', 'bearer');
+    modes.push('direct', 'header', 'json', 'bearer', 'geminiCli', 'vscode', 'cursor', 'claudeCode');
     if (legacy) modes.push('legacy');
   }
   return modes;
@@ -83,6 +83,10 @@ export const methodLabels: Record<Method, string> = {
   json: 'Token · JSON configuration',
   bearer: 'Token · Raw bearer token',
   legacy: 'Token · Legacy SSE',
+  geminiCli: 'Token · Gemini CLI JSON',
+  vscode: 'Token · VS Code MCP JSON',
+  cursor: 'Token · Cursor MCP JSON',
+  claudeCode: 'Token · Claude Code JSON',
 };
 export function methodGuide(profile: Client, method: Method): string {
   const start =
@@ -138,6 +142,18 @@ export function methodGuide(profile: Client, method: Method): string {
     return (
       start +
       ' Paste the private MCP URL (including its credential). Choose No authentication if offered; the URL itself authenticates the request. Do not paste it into a public chat.'
+    );
+  const target = {
+    geminiCli: '~/.gemini/settings.json',
+    vscode: 'user MCP configuration (MCP: Open User Configuration)',
+    cursor: '~/.cursor/mcp.json',
+    claudeCode: 'a private Claude Code MCP configuration (.mcp.json or user config)',
+  } as const;
+  if (method in target)
+    return (
+      'Merge the copied server entry into ' +
+      target[method as keyof typeof target] +
+      '. Keep bearer credentials private; never commit them to Git.'
     );
   if (method === 'json')
     return (

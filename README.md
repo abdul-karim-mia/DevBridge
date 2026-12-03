@@ -133,3 +133,9 @@ Report reproducible problems in [Issues](https://github.com/abdul-karim-mia/DevB
 ## Open source
 
 DevBridge is licensed under the [MIT License](LICENSE). Contributions are welcome! See the [website](https://devbridge-vscode.vercel.app/), [Contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md) and [changelog](CHANGELOG.md). Third-party dependency and icon attribution is in [Third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Advanced local workflow
+
+The right-hand status bar starts/stops DevBridge, and its adjacent Quick Actions menu provides direct access to agent setup, permissions, settings, activity and existing local service authorization. Optional approved startup is disabled by default and only reuses a previously successful, unchanged selection and stable exposure. Client-specific token configuration exporters support Gemini CLI, VS Code, Cursor and Claude Code. Keep exported credentials private.
+
+Discover `file.changeSet`, `directory.planDelete`, `directory.delete`, `checkpoint.restoreChanges`, `server.authorizedList` and `http.authorizedRequest` for the new bounded workflows. Local HTTPS uses normal certificate verification. Existing service access requires a separate local grant per agent/workspace. See [developer tools](docs/DEVELOPER_TOOLS.md) and [experimental native ngrok SDK](docs/NGROK_SDK.md). The CLI stays the default. Before uninstalling, disconnect and run **DevBridge: Reset Workspace / Prepare for Uninstall** in each workspace whose saved state you want to clear.

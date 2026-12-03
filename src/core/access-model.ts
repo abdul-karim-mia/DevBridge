@@ -178,8 +178,18 @@ export const operationDependencies: Record<string, string[]> = {
   'file.editMany': ['file.replaceMany'],
   'file.editLines': ['file.replaceMany'],
   'file.patch': ['file.replaceMany'],
+  'file.changeSet': ['file.replaceMany', 'file.create', 'file.delete'],
+  'directory.delete': ['directory.planDelete', 'file.delete'],
+  'checkpoint.restoreChanges': [
+    'file.replaceMany',
+    'file.create',
+    'file.delete',
+    'directory.create',
+    'directory.delete',
+  ],
   'checkpoint.restore': ['file.replaceMany'],
   'server.stop': ['job.stop'],
+  'http.authorizedRequest': ['http.request', 'server.authorizedList'],
 };
 /** A compound operation cannot weaken its underlying operation's policy. */
 export function withDependencies(

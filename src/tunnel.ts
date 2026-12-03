@@ -9,6 +9,7 @@ import {
 } from './core/tunnel-ownership';
 import { providerFailure } from './provider-errors';
 import { ngrokEnvironment } from './credentials';
+import { NativeNgrok } from './core/native-ngrok';
 export type Provider =
   'Localhost' | 'Cloudflare Quick Tunnel' | 'ngrok' | 'Cloudflare Named Tunnel';
 /** Extract the endpoint from recognized provider startup output. */
@@ -43,6 +44,8 @@ type TunnelOptions = {
   ngrok: string;
   ngrokToken?: string;
   ngrokConfig?: string;
+  ngrokSdkPath?: string;
+  workspaceRoots?: string[];
   domain?: string;
   named?: string;
   protocol?: 'auto' | 'http2' | 'quic';
@@ -63,6 +66,7 @@ export class Tunnel {
   private running?: Running;
   private stopping?: Promise<void>;
   private starting = false;
+  private native = new NativeNgrok();
   constructor(private launchChild: typeof spawn = spawn) {}
   async start(
     provider: Provider,
@@ -90,6 +94,17 @@ export class Tunnel {
     await this.stop();
     signal?.throwIfAborted();
     if (provider === 'Localhost') return 'http://127.0.0.1:' + port + '/mcp';
+    if (provider === 'ngrok' && options.ngrokSdkPath) {
+      options.report?.('Using experimental native ngrok SDK');
+      return this.native.start(
+        options.ngrokSdkPath,
+        options.workspaceRoots || [],
+        port,
+        options.domain || '',
+        options.ngrokToken || '',
+        signal,
+      );
+    }
     const leases =
       provider === 'ngrok' && options.ownershipDirectory
         ? new NgrokLeases(options.ownershipDirectory)
@@ -233,7 +248,7 @@ export class Tunnel {
   stop(): Promise<void> {
     if (this.stopping) return this.stopping;
     const running = this.running;
-    if (!running) return Promise.resolve();
+    if (!running) return this.native.stop();
     running.intentional = true;
     const work = this.stopOwned(running);
     this.stopping = work.finally(() => {

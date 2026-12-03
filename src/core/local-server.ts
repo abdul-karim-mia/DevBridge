@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { request } from 'node:http';
+import { request as requestHttps } from 'node:https';
 import { diagnosticText } from './activity';
 const exec = promisify(execFile);
 const opts = { timeout: 4000, maxBuffer: 512000, windowsHide: true };
@@ -152,6 +154,7 @@ export function windowsDescendants(
 }
 export interface LocalHttpInput {
   port: number;
+  protocol?: 'http' | 'https';
   host?: '127.0.0.1' | '::1';
   method: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   path: string;
@@ -183,13 +186,14 @@ export async function localHttp(input: LocalHttpInput, signal?: AbortSignal) {
       if (err) reject(err);
       else resolve(value!);
     };
-    const req = request(
+    const req = (input.protocol === 'https' ? requestHttps : request)(
       {
         hostname: host,
         port: input.port,
         path: input.path,
         method: input.method,
         agent: false,
+        ...(input.protocol === 'https' ? { rejectUnauthorized: true } : {}),
         headers: {
           Accept: 'application/json, text/plain, */*',
           ...(input.contentType ? { 'Content-Type': input.contentType } : {}),
@@ -241,4 +245,172 @@ export async function localHttp(input: LocalHttpInput, signal?: AbortSignal) {
     }
     req.end(input.body);
   });
+}
+
+type ListenerAddress = '127.0.0.1' | '::1';
+type ExternalListener = { pid: number; port: number; host: ListenerAddress; birth: string };
+/** Exact local process identity, without reading command lines or environment values. */
+async function localProcessBirth(pid: number): Promise<string | undefined> {
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 4294967295 || pid === process.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await exec(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$ErrorActionPreference='Stop'; (Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().Ticks.ToString()`,
+        ],
+        { ...opts, timeout: 15000 },
+      );
+      return /^\d{1,20}$/.test(stdout.trim()) ? stdout.trim() : undefined;
+    }
+    if (process.platform === 'linux' && process.getuid) {
+      const { stat, readFile } = await import('node:fs/promises');
+      const root = '/proc/' + pid;
+      if ((await stat(root)).uid !== process.getuid()) return;
+      const line = await readFile(root + '/stat', 'utf8');
+      const birth = line.slice(line.lastIndexOf(')') + 2).split(/\s+/)[19];
+      return /^\d+$/.test(birth) ? birth : undefined;
+    }
+    if (process.platform === 'darwin' && process.getuid) {
+      const { stdout } = await exec('ps', ['-p', String(pid), '-o', 'uid=', '-o', 'lstart='], opts);
+      const match = stdout.trim().match(/^(\d+)\s+(.+)$/);
+      if (match && Number(match[1]) === process.getuid()) return match[2];
+    }
+  } catch {}
+  return undefined;
+}
+/** Verify every matching loopback listener belongs to the exact PID; never infer ownership from a port alone. */
+export async function externalListener(
+  pid: number,
+  port: number,
+): Promise<ExternalListener | undefined> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+  const birth = await localProcessBirth(pid);
+  if (!birth) return;
+  try {
+    const rows: { host: ListenerAddress; pid: number }[] = [];
+    const add = (address: string, owner: number) => {
+      const v4 = ['127.0.0.1', '0.0.0.0', '*'].some((h) => address === h + ':' + port);
+      const v6 = ['[::1]', '[::]'].some((h) => address === h + ':' + port);
+      if (v4 || v6) rows.push({ host: v6 ? '::1' : '127.0.0.1', pid: owner });
+    };
+    if (process.platform === 'win32') {
+      const { stdout } = await exec('netstat.exe', ['-ano'], { ...opts, timeout: 8000 });
+      for (const line of stdout.split(/\r?\n/)) {
+        const [proto, local, , state, owner] = line.trim().split(/\s+/);
+        if ((proto === 'TCP' || proto === 'TCPv6') && state === 'LISTENING')
+          add(local, Number(owner));
+      }
+    } else if (process.platform === 'linux') {
+      const { stdout } = await exec('ss', ['-H', '-ltnp', 'sport = :' + port], opts);
+      for (const line of stdout.trim().split(/\r?\n/).filter(Boolean)) {
+        const local = line.trim().split(/\s+/)[3];
+        const ids = [...line.matchAll(/pid=(\d+)/g)];
+        if (!ids.length) return;
+        for (const m of ids) add(local, Number(m[1]));
+      }
+    } else if (process.platform === 'darwin') {
+      const { stdout } = await exec(
+        '/usr/sbin/lsof',
+        ['-nP', '-a', '-iTCP:' + port, '-sTCP:LISTEN', '-F', 'pn'],
+        opts,
+      );
+      let owner = 0;
+      for (const line of stdout.split(/\r?\n/)) {
+        if (line.startsWith('p')) owner = Number(line.slice(1));
+        else if (line.startsWith('n')) add(line.slice(1), owner);
+      }
+    } else return;
+    if (!rows.length || rows.some((r) => r.pid !== pid)) return;
+    if (birth !== (await localProcessBirth(pid))) return;
+    return {
+      pid,
+      port,
+      host: rows.some((r) => r.host === '127.0.0.1') ? '127.0.0.1' : '::1',
+      birth,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+type ServiceGrant = ExternalListener & {
+  id: string;
+  owner: string;
+  protocol: 'http' | 'https';
+  controller: AbortController;
+};
+/** Session-local grants created by the editor UI only. No MCP operation may add a grant. */
+export class AuthorizedServers {
+  private grants = new Map<string, ServiceGrant>();
+  constructor(
+    private inspect = externalListener,
+    private request = localHttp,
+  ) {}
+  async authorize(
+    owner: string,
+    pid: number,
+    port: number,
+    protocol: 'http' | 'https',
+    active: () => boolean,
+  ) {
+    if (!active()) throw Error('Agent or workspace unavailable');
+    if (this.grants.size >= 32) throw Error('Maximum 32 local service grants per workspace');
+    const listener = await this.inspect(pid, port);
+    if (!listener || !active()) throw Error('Exact listener ownership could not be verified');
+    if (this.grants.size >= 32) throw Error('Maximum 32 local service grants per workspace');
+    const grant = {
+      ...listener,
+      id: randomUUID(),
+      owner,
+      protocol,
+      controller: new AbortController(),
+    };
+    this.grants.set(grant.id, grant);
+    return grant.id;
+  }
+  list(owner: string) {
+    return [...this.grants.values()]
+      .filter((g) => g.owner === owner)
+      .map(({ id, pid, port, host, protocol }) => ({ id, pid, port, host, protocol }));
+  }
+  revoke(owner: string, id: string) {
+    const grant = this.grants.get(id);
+    if (!grant || grant.owner !== owner) throw Error('Local service grant unavailable');
+    grant.controller.abort();
+    this.grants.delete(id);
+  }
+  clear(owner?: string) {
+    for (const grant of [...this.grants.values()])
+      if (!owner || grant.owner === owner) this.revoke(grant.owner, grant.id);
+  }
+  async call(
+    owner: string,
+    id: string,
+    input: Omit<LocalHttpInput, 'host' | 'port' | 'protocol'>,
+    active: () => boolean,
+    signal?: AbortSignal,
+  ) {
+    const grant = this.grants.get(id);
+    if (!grant || grant.owner !== owner || !active())
+      throw Error('Local service grant unavailable');
+    const combined = signal
+      ? AbortSignal.any([signal, grant.controller.signal])
+      : grant.controller.signal;
+    combined.throwIfAborted();
+    const listener = await this.inspect(grant.pid, grant.port);
+    if (!listener || listener.birth !== grant.birth || listener.host !== grant.host) {
+      if (this.grants.get(id) === grant) this.revoke(owner, id);
+      throw Error('Listener changed; authorize the service again');
+    }
+    if (!active() || this.grants.get(id) !== grant) throw Error('Local service grant unavailable');
+    combined.throwIfAborted();
+    return this.request(
+      { ...input, host: grant.host, port: grant.port, protocol: grant.protocol },
+      combined,
+    );
+  }
 }

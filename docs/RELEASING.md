@@ -21,7 +21,7 @@ Users can verify the download with sha256sum -c SHA256SUMS.txt (Linux), shasum -
 
 GitHub Releases work without Marketplace setup. The Marketplace job is disabled unless the repository variable ENABLE_MARKETPLACE_PUBLISH is true.
 
-Follow Microsoft's [publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing). Register or confirm ownership of the publisher ID in package.json (currently devbridge; do not assume it is available). If changing that ID, note that VS Code treats the new publisher/extension pair as a different extension.
+Follow Microsoft's [publishing guide](https://code.visualstudio.com/api/working-with-extensions/publishing-extension#publish-with-github-actions-and-trusted-publishing). Register or confirm ownership of the publisher ID in package.json (currently akmia51; verify ownership before publishing). If changing that ID, note that VS Code treats the new publisher/extension pair as a different extension.
 
 Create a GitHub environment named marketplace and restrict deployment to trusted version tags. Configure required reviewers where supported. In Marketplace publisher management, configure a Trusted Publishing policy with owner abdul-karim-mia, repository DevBridge, workflow release.yml and environment marketplace. Then set the repository variable ENABLE_MARKETPLACE_PUBLISH to true. The job requests an OIDC identity and publishes the exact verified VSIX; it does not need a stored PAT. GitHub release publication precedes Marketplace publication. A Marketplace failure does not retract the GitHub release.
 

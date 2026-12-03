@@ -93,3 +93,11 @@ Prefer localhost or a trusted named tunnel. Use Observer when no changes are nee
 ## Reporting
 
 Report suspected vulnerabilities privately to the project owner. Include the affected version, reproduction and expected behavior, but do not include real secrets or personal workspace data in reports.
+
+## Extended operations and optional startup
+
+Mixed changes and recursive deletion enforce compound permission dependencies, path checks, expected hashes and bounded preflight. The tree removal plan rejects protected or linked entries and requires a matching manifest; rollback and checkpoints are best effort, not an OS transaction. Checkpoint recovery is owner-scoped and cannot overwrite mismatched current files; binary deletions and implicit parent-directory creation are not fully recoverable.
+
+Existing loopback services require an explicit, locally issued, session-only grant for a specific agent, workspace, listener PID, port and protocol, independent of Turbo. The server identity is reverified on each request; no arbitrary hosts, redirects, cookie forwarding or TLS verification bypass. Revocation cancels in-flight requests where possible. PID/socket races and the behavior of the authorized service remain outside the sandbox boundary.
+
+Approved startup is opt-in and reuses only unchanged authorized roots and a previously successful localhost or stable remote configuration. It never installs provider software or takes over an endpoint unattended. The experimental native ngrok backend loads only an explicitly selected pinned-version package outside the currently opened workspace roots; this is a trusted machine executable-code location, not an integrity attestation. The operator must verify package provenance and keep it outside all agent-writable roots. The verified CLI remains default and native automatic startup/recovery is disabled. Native live provider/platform testing remains separate from unit validation.
