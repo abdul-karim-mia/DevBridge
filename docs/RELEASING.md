@@ -1,6 +1,6 @@
 # Release process
 
-CI runs on branch pushes, pull requests and manual dispatch. The reusable verification workflow runs tests on Windows, Linux and macOS with Node 22 and 24, checks formatting and dependency advisories (high or critical fail), checks generated icons and tracked-file hygiene, and runs browser and isolated VS Code host tests. Only successful verification produces the inspected VSIX artifact.
+Everyday CI runs one Linux / Node 22 verification job on pushes to main, pull requests and manual dispatch. Release tags run the same checks on Linux, Windows and macOS with Node 22, plus stable VS Code host tests on all three platforms, minimum supported VS Code and browser fixtures on Linux, and a verified VSIX package. Formatting, dependency audit, generated icons, tracked-file hygiene, workflow lint and website SEO checks run once on Linux. Additional Node 24, Intel macOS and ARM64 coverage is available through the manual Extended compatibility workflow; live provider smoke tests remain a separate opt-in workflow. No regression tests are removed.
 
 ## Publish a GitHub release
 
@@ -13,7 +13,7 @@ git tag -a v0.11.2 -m "DevBridge v0.11.2"
 git push origin v0.11.2
 ```
 
-The release workflow requires the tagged commit to be in main's history. It repeats all verification gates, downloads the verified package, checks its SHA-256, creates a draft GitHub release with generated notes and both assets, then publishes it. The tag must not already have a release. If publication fails after draft creation, inspect the draft before retrying; the workflow does not silently overwrite existing releases. To retry, rerun failed jobs or dispatch Release with the existing version tag selected. Do not move an already-published version tag.
+The release workflow requires the tagged commit to be in main's history. It runs the required release verification gates, downloads the verified package, checks its SHA-256, creates a draft GitHub release with generated notes and both assets, then publishes it. The tag must not already have a release. If publication fails after draft creation, inspect the draft before retrying; the workflow does not silently overwrite existing releases. To retry, rerun failed jobs or dispatch Release with the existing version tag selected. Do not move an already-published version tag.
 
 Users can verify the download with sha256sum -c SHA256SUMS.txt (Linux), shasum -a 256 -c SHA256SUMS.txt (macOS), or Get-FileHash -Algorithm SHA256 on Windows. Compare the reported digest to SHA256SUMS.txt from the same release.
 

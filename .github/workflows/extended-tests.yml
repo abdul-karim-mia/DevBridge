@@ -1,0 +1,50 @@
+name: Extended compatibility
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compatibility:
+    name: Compatibility (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 24 }
+          - { os: windows-latest, node: 24 }
+          - { os: macos-15, node: 24 }
+          - { os: macos-15-intel, node: 22 }
+          - { os: macos-15-intel, node: 24 }
+          - { os: ubuntu-24.04-arm, node: 22 }
+          - { os: ubuntu-24.04-arm, node: 24 }
+          - { os: windows-11-arm, node: 22 }
+          - { os: windows-11-arm, node: 24 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - name: Intel macOS host (minimum supported version)
+        if: matrix.os == 'macos-15-intel' && matrix.node == 22
+        env:
+          VSCODE_TEST_VERSION: '1.96.2'
+        run: node tests/run-host.cjs
+      - name: Intel macOS host (stable)
+        if: matrix.os == 'macos-15-intel' && matrix.node == 22
+        run: node tests/run-host.cjs

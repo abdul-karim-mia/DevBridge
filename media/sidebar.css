@@ -1703,3 +1703,34 @@ details.access-limits[open] > summary::after {
     transition: none;
   }
 }
+
+/* The official bridge mark reflects activity without moving the header layout. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .brand[data-activity='connecting'] .glyph svg {
+    animation: bridge-connect 1.4s ease-in-out infinite;
+  }
+  .brand[data-activity='working'] .glyph svg {
+    animation: bridge-work 1.8s ease-in-out infinite;
+  }
+  .brand[data-activity='background'] .glyph svg {
+    animation: bridge-connect 3s ease-in-out infinite;
+  }
+  @keyframes bridge-connect {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+  @keyframes bridge-work {
+    0%,
+    100% {
+      transform: scale(1);
+    }
+    50% {
+      transform: scale(1.09);
+    }
+  }
+}

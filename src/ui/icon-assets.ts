@@ -197,5 +197,11 @@ export const assets:Record<string,{body:string;width:number;height:number;brand:
     "width": 256,
     "height": 117,
     "brand": true
+  },
+  "devbridge": {
+    "body": "<g fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.7\" stroke-linecap=\"round\"><path d=\"M3 18V8m18 10V8M3 12h18M7 12V8a5 5 0 0 1 10 0v4M7 12v6m10-6v6\"/></g>",
+    "width": 24,
+    "height": 24,
+    "brand": false
   }
 };

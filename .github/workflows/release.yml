@@ -42,6 +42,8 @@ jobs:
   verify:
     needs: validate
     uses: ./.github/workflows/verify.yml
+    with:
+      release_build: true
 
   release:
     name: Publish verified GitHub release

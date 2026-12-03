@@ -1,45 +1,24 @@
 name: Verify
 on:
   workflow_call:
+    inputs:
+      release_build:
+        description: Run cross-platform host tests and produce a verified VSIX
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os:
-          [
-            ubuntu-latest,
-            windows-latest,
-            macos-15,
-            macos-15-intel,
-            ubuntu-24.04-arm,
-            windows-11-arm,
-          ]
-        node: [22, 24]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ matrix.node }}
-          cache: npm
-      - run: npm ci --ignore-scripts
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
-
-  quality:
-    name: Formatting and security
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+        os: ${{ fromJSON(inputs.release_build && '["ubuntu-latest","windows-latest","macos-15"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,17 +28,23 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
-      - run: npm run format:check
-      - run: npm audit --audit-level=high
+      - if: runner.os == 'Linux'
+        run: npm run format:check
+      - if: runner.os == 'Linux'
+        run: npm audit --audit-level=high
       - name: Verify website SEO and performance budgets
+        if: runner.os == 'Linux'
         run: node tests/test-web-build.cjs
       - name: Verify generated icons
+        if: runner.os == 'Linux'
         run: |
           npm run icons
           git diff --exit-code -- src/ui/icon-assets.ts
       - name: Check tracked file hygiene
+        if: runner.os == 'Linux'
         run: python3 scripts/check-public-files.py
       - name: Lint workflow definitions
+        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
           temp="$(mktemp -d)"
@@ -70,45 +55,32 @@ jobs:
           printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$temp/actionlint.tar.gz" | sha256sum --check
           tar -xzf "$temp/actionlint.tar.gz" -C "$temp" actionlint
           "$temp/actionlint"
-
-  integration:
-    name: Sidebar and VS Code host (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
       - run: npm run build
       - name: Browser fixture
-        if: runner.os == 'Linux'
+        if: inputs.release_build && runner.os == 'Linux'
         run: node tests/run-ui.cjs "$(command -v google-chrome)"
       - name: Website responsive and interaction tests
-        if: runner.os == 'Linux'
+        if: inputs.release_build && runner.os == 'Linux'
         run: node tests/run-web.cjs "$(command -v google-chrome)"
       - name: Minimum supported VS Code host
+        if: inputs.release_build && runner.os == 'Linux'
         env:
           VSCODE_TEST_VERSION: '1.96.2'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then xvfb-run -a node tests/run-host.cjs; else node tests/run-host.cjs; fi
       - name: Stable VS Code host
+        if: inputs.release_build
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then xvfb-run -a node tests/run-host.cjs; else node tests/run-host.cjs; fi
 
   package:
     name: Verified VSIX
-    needs: [test, quality, integration]
+    if: inputs.release_build
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

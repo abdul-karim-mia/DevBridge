@@ -181,8 +181,18 @@ function overview(allowArrivals = false) {
   const page = keyed(el('div', 'page'), 'control-center');
   page.dataset.page = selected;
   const header = keyed(el('header', 'top'), 'top');
-  const brand = el('div', 'brand');
-  brand.append(glyph('plug'), el('strong', '', 'DevBridge'));
+  const brand = keyed(el('div', 'brand'), 'brand');
+  // Presentation only; keep the same icon mounted as live state changes.
+  brand.dataset.activity = state.busy
+    ? 'connecting'
+    : state.status !== 'Online'
+      ? 'idle'
+      : state.activeRequests > 0
+        ? 'working'
+        : state.jobs > 0 || state.queuedRequests > 0
+          ? 'background'
+          : 'idle';
+  brand.append(glyph('devbridge'), el('strong', '', 'DevBridge'));
   header.append(
     brand,
     pill(
