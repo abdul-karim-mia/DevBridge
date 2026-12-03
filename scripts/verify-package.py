@@ -31,6 +31,10 @@ allowed = required | {
     "extension/SUPPORT.md", "extension/dist/extension.cjs.LEGAL.txt",
     "extension/docs/ARCHITECTURE.md", "extension/docs/RELEASING.md",
     "extension/docs/DEVELOPER_TOOLS.md", "extension/docs/NGROK_SDK.md",
+    "extension/docs/GETTING_STARTED.md", "extension/docs/CONNECTION_GUIDE.md",
+    "extension/docs/PERMISSIONS.md", "extension/docs/ACTIVITY.md",
+    "extension/docs/BROWSER_USE.md", "extension/docs/COMPUTER_USE.md",
+    "extension/docs/automation-integration.md",
 }
 with ZipFile(asset) as archive:
     names = archive.namelist()

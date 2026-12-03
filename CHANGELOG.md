@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.4 - Streamlined CI and animated branding
+
+- Use the official DevBridge bridge mark in the control center with subtle activity-aware motion and reduced-motion support.
+- Consolidate routine CI into one Linux job, retain cross-platform release verification and move extended compatibility to manual dispatch.
+- Update the strict VSIX allowlist for the new documentation; retain archive integrity, manifest identity and checksum checks.
+
 ## 0.11.3 - Release validation fixes
 
 - Normalize source, test and website formatting.
