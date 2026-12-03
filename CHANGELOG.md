@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3 - Remember remote connection approval
+
+- Remember explicit remote-access consent for the exact provider configuration and resolved workspace roots, with an opt-out checkbox and a Settings reset.
+- Reuse the approved scope on manual reconnect and editor restart; request fresh approval for changed exposure. Preserve workspace grants and independent security reviews.
+
 ## 0.10.2 - One-click gateway control
 
 - Show a right-aligned status-bar control at editor startup without automatically connecting.

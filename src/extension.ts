@@ -77,7 +77,13 @@ import {
   type OAuthState,
 } from './core/oauth';
 import { OAuthVault } from './core/oauth-vault';
-import { RecoveryBudget, RecoveryPlan, sameSet } from './core/recovery';
+import {
+  RecoveryBudget,
+  RecoveryPlan,
+  sameSet,
+  remoteConsentKey,
+  hasRemoteConsent,
+} from './core/recovery';
 import { Provider, Tunnel } from './tunnel';
 import {
   executableAvailable,
@@ -1151,6 +1157,12 @@ class Controller {
           when: { key: 'executionEnvironment', values: ['project'] },
         },
         {
+          key: 'forgetRemoteConsent',
+          label: 'Forget remembered remote-access approval',
+          kind: 'checkbox',
+          description: 'Ask again before the next remote connection. Does not revoke agent credentials or disconnect the current gateway.',
+        },
+        {
           key: 'persistAudit',
           label: 'Persist metadata-only audit',
           kind: 'checkbox',
@@ -1173,6 +1185,7 @@ class Controller {
         },
       ],
       initial: {
+        forgetRemoteConsent: false,
         autoReconnect: config.get('autoReconnect', false),
         sessionHours: config.get('sessionHours', 8),
         maxOutputChars: config.get('maxOutputChars', 12000),
@@ -1209,7 +1222,13 @@ class Controller {
     await config.update('persistAudit', result.persistAudit, vscode.ConfigurationTarget.Global);
     for (const key of ['cloudflaredPath', 'ngrokPath'] as const)
       await config.update(key, result[key], vscode.ConfigurationTarget.Global);
+    if (result.forgetRemoteConsent === true) {
+      await this.context.workspaceState.update('remoteAccessConsent', undefined);
+      this.recoveryPlan = undefined;
+      this.reconnectAbort?.abort();
+    }
     this.notice = 'Settings saved.';
+    this.render();
   }
 
   private async setupWizard() {
@@ -1733,6 +1752,8 @@ class Controller {
     );
     if (!result || this.endpoint || this.busy) return;
     const provider = result.provider as Provider;
+    if (provider !== this.provider || (provider === 'ngrok' && result.ngrokCredential !== 'keep'))
+      await this.context.workspaceState.update('remoteAccessConsent', undefined);
     if (provider === 'ngrok')
       await updateNgrokSecret(
         this.context.secrets,
@@ -1759,7 +1780,7 @@ class Controller {
     if (
       !(await this.sidebar.confirm(
         'Restart gateway?',
-        'Active requests and tracked jobs will stop. Saved credentials remain. You will review workspace selection and remote access again. Temporary endpoints may change.',
+        'Active requests and tracked jobs will stop. Saved credentials remain. Workspace selection and remote access approval are rechecked if required. Temporary endpoints may change.',
         'Restart',
         true,
       ))
@@ -1832,21 +1853,78 @@ class Controller {
         if (!/^[\w.-]+$/.test(named)) throw Error('Invalid tunnel name');
         validateHttps(domain);
       }
+      // Resolve the exact roots before consent; reuse these Workspace instances for registration.
+      const prepared = [];
+      for (const folder of selected) {
+        const workspace = await Workspace.open(folder.uri.fsPath);
+        check();
+        prepared.push({ folder, workspace });
+      }
+      const consentKey = () =>
+        remoteConsentKey(
+          this.remoteConsentConfiguration(),
+          prepared.map(({ workspace }) => rootId(workspace.root)),
+        );
+      const key = consentKey();
+      const verifyScope = () => {
+        check();
+        if (
+          key !== consentKey() ||
+          !selected.every((folder) =>
+            vscode.workspace.workspaceFolders?.some(
+              (current) => current.uri.fsPath === folder.uri.fsPath,
+            ),
+          )
+        )
+          throw Error('Connection configuration or workspace selection changed; connect again');
+      };
       if (
         !recovery &&
         this.provider !== 'Localhost' &&
-        !(await this.sidebar.confirm(
-          'Enable remote access?',
-          'Tool results may be processed by your tunnel provider and the connected AI service. Only authenticated agents can access authorized roots. Connecting with ngrok replaces any previous DevBridge-owned tunnel recorded for this workspace.' +
-            (vscode.workspace.getConfiguration('devbridge').get('autoReconnect', false)
-              ? ' Stable configured tunnels may restart up to three times after unexpected exit, with the same authorized folders.'
-              : ''),
-          'Enable remote access',
-          true,
-        ))
-      )
-        return;
-      check();
+        !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key)
+      ) {
+        const answer = await this.sidebar.ask(
+          {
+            kind: 'confirm',
+            title: 'Enable remote access?',
+            detail:
+              'Provider: ' +
+              this.provider +
+              '\nAuthorized folders:\n' +
+              prepared.map(({ workspace }) => workspace.root).join('\n') +
+              '\n\nOnly authenticated agents can access these roots. Tool results may be processed by the tunnel provider and connected AI service.' +
+              (this.provider === 'ngrok'
+                ? ' Connecting replaces any previous DevBridge-owned tunnel recorded for this workspace.'
+                : '') +
+              (vscode.workspace.getConfiguration('devbridge').get('autoReconnect', false)
+                ? ' Stable configured tunnels may restart up to three times after unexpected exit.'
+                : ''),
+            fields: [
+              {
+                key: 'remember',
+                label: 'Remember this connection configuration',
+                kind: 'checkbox',
+                description:
+                  'Ask again when the provider, security configuration or authorized roots change. Forget this approval in Settings.',
+              },
+            ],
+            initial: { remember: true },
+            submit: 'Enable remote access',
+            cancelLabel: 'Cancel',
+            danger: true,
+          },
+          120000,
+          undefined,
+          attempt.signal,
+        );
+        if (!answer) return;
+        verifyScope();
+        await this.context.workspaceState.update(
+          'remoteAccessConsent',
+          answer.remember === true ? key : undefined,
+        );
+      }
+      verifyScope();
       const config = vscode.workspace.getConfiguration('devbridge');
       const limits =
         profiles[config.get<keyof typeof profiles>('performance', 'Balanced')] || profiles.Balanced;
@@ -1869,8 +1947,7 @@ class Controller {
           !!this.gateway,
       );
       this.router = router;
-      for (const folder of selected) {
-        const workspace = await Workspace.open(folder.uri.fsPath);
+      for (const { folder, workspace } of prepared) {
         check();
         this.registerRoot(router, workspace, folder.name, 'editor');
       }
@@ -2155,6 +2232,28 @@ class Controller {
       this.render();
     }
     return this.endpoint;
+  }
+  /** Only configuration relevant to public exposure is included; no credential values are stored. */
+  private remoteConsentConfiguration() {
+    const config = vscode.workspace.getConfiguration('devbridge');
+    return [
+      this.provider,
+      this.provider === 'ngrok' ? this.context.workspaceState.get('ngrokUrl', '') : '',
+      this.provider === 'Cloudflare Named Tunnel'
+        ? this.context.workspaceState.get('tunnelName', '')
+        : '',
+      this.provider === 'Cloudflare Named Tunnel'
+        ? this.context.workspaceState.get('tunnelUrl', '')
+        : '',
+      this.connectionPreference('transport', 'Automatic'),
+      this.connectionPreference('legacySse', false),
+      this.connectionPreference('cloudflareProtocol', 'auto'),
+      this.connectionPreference('localPort', 0),
+      config.get('autoReconnect', false),
+      this.provider === 'ngrok'
+        ? config.inspect<string>('ngrokPath')?.globalValue || 'ngrok'
+        : config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
+    ];
   }
   private recoverySignature() {
     const c = vscode.workspace.getConfiguration('devbridge');

@@ -91,6 +91,8 @@ Client support depends on the application, plan and version. The OAuth protocol 
 | Project  | Shared project memory, tasks, decisions and handoffs                                                                      |
 | Settings | Configure providers, runtime limits and diagnostic capture                                                                |
 
+**Remote connection approval:** Remote providers ask for consent the first time and whenever the configured exposure or resolved workspace roots change. Keep “Remember this connection configuration” checked for one-click reconnects after editor restart. Uncheck it to approve only the current connection. Use Settings → Forget remembered remote-access approval to ask again; agent credentials and workspace grants are unaffected.
+
 ## Permissions and privacy
 
 **Turbo Mode:** On an individual agent card or its Access page, enable Turbo with local confirmation to allow all current and future operations in its authorized workspaces. Disable Turbo to restore the saved rules. Turbo does not grant additional workspaces, override the global shell policy, remove mandatory standalone-folder reviews, or disable structured-tool path protections. It runs commands with your local OS privileges; enable only for trusted agents.

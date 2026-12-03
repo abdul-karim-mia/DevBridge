@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 export interface RecoveryPlan {
   signature: string;
   endpoint: string;
@@ -30,4 +31,14 @@ export class RecoveryBudget {
 }
 export function sameSet(a: string[], b: string[]) {
   return a.length === b.length && a.every((value) => b.includes(value));
+}
+
+/** Versioned fingerprint of the approved remote exposure; order of workspace selection is irrelevant. */
+export function remoteConsentKey(configuration: readonly unknown[], roots: readonly string[]) {
+  return createHash('sha256')
+    .update(JSON.stringify([1, configuration, [...new Set(roots)].sort()]))
+    .digest('hex');
+}
+export function hasRemoteConsent(saved: unknown, key: string) {
+  return typeof saved === 'string' && /^[a-f0-9]{64}$/.test(saved) && saved === key;
 }

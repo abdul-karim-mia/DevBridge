@@ -15,7 +15,12 @@ import {
   gatewayStatus,
   type GatewayStatusInput,
 } from '../src/core/connection-state';
-import { RecoveryBudget, sameSet } from '../src/core/recovery';
+import {
+  RecoveryBudget,
+  sameSet,
+  remoteConsentKey,
+  hasRemoteConsent,
+} from '../src/core/recovery';
 import { credentialText, rotateDigest } from '../src/core/credential-format';
 import { verifyEndpoint } from '../src/endpoint-check';
 import { globMatcher, RegexSearch } from '../src/safe-search';
@@ -25,6 +30,27 @@ import { Registry } from '../src/registry';
 import { Workspace } from '../src/workspace';
 import { Jobs } from '../src/jobs';
 import { inbound, validateForm } from '../src/ui/protocol';
+test('remembered remote access is exact, order-independent, and fails closed for changed exposure', () => {
+  const config = ['ngrok', 'https://example.test', '', '', 'Automatic', false, 'auto', 0, false, 'ngrok'];
+  const key = remoteConsentKey(config, ['root-a', 'root-b']);
+  assert.equal(hasRemoteConsent(key, remoteConsentKey(config, ['root-b', 'root-a'])), true);
+  for (const roots of [['root-a'], ['root-a', 'root-b', 'root-c'], ['root-c', 'root-b']])
+    assert.equal(hasRemoteConsent(key, remoteConsentKey(config, roots)), false);
+  for (const [index, value] of [
+    [0, 'Cloudflare Quick Tunnel'],
+    [1, 'https://changed.test'],
+    [5, true],
+    [8, true],
+    [9, 'different-ngrok'],
+  ] as const) {
+    const changed = [...config];
+    changed[index] = value;
+    assert.equal(hasRemoteConsent(key, remoteConsentKey(changed, ['root-a', 'root-b'])), false);
+  }
+  for (const invalid of [undefined, null, true, { key }, ''])
+    assert.equal(hasRemoteConsent(invalid, key), false);
+});
+
 test('status bar actions follow the current gateway lifecycle and prioritize cancellation', () => {
   const offline: GatewayStatusInput = {
     phase: 'offline',
