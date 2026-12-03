@@ -47,7 +47,7 @@
           ><a href="download.html">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -80,15 +80,15 @@
           </article>
         </div>
         <p>
-          Default rules apply to new agents. Existing agents retain separate workspace grants. The
+          Default rules apply to new agents (<strong>Observer</strong>, <strong>Developer</strong>,
+          or <strong>Autonomous</strong> presets). Existing agents retain separate workspace grants.
+          Per-agent <strong>Turbo Mode</strong> is an explicit, locally confirmed, reversible
+          overlay that allows eligible operations in authorized workspaces without overriding the
+          global Shell rule, standalone-folder write reviews, or path protections. The
           workspace-wide Shell rule is independent of presets; an Allow override cannot weaken its
-          Ask or Deny setting. Sensitive operations ask by default. A new explicit Allow at the
-          operation, tool or all-tools level can enable unattended execution. Always allow remembers
-          the exact operation for the requesting agent and workspace. Existing permissions do not
-          silently gain privileges. Hard denies and mandatory standalone-folder write reviews still
-          apply. Compound operations follow the strictest underlying permission. Broad unattended
-          access requires a local confirmation. The Shell rule is not an OS sandbox: other
-          authorized executables and project scripts can launch processes.
+          Ask or Deny setting. Sensitive operations ask by default. Always allow remembers the exact
+          operation for the requesting agent and workspace. Compound operations follow the strictest
+          underlying permission. Broad unattended access requires a local confirmation.
         </p>
       </section>
       <section class="section wrap">

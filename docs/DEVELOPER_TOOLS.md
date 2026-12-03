@@ -22,7 +22,7 @@ Node package scripts (including check as a type-check fallback) are detected fro
 4. Use run/http.request with the same job ID and port, method, relative URL path and optional body/content type. This requires local approval by default, unless explicitly allowed in Access or remembered through an eligible approval popup. Use HEAD or GET for a health check.
 5. Use process/server.stop to stop the verified job, or job.stop for normal cancellation.
 
-HTTP is restricted to literal IPv4 loopback, with no redirects, cookies or arbitrary authentication headers. Response bodies are bounded to 128 KB, redacted best-effort and returned via existing result pagination. System utilities must be available; unsupported or ambiguous listeners are rejected. Process ownership is not an OS sandbox or an atomic socket lease. Services that proxy requests and PID/port reuse races remain risks. The first release does not support HTTPS local servers or arbitrary desktop processes.
+HTTP is restricted to literal IPv4 (127.0.0.1) or IPv6 (::1) loopback, with no redirects, cookies or arbitrary authentication headers. Response bodies are bounded to 128 KB, redacted best-effort and returned via existing result pagination. System utilities must be available; unsupported or ambiguous listeners are rejected. Process ownership is not an OS sandbox or an atomic socket lease. Services that proxy requests and PID/port reuse races remain risks. DevBridge does not support HTTPS local servers or arbitrary desktop processes.
 
 ## Versioned editing and checkpoints
 
@@ -36,7 +36,7 @@ Existing file edits continue to require hashes. For file.patch, pass up to eight
 
 The path and SHA-256 are separate fields, so file directives, fuzzy hunks, creation/deletion and newline-change markers are unsupported. Existing trailing-newline state and untouched mixed CRLF/LF lines are preserved. Set preview=true to validate without writes. Eligible approval popups offer **View changes in editor**; each changed file opens a local read-only diff. The preview is not an authorization decision.
 
-Successful existing-file edits return a checkpoint ID where retention permits. inspect/checkpoint.list exposes metadata only; edit/checkpoint.restore asks by default and rechecks every current hash even when explicitly allowed. Restore refuses conflicting human edits and never force-overwrites them. Checkpoints are owner/root scoped, session-local and bounded to 24 records and 16 MB per registry, plus a shared 64 MiB estimated retention limit with result pages. Checkpoint restore approval includes affected file metadata and a local diff preview. Creation/deletion and directory operations are not checkpointed in this version. Multi-file rollback remains best effort, not an atomic filesystem transaction.
+Successful existing-file edits return a checkpoint ID where retention permits. inspect/checkpoint.list exposes metadata only; edit/checkpoint.restore asks by default and rechecks every current hash even when explicitly allowed. Restore refuses conflicting human edits and never force-overwrites them. Checkpoints are owner/root scoped, session-local and bounded to 24 records and 16 MB per registry, plus a shared 64 MiB estimated retention limit with result pages and managed job output buffers. Checkpoint restore approval includes affected file metadata and a local diff preview. Creation/deletion and directory operations are not checkpointed in this version. Multi-file rollback remains best effort, not an atomic filesystem transaction.
 
 ## Project memory
 

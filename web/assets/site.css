@@ -405,20 +405,20 @@ nav a[aria-current='page']::after {
 }
 .demo-tabs {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
   margin: 16px 0;
 }
 .demo-tabs button {
   display: grid;
   justify-items: center;
   gap: 4px;
-  padding: 7px 1px;
+  padding: 6px 1px;
   background: #283534;
   border: 1px solid #41514e;
   border-radius: 4px;
   color: #c1d0c8;
-  font-size: 8px;
+  font-size: 7.5px;
   line-height: 1.15;
   min-width: 0;
 }
@@ -2215,4 +2215,43 @@ html:not(.js) .walk-steps button {
   .walk-gateway-action > span {
     animation: none !important;
   }
+}
+.op-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.op-list code {
+  font-size: 0.78rem;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.spec-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-block: 18px;
+  font-size: 0.92rem;
+}
+.spec-table th,
+.spec-table td {
+  text-align: left;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.spec-table th {
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.spec-table td:first-child {
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
 }

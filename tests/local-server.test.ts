@@ -5,6 +5,7 @@ import {
   advertisedPorts,
   localHttp,
   ownsListener,
+  verifiedListenerAddress,
   windowsDescendants,
 } from '../src/core/local-server';
 import { Jobs } from '../src/jobs';
@@ -69,5 +70,41 @@ test('HTTP request is bounded, loopback-only, has no redirect and hides cookies'
     await assert.rejects(jobs.verifyServer('wrong', 'missing', port), /Unknown job/);
   } finally {
     await new Promise<void>((r) => s.close(() => r()));
+  }
+});
+test('IPv6 loopback listeners are verified and reachable via verifyServer and requestServer', async () => {
+  const probe = createServer((_, res) => res.end('ok'));
+  const ipv6Available = await new Promise<boolean>((resolve) => {
+    probe.once('error', () => resolve(false));
+    probe.listen(0, '::1', () => resolve(true));
+  });
+  await new Promise<void>((r) => probe.close(() => r()));
+  if (!ipv6Available) return;
+  const jobs = new Jobs();
+  try {
+    const script =
+      "const http=require('node:http');const s=http.createServer((req,res)=>res.end('v6:'+req.url));s.listen(0,'::1',()=>{const a=s.address();console.log('http://[::1]:'+a.port);});setInterval(()=>{},1000);";
+    const job = jobs.start('a', process.execPath, ['-e', script], process.cwd(), 15000);
+    let port = 0;
+    for (let i = 0; i < 40 && !port; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const candidate = jobs.servers('a')[0];
+      if (candidate) port = candidate.port;
+    }
+    assert.ok(port > 0);
+    const verified = await jobs.verifyServer('a', job.id, port);
+    assert.equal(verified.address, '::1');
+    assert.equal(jobs.servers('a')[0].address, '::1');
+    const response = await jobs.requestServer(
+      'a',
+      job.id,
+      { port, method: 'GET', path: '/ping', timeoutMs: 5000 },
+      () => {},
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.body, 'v6:/ping');
+    assert.equal(await verifiedListenerAddress(2147483647, port, Date.now()), undefined);
+  } finally {
+    await jobs.stopAll();
   }
 });

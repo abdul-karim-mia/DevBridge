@@ -6,7 +6,12 @@ import { StringDecoder } from 'node:string_decoder';
 import { redactSlice } from './policy';
 import { diagnosticText } from './core/activity';
 import { RetentionBudget } from './core/retention';
-import { advertisedPorts, ownsListener, localHttp, type LocalHttpInput } from './core/local-server';
+import {
+  advertisedPorts,
+  verifiedListenerAddress,
+  localHttp,
+  type LocalHttpInput,
+} from './core/local-server';
 interface Job {
   id: string;
   owner: string;
@@ -15,6 +20,7 @@ interface Job {
   dropped: number;
   streams: Record<'stdout' | 'stderr', { text: string; dropped: number }>;
   ports: Set<number>;
+  verifiedHosts: Map<number, '127.0.0.1' | '::1'>;
   health: Map<number, { status: number; checkedAt: number }>;
   exitCode: number | null;
   state: 'running' | 'stopping' | 'done' | 'failed' | 'cancelled';
@@ -25,6 +31,7 @@ interface Job {
   resource?: string;
   done: Promise<void>;
   stopTask?: Promise<void>;
+  releaseRetention?: () => void;
 }
 export function shellInvocation(script: string, preference = 'auto', platform = process.platform) {
   const shell = preference === 'auto' ? (platform === 'win32' ? 'powershell' : 'sh') : preference;
@@ -102,6 +109,8 @@ export class Jobs {
     if (this.jobs.size >= 100) {
       for (const [id, j] of this.jobs) {
         if (j.settled) {
+          j.releaseRetention?.();
+          j.releaseRetention = undefined;
           this.jobs.delete(id);
           break;
         }
@@ -125,6 +134,7 @@ export class Jobs {
       dropped: 0,
       streams: { stdout: { text: '', dropped: 0 }, stderr: { text: '', dropped: 0 } },
       ports: new Set(),
+      verifiedHosts: new Map(),
       health: new Map(),
       exitCode: null,
       state: 'running',
@@ -154,6 +164,7 @@ export class Jobs {
         if (job.ports.size > 16) {
           const oldest = job.ports.values().next().value!;
           job.ports.delete(oldest);
+          job.verifiedHosts.delete(oldest);
           job.health.delete(oldest);
         }
       }
@@ -162,6 +173,7 @@ export class Jobs {
         job.dropped += job.output.length - 100_000;
         job.output = job.output.slice(-100_000);
       }
+      this.syncRetention(job);
     };
     child.stdout?.on('data', (c: Buffer) => append(outDec.write(c), 'stdout'));
     child.stderr?.on('data', (c: Buffer) => append(errDec.write(c)));
@@ -233,6 +245,56 @@ export class Jobs {
       .filter((j) => j.owner === owner)
       .map((j) => ({ id: j.id, state: j.state, exitCode: j.exitCode }));
   }
+  private syncRetention(job: Job) {
+    job.releaseRetention?.();
+    job.releaseRetention = undefined;
+    const chars =
+      job.output.length + job.streams.stdout.text.length + job.streams.stderr.text.length;
+    if (!chars) return;
+    const maxChars = Math.floor(this.retention.limit / 2);
+    if (maxChars <= 0) {
+      this.evictJobOutput(job);
+      return;
+    }
+    if (chars > maxChars) {
+      const cap = Math.max(0, Math.floor(maxChars / 3));
+      if (job.output.length > cap) {
+        job.dropped += job.output.length - cap;
+        job.output = job.output.slice(-cap);
+      }
+      for (const stream of ['stdout', 'stderr'] as const) {
+        const tail = job.streams[stream];
+        if (tail.text.length > cap) {
+          tail.dropped += tail.text.length - cap;
+          tail.text = tail.text.slice(-cap);
+        }
+      }
+    }
+    const boundedChars =
+      job.output.length + job.streams.stdout.text.length + job.streams.stderr.text.length;
+    if (!boundedChars) return;
+    job.releaseRetention = this.retention.reserve(boundedChars * 2, () => {
+      this.evictJobOutput(job);
+    });
+  }
+  private evictJobOutput(job: Job) {
+    job.releaseRetention = undefined;
+    let changed = false;
+    if (job.output.length) {
+      job.dropped += job.output.length;
+      job.output = '';
+      changed = true;
+    }
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const tail = job.streams[stream];
+      if (tail.text.length) {
+        tail.dropped += tail.text.length;
+        tail.text = '';
+        changed = true;
+      }
+    }
+    if (changed) job.revision++;
+  }
   servers(owner: string) {
     return [...this.jobs.values()]
       .filter((j) => j.owner === owner && j.state === 'running' && !j.settled)
@@ -240,7 +302,7 @@ export class Jobs {
         [...j.ports].map((port) => ({
           jobId: j.id,
           port,
-          address: '127.0.0.1',
+          address: j.verifiedHosts.get(port) || '127.0.0.1',
           status: 'candidate' as const,
           ...(j.health.has(port) ? { lastHealth: j.health.get(port) } : {}),
         })),
@@ -251,14 +313,11 @@ export class Jobs {
     if (job.state !== 'running' || job.settled || !job.child.pid || !job.ports.has(port))
       throw Error('No running managed server candidate');
     const pid = job.child.pid;
-    if (
-      !(await ownsListener(pid, port, job.started)) ||
-      job.state !== 'running' ||
-      job.settled ||
-      job.child.pid !== pid
-    )
+    const address = await verifiedListenerAddress(pid, port, job.started);
+    if (!address || job.state !== 'running' || job.settled || job.child.pid !== pid)
       throw Error('Listener ownership could not be verified');
-    return { jobId: id, port, status: 'verified' as const };
+    job.verifiedHosts.set(port, address);
+    return { jobId: id, port, address, status: 'verified' as const };
   }
   async requestServer(
     owner: string,
@@ -267,10 +326,10 @@ export class Jobs {
     check: () => void,
     signal?: AbortSignal,
   ) {
-    await this.verifyServer(owner, id, input.port);
+    const verified = await this.verifyServer(owner, id, input.port);
     check();
     signal?.throwIfAborted();
-    const result = await localHttp(input, signal);
+    const result = await localHttp({ ...input, host: verified.address }, signal);
     const job = this.get(owner, id);
     if (job.state === 'running' && job.ports.has(input.port))
       job.health.set(input.port, { status: result.status, checkedAt: Date.now() });
@@ -355,6 +414,8 @@ export class Jobs {
     const pending = [];
     for (const [id, j] of this.jobs)
       if (j.owner === owner) {
+        j.releaseRetention?.();
+        j.releaseRetention = undefined;
         j.output = '';
         j.streams = { stdout: { text: '', dropped: 0 }, stderr: { text: '', dropped: 0 } };
         pending.push(this.stop(owner, id));

@@ -46,7 +46,7 @@
           ><a href="security.html">Security</a><a href="download.html">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -74,73 +74,131 @@
           <article class="tool-entry" data-tool>
             <span class="tool-index">01</span>
             <div>
-              <h2><code>context</code><span>Workspace context</span></h2>
-              <p>List authorized roots and get workspace information.</p>
-              <code class="operation-examples">workspace.list · workspace.info</code>
+              <h2><code>context</code><span>Workspace &amp; project context</span></h2>
+              <p>List authorized roots, workspace limits, project memory, and revision history.</p>
+              <div class="op-list">
+                <code>workspace.list</code><code>workspace.info</code><code>project.get</code
+                ><code>project.memory</code><code>project.history</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">02</span>
             <div>
-              <h2><code>discover</code><span>Operation discovery</span></h2>
-              <p>Find available operations, permissions and schemas.</p>
-              <code class="operation-examples">Exact operation or multi-schema discovery</code>
+              <h2><code>discover</code><span>Operation &amp; schema discovery</span></h2>
+              <p>
+                Filter permitted operations by query, inspect exact JSON Schemas, or fetch up to six
+                schemas in one call.
+              </p>
+              <div class="op-list">
+                <code>query</code><code>operation</code><code>operations</code><code>offset</code
+                ><code>workspace</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">03</span>
             <div>
-              <h2><code>read</code><span>Read files</span></h2>
-              <p>Read bounded text, metadata, supported media and multiple files.</p>
-              <code class="operation-examples">file.read · file.stat · file.readMany</code>
+              <h2><code>read</code><span>Read files, media &amp; pages</span></h2>
+              <p>
+                Read version-hashed text ranges, up to 8 ranges at once, file metadata, MCP media
+                (up to 4 MB), truncated result pages, or read batches.
+              </p>
+              <div class="op-list">
+                <code>file.read</code><code>file.readMany</code><code>file.stat</code
+                ><code>file.readMedia</code><code>result.read</code><code>read.batch</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">04</span>
             <div>
-              <h2><code>search</code><span>Search code</span></h2>
-              <p>Find file names and text with bounded searches.</p>
-              <code class="operation-examples">file.find · file.search</code>
+              <h2><code>search</code><span>Search files &amp; code</span></h2>
+              <p>
+                Find files by glob/substring and search literal text or worker-isolated regexes
+                respecting nested .gitignore rules.
+              </p>
+              <div class="op-list">
+                <code>file.find</code><code>file.search</code><code>search.batch</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">05</span>
             <div>
-              <h2><code>edit</code><span>Edit files</span></h2>
-              <p>Create, replace, append and preview version-checked multi-file changes.</p>
-              <code class="operation-examples">file.replace · file.editLines · file.editMany</code>
+              <h2><code>edit</code><span>Edit files, checkpoints &amp; memory</span></h2>
+              <p>
+                Create, append, replace, apply strict unified patches, restore checkpoints, and
+                update revisioned project tasks, decisions, and handoffs.
+              </p>
+              <div class="op-list">
+                <code>file.replace</code><code>file.replaceMany</code><code>file.editMany</code
+                ><code>file.editLines</code><code>file.patch</code><code>file.create</code
+                ><code>file.append</code><code>directory.create</code><code>checkpoint.restore</code
+                ><code>project.update</code><code>project.memory.update</code
+                ><code>project.task</code><code>project.decision</code><code>project.archive</code
+                ><code>project.handoff</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">06</span>
             <div>
-              <h2><code>run</code><span>Execute commands</span></h2>
-              <p>Run explicit executables or shell scripts subject to permission policy.</p>
-              <code class="operation-examples">command.run · command.shell</code>
+              <h2><code>run</code><span>Execute commands &amp; local HTTP</span></h2>
+              <p>
+                Run explicit executables, reviewed shell scripts, detected project scripts
+                (test/build/lint/typecheck/dev), and verified loopback HTTP requests.
+              </p>
+              <div class="op-list">
+                <code>command.run</code><code>command.shell</code><code>http.request</code
+                ><code>project.test</code><code>project.build</code><code>project.lint</code
+                ><code>project.typecheck</code><code>project.dev</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">07</span>
             <div>
-              <h2><code>process</code><span>Track jobs</span></h2>
-              <p>Read incremental output, wait and stop tracked jobs.</p>
-              <code class="operation-examples">job.list · job.output · job.stop</code>
+              <h2><code>process</code><span>Manage jobs &amp; local servers</span></h2>
+              <p>
+                List jobs, read combined/stdout/stderr logs, send stdin, stop jobs, and inspect or
+                stop verified localhost (127.0.0.1 / ::1) dev servers.
+              </p>
+              <div class="op-list">
+                <code>job.list</code><code>job.output</code><code>job.input</code
+                ><code>job.stop</code><code>server.list</code><code>server.inspect</code
+                ><code>server.stop</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">08</span>
             <div>
-              <h2><code>inspect</code><span>Inspect project</span></h2>
-              <p>Retrieve Git information and editor diagnostics.</p>
-              <code class="operation-examples">git.status · editor.diagnostics</code>
+              <h2><code>inspect</code><span>Editor, Git &amp; checkpoints</span></h2>
+              <p>
+                Read active editor selection, VS Code diagnostics, symbols, definitions, references,
+                hover info, Git status/branch/show/log/diff, and checkpoints.
+              </p>
+              <div class="op-list">
+                <code>editor.active</code><code>editor.diagnostics</code><code>code.symbols</code
+                ><code>code.definition</code><code>code.references</code><code>code.hover</code
+                ><code>git.status</code><code>git.branch</code><code>git.show</code
+                ><code>git.log</code><code>git.diff</code><code>checkpoint.list</code
+                ><code>inspect.batch</code>
+              </div>
             </div>
           </article>
           <article class="tool-entry" data-tool>
             <span class="tool-index">09</span>
             <div>
-              <h2><code>action</code><span>Approved actions</span></h2>
-              <p>Perform supported destructive and Git operations with policy checks.</p>
-              <code class="operation-examples">git.commit · git.push · file.delete</code>
+              <h2><code>action</code><span>Approved mutations &amp; Git</span></h2>
+              <p>
+                Perform version-checked file deletions, explicit-path Git commits, and upstream
+                pushes with repository locking and local review.
+              </p>
+              <div class="op-list">
+                <code>file.delete</code><code>git.commit</code><code>git.push</code>
+              </div>
             </div>
           </article>
         </div>

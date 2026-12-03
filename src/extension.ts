@@ -58,7 +58,7 @@ import { ActivityManager } from './core/activity';
 import { ProjectMemory } from './core/project-memory';
 import { executionEnvironment, type EnvironmentMode } from './core/environment';
 import { SavedAudit } from './core/saved-audit';
-import { ApprovalManager, type ApprovalDecision } from './core/approvals';
+import { ApprovalManager, formatApprovalDetail, type ApprovalDecision } from './core/approvals';
 import { credentialText, rotateDigest } from './core/credential-format';
 import {
   setupLinks,
@@ -2296,44 +2296,17 @@ class Controller {
       active: (a) => router.isActive(a),
       approve: (a, op, args, signal, rememberable) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;
-        const detail =
-          'Access → ' +
-          a.name +
-          ' → ' +
-          name +
-          ' → ' +
-          (registry.catalog().find((o) => o.id === op)?.tool || 'Tool') +
-          ' → ' +
-          op +
-          '\n' +
-          workspace.root +
-          '\n' +
-          JSON.stringify(
-            op === 'checkpoint.restore'
-              ? {
-                  ...(args as object),
-                  files: registry.checkpointDetails(a, (args as { id: string }).id),
-                }
-              : args,
-            null,
-            2,
-          ) +
-          (op.startsWith('command.') ||
-          op.startsWith('git.') ||
-          [
-            'project.test',
-            'project.build',
-            'project.lint',
-            'project.typecheck',
-            'project.dev',
-            'environment.info',
-          ].includes(op)
-            ? '\nCommands and Git hooks run as your OS user and may access files outside the workspace.'
-            : op === 'checkpoint.restore'
-              ? '\nRestore affects only the checkpoint files whose current hashes match.'
-              : op === 'http.request'
-                ? '\nThe request can affect the verified local service.'
-                : '');
+        const detail = formatApprovalDetail(
+          a.name,
+          name,
+          workspace.root,
+          registry.catalog().find((o) => o.id === op)?.tool || 'Tool',
+          op,
+          args,
+          op === 'checkpoint.restore'
+            ? registry.checkpointDetails(a, (args as { id: string }).id)
+            : undefined,
+        );
         return this.approvals.request(
           { agentId: parent.id, agent: a.name, workspace: name, operation: op, rememberable },
           detail,

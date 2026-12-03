@@ -108,6 +108,7 @@ for (const [i, page] of pages.entries()) {
       '<link rel="canonical" href="' + absolute(page) + '" />',
       tag('og:url', absolute(page), true),
       tag('og:image', origin + '/assets/social.png', true),
+      tag('og:image:type', 'image/png', true),
       tag('og:image:width', '1200', true),
       tag('og:image:height', '630', true),
       tag('og:image:alt', 'DevBridge: Connect AI to VS Code. Keep your rules.', true),
@@ -163,9 +164,27 @@ for (const [i, page] of pages.entries()) {
   html = html.replace('</head>', '  ' + meta.join('\n    ') + '\n  </head>');
   await writeFile(join(out, page + '.html'), html);
 }
+let notFound = await readFile(join(root, '404.html'), 'utf8');
+notFound = notFound
+  .replace(
+    /href="(index|features|tools|guide|security|download)\.html(#[^"]*)?"/g,
+    (_, name, hash = '') => 'href="' + route(name) + hash + '"',
+  )
+  .replace(
+    /(href|src)="assets\/(site\.css|site\.js)"/g,
+    (_, attr, file) => attr + '="/assets/' + assets[file] + '"',
+  )
+  .replace('</head>', '  ' + tag('robots', 'noindex, follow') + '\n  </head>');
+await writeFile(join(out, '404.html'), notFound);
+const lastmod = new Date().toISOString().slice(0, 10);
 const sitemap =
   '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
-  pages.map((page) => '  <url><loc>' + escape(absolute(page)) + '</loc></url>').join('\n') +
+  pages
+    .map(
+      (page) =>
+        '  <url><loc>' + escape(absolute(page)) + '</loc><lastmod>' + lastmod + '</lastmod></url>',
+    )
+    .join('\n') +
   '\n</urlset>\n';
 if (indexable) await writeFile(join(out, 'sitemap.xml'), sitemap);
 await writeFile(

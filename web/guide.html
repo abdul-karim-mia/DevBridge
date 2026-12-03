@@ -46,7 +46,7 @@
           ><a href="security.html">Security</a><a href="download.html">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -1291,6 +1291,64 @@
       <div class="wrap docs-layout docs-tail">
         <div aria-hidden="true"></div>
         <div class="docs-body">
+          <section id="settings-ref">
+            <h2>Runtime &amp; VS Code Settings</h2>
+            <p>
+              Configure runtime bounds, shell selection, and environment isolation in the Control
+              Center Settings view or VS Code Settings (<code>devbridge.*</code>).
+            </p>
+            <table class="spec-table">
+              <thead>
+                <tr>
+                  <th>Setting</th>
+                  <th>Options / Range</th>
+                  <th>Default &amp; Behavior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Performance</td>
+                  <td>Lightweight · Balanced · Performance</td>
+                  <td>Balanced (16 global / 4 per-agent / 32 queue / 4 concurrent jobs)</td>
+                </tr>
+                <tr>
+                  <td>Transport</td>
+                  <td>Automatic · JSON · SSE</td>
+                  <td>Automatic (SSE on streaming providers; JSON on Quick Tunnel)</td>
+                </tr>
+                <tr>
+                  <td>Shell</td>
+                  <td>auto · powershell · pwsh · cmd · sh · bash · zsh · fish</td>
+                  <td>auto (Windows PowerShell on Windows, /bin/sh elsewhere)</td>
+                </tr>
+                <tr>
+                  <td>Execution env</td>
+                  <td>inherited · project · minimal</td>
+                  <td>inherited (Project passes only allowlisted host variable names)</td>
+                </tr>
+                <tr>
+                  <td>Auto-reconnect</td>
+                  <td>true · false</td>
+                  <td>false (up to 3 recovery attempts for stable configured endpoints)</td>
+                </tr>
+                <tr>
+                  <td>Max output chars</td>
+                  <td>1,000 – 100,000</td>
+                  <td>12,000 chars per response (overflow paginates via result.read)</td>
+                </tr>
+                <tr>
+                  <td>Session hours</td>
+                  <td>1 – 168 (or Until revoked)</td>
+                  <td>8 hours default lifetime for new agent credentials</td>
+                </tr>
+                <tr>
+                  <td>Persistent audit</td>
+                  <td>true · false</td>
+                  <td>false (retains up to 1,000 metadata-only records per workspace)</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
           <section id="troubleshoot">
             <h2>Troubleshooting</h2>
             <details>

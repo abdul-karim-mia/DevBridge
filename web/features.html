@@ -46,7 +46,7 @@
           ><a href="security.html">Security</a><a href="download.html">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -63,7 +63,7 @@
       <section class="section wrap">
         <div class="section-head">
           <span class="eyebrow">01 / INTERFACE</span>
-          <h2>Five views. One place.</h2>
+          <h2>Six views. One place.</h2>
         </div>
         <div class="feature-grid">
           <article class="feature">
@@ -78,29 +78,41 @@
             <img class="icon" src="assets/Agents.svg" alt="" width="24" height="24" />
             <h3>Agents</h3>
             <p>
-              Issue scoped credentials. Manage expiration, rotate, pause or revoke existing agents.
+              Issue OAuth 2.1 (CIMD, DCR, manual) or static credentials with custom lifetimes,
+              reversible Turbo Mode, pause, rotation, and revocation.
             </p>
           </article>
           <article class="feature">
             <img class="icon" src="assets/Access.svg" alt="" width="24" height="24" />
             <h3>Access</h3>
             <p>
-              Edit defaults for new agents and the workspace-wide Shell rule; manage individual
-              workspace grants.
+              Configure Observer, Developer, or Autonomous presets, six security limits, per-tool
+              and per-operation rules, and the workspace-wide Shell policy.
             </p>
           </article>
           <article class="feature">
             <img class="icon" src="assets/Activity.svg" alt="" width="24" height="24" />
             <h3>Activity</h3>
             <p>
-              Expand call arguments and responses, inspect stdout and stderr, pause the feed and
-              copy retained details.
+              Expand redacted request/response payloads, follow live stdout/stderr job logs, pause
+              the feed, copy details, and stop running processes.
+            </p>
+          </article>
+          <article class="feature">
+            <img class="icon" src="assets/folder.svg" alt="" width="24" height="24" />
+            <h3>Project</h3>
+            <p>
+              Manage revisioned shared memory, tasks, decisions, archives, and agent handoff notes
+              even while the gateway is offline.
             </p>
           </article>
           <article class="feature">
             <img class="icon" src="assets/Settings.svg" alt="" width="24" height="24" />
             <h3>Settings</h3>
-            <p>Configure providers, transport, runtime limits, diagnostics and recovery options.</p>
+            <p>
+              Configure providers, transport, performance profiles, command environment isolation,
+              persistent metadata audit, workspace reset, and wide editor panel mode.
+            </p>
           </article>
         </div>
       </section>
@@ -112,26 +124,26 @@
         <div class="feature-grid">
           <article class="feature">
             <img class="icon" src="assets/folder.svg" alt="" width="24" height="24" />
-            <h3>Multiple roots</h3>
+            <h3>Multi-root &amp; cross-window IPC</h3>
             <p>
-              Route operations through explicit workspace registrations. Standalone folders have
-              limited editor capabilities.
+              Authorize up to 32 non-overlapping folders or pair up to 4 other VS Code windows via
+              mutual HMAC challenge-response over local sockets.
             </p>
           </article>
           <article class="feature">
             <img class="icon" src="assets/custom.svg" alt="" width="24" height="24" />
-            <h3>Native editing</h3>
+            <h3>Checkpoints &amp; diff previews</h3>
             <p>
-              Version-checked replacements, line edits, previews and bounded multi-file edits with
-              best-effort rollback.
+              Version-hashed edits, strict unified patches, VS Code diff previews, and conflict-safe
+              checkpoint restoration within a shared 64 MiB retention budget.
             </p>
           </article>
           <article class="feature">
             <img class="icon" src="assets/terminal.svg" alt="" width="24" height="24" />
-            <h3>Run and inspect</h3>
+            <h3>Developer intelligence</h3>
             <p>
-              Execute permitted commands, follow logs, wait for completion and stop tracked
-              processes.
+              Detect Node, Rust, Go, Python, Maven, and Gradle scripts; verify local 127.0.0.1 and
+              ::1 server listeners; run bounded local HTTP health checks.
             </p>
           </article>
           <article class="feature">

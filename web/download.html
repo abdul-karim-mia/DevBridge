@@ -47,7 +47,7 @@
           ><a href="download.html" aria-current="page">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -100,6 +100,32 @@
             >
           </div>
         </div>
+        <table class="spec-table">
+          <thead>
+            <tr>
+              <th>Platform</th>
+              <th>Managed cloudflared</th>
+              <th>Managed ngrok</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Windows x64 / ARM64</td>
+              <td>Verified GitHub release (ARM64 falls back to x64 emulation)</td>
+              <td>Official Microsoft Store package via winget</td>
+            </tr>
+            <tr>
+              <td>macOS Intel / Apple Silicon</td>
+              <td>SHA-256 verified release archive</td>
+              <td>Pinned SHA-256 archive + Apple codesign verification</td>
+            </tr>
+            <tr>
+              <td>Linux x64 / ARM64</td>
+              <td>SHA-256 verified release binary</td>
+              <td>Pinned SHA-256 release archive</td>
+            </tr>
+          </tbody>
+        </table>
       </section>
       <section class="section wrap">
         <div class="section-head">

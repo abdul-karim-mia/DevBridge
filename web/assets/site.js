@@ -47,6 +47,15 @@
   nav?.addEventListener('click', (event) => {
     if (event.target.closest('a')) toggleMenu(false);
   });
+  document.addEventListener('pointerdown', (event) => {
+    if (
+      menu?.getAttribute('aria-expanded') === 'true' &&
+      !nav?.contains(event.target) &&
+      !menu.contains(event.target)
+    ) {
+      toggleMenu(false);
+    }
+  });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && menu?.getAttribute('aria-expanded') === 'true') {
       toggleMenu(false);

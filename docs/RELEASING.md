@@ -9,8 +9,8 @@ CI runs on branch pushes, pull requests and manual dispatch. The reusable verifi
 3. Create and push a stable version tag that matches the manifest, for example:
 
 ```sh
-git tag -a v0.9.3 -m "DevBridge v0.9.3"
-git push origin v0.9.3
+git tag -a v0.10.1 -m "DevBridge v0.10.1"
+git push origin v0.10.1
 ```
 
 The release workflow requires the tagged commit to be in main's history. It repeats all verification gates, downloads the verified package, checks its SHA-256, creates a draft GitHub release with generated notes and both assets, then publishes it. The tag must not already have a release. If publication fails after draft creation, inspect the draft before retrying; the workflow does not silently overwrite existing releases. To retry, rerun failed jobs or dispatch Release with the existing version tag selected. Do not move an already-published version tag.

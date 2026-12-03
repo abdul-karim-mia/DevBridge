@@ -1,7 +1,64 @@
 import { randomUUID } from 'node:crypto';
+import * as path from 'node:path';
 export type ApprovalFailure =
   'timeout' | 'cancelled' | 'revoked' | 'busy' | 'unavailable' | 'invalid';
 export type ApprovalDecision = boolean | 'always' | ApprovalFailure;
+const scriptInterpreters =
+  /^(?:node|python|python3|py|ruby|perl|php|lua|deno|bun|wsl|java|dotnet)(?:\.exe|\.cmd|\.bat)?$/i;
+export function formatApprovalDetail(
+  agentName: string,
+  workspaceName: string,
+  workspaceRoot: string,
+  toolName: string,
+  op: string,
+  args: unknown,
+  checkpointFiles?: unknown,
+): string {
+  const payload =
+    op === 'checkpoint.restore' && checkpointFiles !== undefined
+      ? { ...(args as object), files: checkpointFiles }
+      : args;
+  let note = '';
+  if (op === 'command.run') {
+    const exe = path.basename(String((args as { executable?: unknown })?.executable || ''));
+    note = scriptInterpreters.test(exe)
+      ? '\nScript interpreters execute arbitrary code as your OS user and may access files outside the workspace.'
+      : '\nCommands and Git hooks run as your OS user and may access files outside the workspace.';
+  } else if (
+    op.startsWith('command.') ||
+    op.startsWith('git.') ||
+    [
+      'project.test',
+      'project.build',
+      'project.lint',
+      'project.typecheck',
+      'project.dev',
+      'environment.info',
+    ].includes(op)
+  ) {
+    note =
+      '\nCommands and Git hooks run as your OS user and may access files outside the workspace.';
+  } else if (op === 'checkpoint.restore') {
+    note = '\nRestore affects only the checkpoint files whose current hashes match.';
+  } else if (op === 'http.request') {
+    note = '\nThe request can affect the verified local service.';
+  }
+  return (
+    'Access → ' +
+    agentName +
+    ' → ' +
+    workspaceName +
+    ' → ' +
+    toolName +
+    ' → ' +
+    op +
+    '\n' +
+    workspaceRoot +
+    '\n' +
+    JSON.stringify(payload, null, 2) +
+    note
+  );
+}
 export function approvalError(result: ApprovalDecision): Error | undefined {
   if (result === true || result === 'always') return;
   const messages: Record<ApprovalFailure, string> = {

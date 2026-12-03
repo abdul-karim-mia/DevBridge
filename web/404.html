@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      name="description"
+      content="Page not found on DevBridge. Return to the overview, setup guide, MCP tools reference, security model, or release downloads."
+    />
+    <meta name="theme-color" content="#111819" />
+    <title>Page Not Found | DevBridge for VS Code</title>
+    <link rel="icon" type="image/svg+xml" href="assets/mark.svg" />
+    <script>
+      (() => {
+        const r = document.documentElement;
+        r.classList.add('js');
+        let t;
+        try {
+          t = localStorage.getItem('devbridge-site-theme');
+        } catch {}
+        r.dataset.theme =
+          t === 'light' || t === 'dark'
+            ? t
+            : matchMedia('(prefers-color-scheme: light)').matches
+              ? 'light'
+              : 'dark';
+      })();
+    </script>
+    <link rel="stylesheet" href="assets/site.css" />
+    <script src="assets/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="wrap nav-wrap">
+        <a class="brand" href="index.html"
+          ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge<span
+            >.</span
+          ></a
+        ><button class="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false">
+          Menu ☰
+        </button>
+        <nav id="navigation" aria-label="Main navigation">
+          <a href="index.html">Overview</a><a href="features.html">Features</a
+          ><a href="tools.html">Tools</a><a href="guide.html">Setup</a
+          ><a href="security.html">Security</a><a href="download.html">Download</a>
+        </nav>
+        <div class="nav-actions">
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
+          ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
+        </div>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <header class="intro wrap">
+        <span class="eyebrow">404 / NOT FOUND</span>
+        <h1>That route does not exist.</h1>
+        <p class="lead">
+          The page may have moved or the URL may be mistyped. Choose a section below to continue.
+        </p>
+        <div class="actions">
+          <a class="button primary" href="index.html">Back to overview</a
+          ><a class="button secondary" href="guide.html">Setup guide</a
+          ><a class="button secondary" href="tools.html">MCP tools</a>
+        </div>
+      </header>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap footer-grid">
+        <div>
+          <a class="brand" href="index.html"
+            ><img class="icon" src="assets/mark.svg" alt="" width="24" height="24" />DevBridge.</a
+          >
+          <p>Open-source MCP access to your local development workspace.</p>
+          <span class="eyebrow">MIT LICENSE / LOCAL-FIRST</span
+          ><a href="THIRD_PARTY_NOTICES.md">Artwork licenses</a>
+        </div>
+        <div>
+          <h2>Explore</h2>
+          <a href="features.html">Features</a><a href="tools.html">Tools</a
+          ><a href="guide.html">Setup</a><a href="security.html">Security</a
+          ><a href="download.html">Download</a>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <a href="https://github.com/abdul-karim-mia/DevBridge">Source code</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/releases">Releases</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/issues">Report an issue</a
+          ><a href="https://github.com/abdul-karim-mia/DevBridge/blob/main/CONTRIBUTING.md"
+            >Contributing</a
+          >
+        </div>
+      </div>
+      <div class="wrap footer-bottom">
+        <span>DevBridge · Community project</span
+        ><span>Client and provider marks belong to their respective owners.</span>
+      </div>
+    </footer>
+  </body>
+</html>

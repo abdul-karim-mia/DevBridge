@@ -893,7 +893,7 @@ export class Registry {
     add(
       'http.request',
       'run',
-      'Send a bounded HTTP request to a verified port of your own managed job on 127.0.0.1. No redirects, cookies or arbitrary hosts. Review by default.',
+      'Send a bounded HTTP request to a verified loopback port (127.0.0.1 or ::1) of your own managed job. No redirects, cookies or arbitrary hosts. Review by default.',
       'execute',
       serverTarget
         .extend({

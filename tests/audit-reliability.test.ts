@@ -95,3 +95,43 @@ test('bounded execution cancels a running child and limits output', async () => 
   );
   assert.deepEqual(result, { stdout: 'a', stderr: 'b' });
 });
+test('job output buffers account against RetentionBudget and preserve dropped offsets on eviction', async () => {
+  const jobs = new Jobs();
+  try {
+    const job = jobs.start(
+      'a',
+      process.execPath,
+      ['-e', "process.stdout.write('x'.repeat(2000));process.stderr.write('y'.repeat(1000))"],
+      tmpdir(),
+      10000,
+    );
+    await jobs.wait('a', job.id, 10000);
+    assert.equal(jobs.retention.bytes, 12000);
+    const release = jobs.retention.reserve(jobs.retention.limit - 100, () => {});
+    try {
+      assert.equal(jobs.retention.bytes, jobs.retention.limit - 100);
+      const combined = jobs.output('a', job.id);
+      assert.equal(combined.output, '');
+      assert.equal(combined.dropped, 3000);
+      const stdout = jobs.output('a', job.id, 0, 'stdout');
+      assert.equal(stdout.output, '');
+      assert.equal(stdout.dropped, 2000);
+    } finally {
+      release();
+    }
+    assert.equal(jobs.retention.bytes, 0);
+    const second = jobs.start(
+      'a',
+      process.execPath,
+      ['-e', "process.stdout.write('hello')"],
+      tmpdir(),
+      10000,
+    );
+    await jobs.wait('a', second.id, 10000);
+    assert.ok(jobs.retention.bytes > 0);
+    await jobs.stopOwner('a');
+    assert.equal(jobs.retention.bytes, 0);
+  } finally {
+    await jobs.stopAll();
+  }
+});

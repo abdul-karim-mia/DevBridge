@@ -44,7 +44,7 @@
           ><a href="security.html">Security</a><a href="download.html">Download</a>
         </nav>
         <div class="nav-actions">
-          <button class="theme-toggle" type="button" aria-label="Switch color theme">◐</button
+          <button class="theme-toggle" type="button" aria-label="Switch color theme">☼</button
           ><a class="source-link" href="https://github.com/abdul-karim-mia/DevBridge">GitHub ↗</a>
         </div>
       </div>
@@ -93,6 +93,10 @@
                     <img src="assets/Activity.svg" alt="" width="26" height="26" /><span
                       >Activity</span
                     ></button
+                  ><button type="button" data-demo-tab="project" aria-pressed="false">
+                    <img src="assets/folder.svg" alt="" width="26" height="26" /><span
+                      >Project</span
+                    ></button
                   ><button type="button" data-demo-tab="settings" aria-pressed="false">
                     <img src="assets/Settings.svg" alt="" width="26" height="26" /><span
                       >Settings</span
@@ -130,9 +134,9 @@
                         height="26"
                       /><strong>ChatGPT</strong><span class="mini-tag">Ready</span>
                     </div>
-                    <small>Developer · Timed credential</small>
+                    <small>Developer · OAuth · 8 h</small>
                     <div class="mini-rule"><span>Workspace</span><b>sample-project</b></div>
-                    <div class="mini-label">Pause · Rotate · Revoke</div>
+                    <div class="mini-label">Turbo · Pause · Rotate · Revoke</div>
                   </div>
                 </div>
                 <div data-demo-panel="access" hidden>
@@ -167,12 +171,23 @@ Tests completed.
 Exit code: 0</pre>
                   </div>
                 </div>
+                <div data-demo-panel="project" hidden>
+                  <div class="mini-label">SHARED PROJECT MEMORY</div>
+                  <div class="mini-card">
+                    <div class="mini-row">
+                      <strong>Rev 4 · sample-project</strong><span class="mini-tag">Synced</span>
+                    </div>
+                    <small>2 tasks · 1 architecture decision</small>
+                    <div class="mini-rule"><span>Add OAuth tests</span><b>Done</b></div>
+                    <div class="mini-label">Summary · Tasks · Decisions · Handoff</div>
+                  </div>
+                </div>
                 <div data-demo-panel="settings" hidden>
-                  <div class="mini-label">RUNTIME</div>
+                  <div class="mini-label">RUNTIME &amp; ENVIRONMENT</div>
                   <div class="mini-rule"><span>Provider</span><b>ngrok</b></div>
                   <div class="mini-rule"><span>Performance</span><b>Balanced</b></div>
-                  <div class="mini-rule"><span>Detail capture</span><b>Enabled</b></div>
-                  <small>Connection and privacy controls.</small>
+                  <div class="mini-rule"><span>Environment</span><b>Project</b></div>
+                  <div class="mini-rule"><span>Detail capture</span><b>Off</b></div>
                 </div>
               </div>
               <div class="editor-example">
@@ -259,12 +274,12 @@ $ <span class="cursor"></span></pre>
         </div>
         <div class="text-columns">
           <p>
-            <strong>One gateway.</strong> Authorize multiple project roots and supported editor
-            windows.
+            <strong>One gateway.</strong> Authorize up to 32 non-overlapping roots, standalone
+            folders, or paired VS Code windows over private local IPC.
           </p>
           <p>
-            <strong>Not a hosted IDE.</strong> File operations and commands run on your machine. No
-            mandatory DevBridge backend.
+            <strong>Not a hosted IDE.</strong> File operations, checkpoints, and commands run on
+            your machine with zero mandatory DevBridge backend.
           </p>
         </div>
       </section>

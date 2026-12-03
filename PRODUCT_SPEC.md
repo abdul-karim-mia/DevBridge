@@ -5,9 +5,9 @@
 **Status:** Living specification for the initial release and subsequent development
 **Companion:** [Implementation plan](PLAN.md) · [Getting started](README.md) · [Security model](SECURITY.md)
 
-## Current implementation - v0.6.0
+## Current implementation — v0.10.1
 
-The Control Center uses native themed tabbed views for Home, Agents, Access, Activity, Approvals and Settings. Connection stage tracking, health polling, stable-host optional recovery, persisted credential rotation, local structured metadata, live jobs and a bounded local approval queue are implemented. Direct token and header bearer authentication remain; OAuth was removed in v0.5.0. Saved digests and grants survive disconnect/restart. Timed credentials default to eight hours; explicit until-revoked credentials are available. Shell execution follows effective permission rules. No runtime dependencies added; see README and SECURITY for current behavior. Historical sections below describe prior milestones.
+The Control Center uses native themed tabbed views for Home, Agents, Access, Activity, Project and Settings, and can also open in an editor panel. Connection stage tracking, health polling, opt-in stable-host recovery, persisted credential rotation, per-agent Turbo Mode, local structured project memory, developer intelligence, verified loopback HTTP checks, live jobs, shared 64 MiB retention budgeting, and a bounded local approval queue are implemented. OAuth (CIMD, DCR and manual client registration with PKCE, refresh-token rotation and SecretStorage persistence) is supported alongside static bearer headers and opt-in direct URL credentials. Saved digests and grants survive disconnect/restart. Timed credentials default to eight hours; explicit until-revoked credentials are available. Shell execution follows the independent workspace-wide Shell policy. See [README.md](README.md), [SECURITY.md](SECURITY.md) and [docs/DEVELOPER_TOOLS.md](docs/DEVELOPER_TOOLS.md) for current behavior. Historical sections below describe prior milestones.
 
 ## Implementation update — v0.3.0
 
@@ -19,19 +19,19 @@ The screens cover provider and transport settings, group presets, per-operation 
 
 This release supersedes the v0.1.0 single-root transport baseline below. Historical baseline measurements and proposed future requirements remain useful; use the following table and README for current behavior.
 
-| Area | v0.2.0 implementation |
-| --- | --- |
-| Transport | JSON and modern request-scoped Streamable HTTP SSE at /mcp; progress when requested. Opt-in legacy GET /sse + POST /messages using manual bearer credentials. No modern persistent GET stream, resumability, or STDIO. |
-| Automatic selection | Gateway instance health verification followed by an authenticated initialize probe using a temporary agent with no workspace grants. Automatic streaming can fall back to JSON; Quick Tunnel always JSON. |
-| Public tool catalog | Nine tools unchanged; 32 full-editor internal operations including workspace.list. The top-level workspace argument is optional only when one grant is available. |
-| Scheduling | Lightweight 8/2/16/2, Balanced 16/4/32/4, Performance 32/8/64/8 for global active/per-agent active/queue/global jobs. Additional per-agent pending limits and 30-second queue deadline. |
-| Workspace ownership | One owner gateway, multiple explicitly authorized non-overlapping roots; up to 32 roots. Root grants include a registration generation to prevent stale access after remove/re-add. |
-| Agent ownership | Independent per-root rules and overrides, up to 32 agent credentials, pause/resume/revoke, owner+root-scoped jobs/results. |
-| Mutation safety | Per-target asynchronous locks, expected hashes, repository mutation lock and outstanding native Git push exclusion. Serialized local approval dialogs; external process and filesystem races remain outside guaranteed isolation. |
-| Standalone folders | Explicit local authorization, native file/Git/approved command tools, no editor-only operations, mandatory native file-write approval. |
-| Cross-window | Owner window owns gateway/tunnel/scheduler/permissions and native operations. Other trusted VS Code windows on the same machine pair using ephemeral HMAC challenge-response over named pipe/Unix socket; each peer serves only validated editor operations for offered roots. Both windows consent. Up to four joined peers. No automatic root grant. |
-| Lifecycle | Cancellable startup, generation/identity guards, disconnect removes local sessions and closes gateway/tunnel/IPC. Peer departure removes that peer's roots and invalidates grants. Owner closure stops the whole shared gateway; no daemon/failover. |
-| UI | Authorized root list, manage workspaces, share/join gateway, agent workspace rules, pause/resume, transport status and local activity updates. |
+| Area                | v0.2.0 implementation                                                                                                                                                                                                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Transport           | JSON and modern request-scoped Streamable HTTP SSE at /mcp; progress when requested. Opt-in legacy GET /sse + POST /messages using manual bearer credentials. No modern persistent GET stream, resumability, or STDIO.                                                                                                                                 |
+| Automatic selection | Gateway instance health verification followed by an authenticated initialize probe using a temporary agent with no workspace grants. Automatic streaming can fall back to JSON; Quick Tunnel always JSON.                                                                                                                                              |
+| Public tool catalog | Nine tools unchanged; 32 full-editor internal operations including workspace.list. The top-level workspace argument is optional only when one grant is available.                                                                                                                                                                                      |
+| Scheduling          | Lightweight 8/2/16/2, Balanced 16/4/32/4, Performance 32/8/64/8 for global active/per-agent active/queue/global jobs. Additional per-agent pending limits and 30-second queue deadline.                                                                                                                                                                |
+| Workspace ownership | One owner gateway, multiple explicitly authorized non-overlapping roots; up to 32 roots. Root grants include a registration generation to prevent stale access after remove/re-add.                                                                                                                                                                    |
+| Agent ownership     | Independent per-root rules and overrides, up to 32 agent credentials, pause/resume/revoke, owner+root-scoped jobs/results.                                                                                                                                                                                                                             |
+| Mutation safety     | Per-target asynchronous locks, expected hashes, repository mutation lock and outstanding native Git push exclusion. Serialized local approval dialogs; external process and filesystem races remain outside guaranteed isolation.                                                                                                                      |
+| Standalone folders  | Explicit local authorization, native file/Git/approved command tools, no editor-only operations, mandatory native file-write approval.                                                                                                                                                                                                                 |
+| Cross-window        | Owner window owns gateway/tunnel/scheduler/permissions and native operations. Other trusted VS Code windows on the same machine pair using ephemeral HMAC challenge-response over named pipe/Unix socket; each peer serves only validated editor operations for offered roots. Both windows consent. Up to four joined peers. No automatic root grant. |
+| Lifecycle           | Cancellable startup, generation/identity guards, disconnect removes local sessions and closes gateway/tunnel/IPC. Peer departure removes that peer's roots and invalidates grants. Owner closure stops the whole shared gateway; no daemon/failover.                                                                                                   |
+| UI                  | Authorized root list, manage workspaces, share/join gateway, agent workspace rules, pause/resume, transport status and local activity updates.                                                                                                                                                                                                         |
 
 ### Cross-window trust boundary
 
@@ -40,7 +40,7 @@ The IPC pairing code is local, one-use and expires after three minutes. A mutual
 ### Protocol and workspace routing
 
 ```json
-{"operation":"workspace.list"}
+{ "operation": "workspace.list" }
 ```
 
 A response lists only the authenticated agent's currently authorized roots, with IDs and root kind. The caller then supplies the selected ID at the top level of any workspace-dependent tool request. There is no globally mutable active workspace. If more than one root is authorized, omitting workspace is rejected. Root generations invalidate pending grants after removal and re-registration.
@@ -71,13 +71,13 @@ The reference experience is the existing LocalBridge extension: compact sidebar,
 
 ### 1.2 Users and jobs to be done
 
-| User | Goal | Preferred workflow |
-| --- | --- | --- |
-| Individual developer | Let a remote agent inspect and edit an existing project | Select Developer preset and pair |
-| Privacy-conscious developer | Share only specific source files and safe project information | Observer or customized profile |
-| Power user | Run approved builds, tests, Git actions and iterative debugging | Developer profile with narrowly scoped approvals |
-| Multi-agent developer | Separate coding, review and testing permissions across AI clients | Distinct agent credentials and rules |
-| Extension contributor | Add capabilities without increasing protocol overhead | Typed registry, reusable services and contract tests |
+| User                        | Goal                                                              | Preferred workflow                                   |
+| --------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------- |
+| Individual developer        | Let a remote agent inspect and edit an existing project           | Select Developer preset and pair                     |
+| Privacy-conscious developer | Share only specific source files and safe project information     | Observer or customized profile                       |
+| Power user                  | Run approved builds, tests, Git actions and iterative debugging   | Developer profile with narrowly scoped approvals     |
+| Multi-agent developer       | Separate coding, review and testing permissions across AI clients | Distinct agent credentials and rules                 |
+| Extension contributor       | Add capabilities without increasing protocol overhead             | Typed registry, reusable services and contract tests |
 
 ### 1.3 Scope and non-goals
 
@@ -91,23 +91,23 @@ Non-goals: unrestricted computer surveillance, stealth operation, automatic secr
 
 The following reflects the local source and prior verification of commit `40680ed`, not a fresh security audit.
 
-| Area | Current state | Verification |
-| --- | --- | --- |
-| Extension shell | Native VS Code activity-bar webview, commands, Quick Picks and dialogs | Windows Extension Host smoke test passed |
-| MCP | Official SDK, loopback HTTP, stateless Streamable HTTP JSON, nine public tools | SDK client integration passed |
-| Authentication | Random bearer credentials and direct connection URL tokens; no OAuth | Local protocol tests passed |
-| Authorization | Six permission groups, three presets, per-agent rules and individual overrides | Policy tests passed |
-| Files | Directory listing/create, line read, parallel reads, literal search, exact single/multi-replacements, file deletion | Core tests passed; not comprehensive adversarial coverage |
-| Git | Status, log, explicit-path diff, commit, push | Handlers implemented; mutation E2E not fully verified |
-| Editor | Diagnostics, symbols, definition, references, hover | Implemented; dedicated language-provider E2E outstanding |
-| Jobs | Start, list, output, stop; ownership and best-effort process-tree cancellation | Job ownership and output tested |
-| Context | Shared project notes and paged in-memory results | Result paging tested |
-| Localhost | Dynamic or configured port | SDK and Extension Host tests passed |
-| Cloudflare binary | Official release download and SHA-256 verification | Windows download succeeded |
-| Quick Tunnel | Adapter, readiness and health checks | Live test failed; final provisioning attempt returned HTTP 429 |
-| Named Tunnel / ngrok | Adapters implemented | Live tests outstanding |
-| Packaging | Bundled VSIX, GitHub Actions matrix | Local VSIX built; remote CI not demonstrated |
-| Public AI clients | Connection URL and manual token interfaces | No hosted ChatGPT/Claude/Gemini compatibility claim |
+| Area                 | Current state                                                                                                       | Verification                                                   |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Extension shell      | Native VS Code activity-bar webview, commands, Quick Picks and dialogs                                              | Windows Extension Host smoke test passed                       |
+| MCP                  | Official SDK, loopback HTTP, stateless Streamable HTTP JSON, nine public tools                                      | SDK client integration passed                                  |
+| Authentication       | Random bearer credentials and direct connection URL tokens; no OAuth                                                | Local protocol tests passed                                    |
+| Authorization        | Six permission groups, three presets, per-agent rules and individual overrides                                      | Policy tests passed                                            |
+| Files                | Directory listing/create, line read, parallel reads, literal search, exact single/multi-replacements, file deletion | Core tests passed; not comprehensive adversarial coverage      |
+| Git                  | Status, log, explicit-path diff, commit, push                                                                       | Handlers implemented; mutation E2E not fully verified          |
+| Editor               | Diagnostics, symbols, definition, references, hover                                                                 | Implemented; dedicated language-provider E2E outstanding       |
+| Jobs                 | Start, list, output, stop; ownership and best-effort process-tree cancellation                                      | Job ownership and output tested                                |
+| Context              | Shared project notes and paged in-memory results                                                                    | Result paging tested                                           |
+| Localhost            | Dynamic or configured port                                                                                          | SDK and Extension Host tests passed                            |
+| Cloudflare binary    | Official release download and SHA-256 verification                                                                  | Windows download succeeded                                     |
+| Quick Tunnel         | Adapter, readiness and health checks                                                                                | Live test failed; final provisioning attempt returned HTTP 429 |
+| Named Tunnel / ngrok | Adapters implemented                                                                                                | Live tests outstanding                                         |
+| Packaging            | Bundled VSIX, GitHub Actions matrix                                                                                 | Local VSIX built; remote CI not demonstrated                   |
+| Public AI clients    | Connection URL and manual token interfaces                                                                          | No hosted ChatGPT/Claude/Gemini compatibility claim            |
 
 Recorded verification: 10 automated tests passed; VS Code 1.148.0 on Windows passed the host smoke test; npm production audit reported zero known vulnerabilities at the time; generated VSIX was 505,001 bytes (493.17 KiB). These are historical observations, not guarantees for future versions.
 
@@ -129,15 +129,15 @@ Recorded verification: 10 automated tests passed; VS Code 1.148.0 on Windows pas
 
 Use VS Code theme tokens, editor fonts, native icons, compact spacing, accessible keyboard navigation, and narrow-view responsive layout. Avoid a heavy SPA dependency. Do not redraw the entire webview for every log event; preserve focus and scroll via small state updates.
 
-| Section | Content |
-| --- | --- |
-| Header | DevBridge icon, name, actual connection status |
-| Summary | Selected workspace, provider, effective new-agent preset, active credentials |
-| Connection | Primary Connect/Copy endpoint/Connect agent actions, endpoint, credential types |
-| Controls | Permissions, Agents, Connection settings, Activity, Project notes |
-| Session control | Pause, Disconnect all, cancel active operation where supported |
-| Recent activity | Short metadata-only events; full audit opens separately |
-| Footer | Local-first privacy summary; link to actual security limitations |
+| Section         | Content                                                                         |
+| --------------- | ------------------------------------------------------------------------------- |
+| Header          | DevBridge icon, name, actual connection status                                  |
+| Summary         | Selected workspace, provider, effective new-agent preset, active credentials    |
+| Connection      | Primary Connect/Copy endpoint/Connect agent actions, endpoint, credential types |
+| Controls        | Permissions, Agents, Connection settings, Activity, Project notes               |
+| Session control | Pause, Disconnect all, cancel active operation where supported                  |
+| Recent activity | Short metadata-only events; full audit opens separately                         |
+| Footer          | Local-first privacy summary; link to actual security limitations                |
 
 Status model (target): Offline, Preparing, Awaiting consent, Connecting, Verifying, Ready, Reconnecting, Paused, Stopping, Error. Credential count is not a live socket-presence indicator; label it accordingly. Errors use actionable guidance and never display tokens.
 
@@ -185,35 +185,35 @@ The policy and authentication boundary is on the user's machine; the transport i
 
 ### 4.2 Current stack
 
-| Layer | Baseline | Rationale |
-| --- | --- | --- |
-| Extension | TypeScript 5.9.3; VS Code API | Native editor integration, strict types |
-| Runtime | Node.js; extension manifest requires VS Code ^1.96.0 | Existing editor runtime, no extra desktop runtime |
-| MCP | @modelcontextprotocol/sdk 1.32.2 | Standard protocol handling |
-| Auth HTTP | Node.js http, SDK Streamable HTTP transport | Bearer header or exact direct URL token; no web framework or authorization server |
-| Validation | Zod 4.6.7 | Shared runtime validation and JSON Schema |
-| UI | HTML/CSS, native Quick Picks/dialogs | Small bundle, native theme, no React requirement |
-| Bundle | esbuild 0.28.2 | Single compact extension bundle |
-| Tests | Node test runner, tsx, @vscode/test-electron | Fast pure tests and real host checks |
-| Packaging | @vscode/vsce 4.1.1 | Standard VSIX |
-| Storage | Memory, VS Code workspace state | No mandatory DB |
-| Remote | cloudflared, ngrok | Optional external executables |
+| Layer      | Baseline                                             | Rationale                                                                         |
+| ---------- | ---------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Extension  | TypeScript 5.9.3; VS Code API                        | Native editor integration, strict types                                           |
+| Runtime    | Node.js; extension manifest requires VS Code ^1.96.0 | Existing editor runtime, no extra desktop runtime                                 |
+| MCP        | @modelcontextprotocol/sdk 1.32.2                     | Standard protocol handling                                                        |
+| Auth HTTP  | Node.js http, SDK Streamable HTTP transport          | Bearer header or exact direct URL token; no web framework or authorization server |
+| Validation | Zod 4.6.7                                            | Shared runtime validation and JSON Schema                                         |
+| UI         | HTML/CSS, native Quick Picks/dialogs                 | Small bundle, native theme, no React requirement                                  |
+| Bundle     | esbuild 0.28.2                                       | Single compact extension bundle                                                   |
+| Tests      | Node test runner, tsx, @vscode/test-electron         | Fast pure tests and real host checks                                              |
+| Packaging  | @vscode/vsce 4.1.1                                   | Standard VSIX                                                                     |
+| Storage    | Memory, VS Code workspace state                      | No mandatory DB                                                                   |
+| Remote     | cloudflared, ngrok                                   | Optional external executables                                                     |
 
 Versions are the pinned/current local baseline, not a claim that they are the newest available. Keep lockfile reproducible. Any dependency replacement must justify bundle size, security, compatibility and maintenance impact. Do not add Rust, a database, React, Redis or a second server solely for architecture aesthetics.
 
 ### 4.3 Current modules and planned decomposition
 
-| Source | Responsibility |
-| --- | --- |
-| extension.ts | Activation, commands, UI, connection orchestration, VS Code adapters |
-| policy.ts | Rules, presets, token helpers, sensitive-path detection and redaction |
-| registry.ts | Operation definitions, validation, authorization routing, catalog |
-| server.ts | HTTP lifecycle, MCP transport, request bounds and public tools |
-| workspace.ts | Path resolution, file reading/searching and mutation |
-| jobs.ts | Owned child processes, output, timeout and cancellation |
-| results.ts | Bounded result handles and paging |
-| tunnel.ts | Provider subprocesses and readiness |
-| installer.ts | Official Cloudflare asset validation and installation |
+| Source       | Responsibility                                                        |
+| ------------ | --------------------------------------------------------------------- |
+| extension.ts | Activation, commands, UI, connection orchestration, VS Code adapters  |
+| policy.ts    | Rules, presets, token helpers, sensitive-path detection and redaction |
+| registry.ts  | Operation definitions, validation, authorization routing, catalog     |
+| server.ts    | HTTP lifecycle, MCP transport, request bounds and public tools        |
+| workspace.ts | Path resolution, file reading/searching and mutation                  |
+| jobs.ts      | Owned child processes, output, timeout and cancellation               |
+| results.ts   | Bounded result handles and paging                                     |
+| tunnel.ts    | Provider subprocesses and readiness                                   |
+| installer.ts | Official Cloudflare asset validation and installation                 |
 
 As complexity increases, split UI rendering, connection state, agent store, approvals, policy, audit, and domain-specific operations into small modules. Keep one composition root. Do not create empty directories or generic abstractions with only speculative future implementations. Domain services should accept explicit dependencies, avoid global mutable state, and remain independently testable without loading the VS Code runtime.
 
@@ -236,14 +236,14 @@ No handler may bypass this pipeline, including nested batch operations, internal
 
 ### 5.1 Providers
 
-| Provider | User setup | Endpoint | Design |
-| --- | --- | --- | --- |
-| Localhost | None | Loopback HTTP | Default, dynamic port or configured fixed port |
-| Cloudflare Quick Tunnel | Official cloudflared; guided install | Temporary HTTPS | Convenience/testing; JSON HTTP, no reliance on SSE |
-| Cloudflare Named Tunnel | User-configured tunnel and DNS | Stable HTTPS | Personal long-lived remote access, preconfigured ingress |
-| ngrok | Official CLI and user account configuration | Provider-assigned/configured HTTPS | Alternative stable remote transport |
-| Custom (planned) | User-provided trusted HTTPS forwarding | Configured HTTPS | Explicit validation, no executable auto-run from remote inputs |
-| User-hosted relay (optional future) | User deploys Worker and Durable Object or other relay | Stable relay URL | Outbound device connection; quotas and threat model assessed first |
+| Provider                            | User setup                                            | Endpoint                           | Design                                                             |
+| ----------------------------------- | ----------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------ |
+| Localhost                           | None                                                  | Loopback HTTP                      | Default, dynamic port or configured fixed port                     |
+| Cloudflare Quick Tunnel             | Official cloudflared; guided install                  | Temporary HTTPS                    | Convenience/testing; JSON HTTP, no reliance on SSE                 |
+| Cloudflare Named Tunnel             | User-configured tunnel and DNS                        | Stable HTTPS                       | Personal long-lived remote access, preconfigured ingress           |
+| ngrok                               | Official CLI and user account configuration           | Provider-assigned/configured HTTPS | Alternative stable remote transport                                |
+| Custom (planned)                    | User-provided trusted HTTPS forwarding                | Configured HTTPS                   | Explicit validation, no executable auto-run from remote inputs     |
+| User-hosted relay (optional future) | User deploys Worker and Durable Object or other relay | Stable relay URL                   | Outbound device connection; quotas and threat model assessed first |
 
 Direct tunnel is preferred over an obligatory central relay. Free plans and provider capabilities may change; verify official docs and quotas at implementation/release time. No free/unlimited SLA is promised.
 
@@ -265,100 +265,100 @@ Target: keep the two-channel model simple and auditable. Validate exact routes, 
 
 Effective decision is the most restrictive enforced boundary: workspace/global prohibition, group block, per-operation override, then mandatory approval. Current groups: read, edit, delete, execute, gitWrite, external. The current Autonomous preset records gitWrite=allow, but mandatory approval makes actual Git commit behavior Ask; rename or differentiate this preset rather than implying unrestricted autonomy.
 
-| Effective access | Observer | Developer | Autonomous (current) |
-| --- | --- | --- | --- |
-| Native reads | Allow | Allow | Allow |
-| Scoped edits | Block | Allow | Allow |
-| Delete | Block | Ask | Ask |
-| Arbitrary command | Block | Ask | Ask |
-| Git commit | Block | Ask | Ask |
-| External actions | Block | Ask | Ask |
+| Effective access  | Observer | Developer | Autonomous (current) |
+| ----------------- | -------- | --------- | -------------------- |
+| Native reads      | Allow    | Allow     | Allow                |
+| Scoped edits      | Block    | Allow     | Allow                |
+| Delete            | Block    | Ask       | Ask                  |
+| Arbitrary command | Block    | Ask       | Ask                  |
+| Git commit        | Block    | Ask       | Ask                  |
+| External actions  | Block    | Ask       | Ask                  |
 
 Future permission model separates workspace roots, operation groups, individual operations, paths, command patterns, network destinations, data sensitivity, approval lifetime and resource budgets. Hard blocks cannot be weakened by an operation override. A group Ask should be tighten-only by default unless the user explicitly configures a narrower Allow and the operation supports it. Agent-supplied labels or instructions never change policy.
 
 ### 6.2 Threat model and mitigations
 
-| Threat | Required mitigation |
-| --- | --- |
-| Unauthenticated endpoint access | Every tool request requires current credential; no public tool listing leakage |
-| OAuth malicious registration / callback | Not applicable; OAuth routes are not implemented |
-| Direct URL or bearer token theft | Short expiry, local ephemeral digests, revocation, pause, no-store/no-referrer responses, redacted diagnostics; URL mode carries an explicit logging warning |
-| Path traversal or filesystem alias escape | Canonical roots, segment validation, linked-file/reparse handling, handle-based checks where available, fail closed |
-| Race with another editor/process | Version hashes, dirty-editor checks, serialized target writes, atomic replacement, conflict reporting |
-| Secret disclosure in normal files/output | Block sensitive locations, content filtering, explicit sensitive scopes, safe output limits; no promise of perfect redaction |
-| Shell or Git bypass | Explicit unsafe-execution consent; scoped structured native operations; actual OS isolation before claiming restricted shell |
-| Malicious repo configuration | Guard Git external diff/textconv, fsmonitor, hooks, filters, credentials, worktrees and parent repo resolution; test each path |
-| Cross-agent leakage | Session-scoped jobs, result handles, approvals and permission versions; revoke/clear on change |
-| Prompt injection in files or tool output | Treat workspace content as untrusted data; policy enforced independently of model instructions |
-| Resource exhaustion | Size caps, per-agent/global rate limits, bounded concurrency, queue timeouts, cleanup and cancellation |
-| Tunnel misrouting | Instance-specific health proof, HTTPS validation, stale generation rejection |
-| Supply chain | Pinned lockfile, verified third-party binary sources, audit, review, signed distribution |
-| Webview injection | Nonce CSP, escaped content, strict message validation, no arbitrary remote scripts |
-| Unsafe settings from workspace | Trust review, machine-scoped binary path settings, no silent override from project configuration |
+| Threat                                    | Required mitigation                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unauthenticated endpoint access           | Every tool request requires current credential; no public tool listing leakage                                                                               |
+| OAuth malicious registration / callback   | Not applicable; OAuth routes are not implemented                                                                                                             |
+| Direct URL or bearer token theft          | Short expiry, local ephemeral digests, revocation, pause, no-store/no-referrer responses, redacted diagnostics; URL mode carries an explicit logging warning |
+| Path traversal or filesystem alias escape | Canonical roots, segment validation, linked-file/reparse handling, handle-based checks where available, fail closed                                          |
+| Race with another editor/process          | Version hashes, dirty-editor checks, serialized target writes, atomic replacement, conflict reporting                                                        |
+| Secret disclosure in normal files/output  | Block sensitive locations, content filtering, explicit sensitive scopes, safe output limits; no promise of perfect redaction                                 |
+| Shell or Git bypass                       | Explicit unsafe-execution consent; scoped structured native operations; actual OS isolation before claiming restricted shell                                 |
+| Malicious repo configuration              | Guard Git external diff/textconv, fsmonitor, hooks, filters, credentials, worktrees and parent repo resolution; test each path                               |
+| Cross-agent leakage                       | Session-scoped jobs, result handles, approvals and permission versions; revoke/clear on change                                                               |
+| Prompt injection in files or tool output  | Treat workspace content as untrusted data; policy enforced independently of model instructions                                                               |
+| Resource exhaustion                       | Size caps, per-agent/global rate limits, bounded concurrency, queue timeouts, cleanup and cancellation                                                       |
+| Tunnel misrouting                         | Instance-specific health proof, HTTPS validation, stale generation rejection                                                                                 |
+| Supply chain                              | Pinned lockfile, verified third-party binary sources, audit, review, signed distribution                                                                     |
+| Webview injection                         | Nonce CSP, escaped content, strict message validation, no arbitrary remote scripts                                                                           |
+| Unsafe settings from workspace            | Trust review, machine-scoped binary path settings, no silent override from project configuration                                                             |
 
 A remote agent can receive real source data and tool outputs. Tunnel providers may terminate TLS and process traffic. DevBridge does not collect telemetry by design, but this does not remove VS Code's or external clients' own policies. Native path checks are not an OS sandbox; command execution, Git filters/hooks and language providers can exceed workspace boundaries. Do not market the product as a hardened isolation boundary until demonstrated.
 
 ### 6.3 Data lifecycle
 
-| Data | Baseline storage | Target retention/control |
-| --- | --- | --- |
-| Access tokens | Hashes in memory; raw credential copied or issued once | Expiry, revoke, disconnect; no logs |
-| Provider preferences | VS Code workspace state/settings | Nonsecret only; secrets via OS-backed SecretStorage if added |
-| Project notes | VS Code workspace state | User-editable, clearable, scoped, no secrets |
-| Paged results | Memory, five-minute logical expiry | Owner-bound, bounded, swept; purge on permission/session changes |
-| Job output | Bounded memory | Owner-bound; expire and purge on revoke/disconnect; avoid raw secret retention |
-| Audit | Local VS Code output channel | Optional local metadata-only journal, clear/export, configurable retention |
-| Checkpoints (planned) | Private local storage | User-selectable retention, explicit recovery, no cloud backup |
+| Data                  | Baseline storage                                       | Target retention/control                                                       |
+| --------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Access tokens         | Hashes in memory; raw credential copied or issued once | Expiry, revoke, disconnect; no logs                                            |
+| Provider preferences  | VS Code workspace state/settings                       | Nonsecret only; secrets via OS-backed SecretStorage if added                   |
+| Project notes         | VS Code workspace state                                | User-editable, clearable, scoped, no secrets                                   |
+| Paged results         | Memory, five-minute logical expiry                     | Owner-bound, bounded, swept; purge on permission/session changes               |
+| Job output            | Bounded memory                                         | Owner-bound; expire and purge on revoke/disconnect; avoid raw secret retention |
+| Audit                 | Local VS Code output channel                           | Optional local metadata-only journal, clear/export, configurable retention     |
+| Checkpoints (planned) | Private local storage                                  | User-selectable retention, explicit recovery, no cloud backup                  |
 
 ## 7. Compact MCP contract
 
 ### 7.1 Public tools (stable names)
 
-| Tool | Responsibility | Risk posture |
-| --- | --- | --- |
-| context | Workspace and shared project context | Read |
-| discover | Search permitted operations and fetch exact schema | Read |
-| read | Files, directory lists and result continuation | Read |
-| search | Project content and symbol search | Read |
-| edit | Scoped file or project-note mutation | Write |
-| run | Approved command/build/task execution | Potential external effects |
-| process | Inspect/cancel owned jobs | Mixed |
-| inspect | Specialized editor/Git inspection | Read |
-| action | Specialized state-changing operations | Mixed/high risk |
+| Tool     | Responsibility                                     | Risk posture               |
+| -------- | -------------------------------------------------- | -------------------------- |
+| context  | Workspace and shared project context               | Read                       |
+| discover | Search permitted operations and fetch exact schema | Read                       |
+| read     | Files, directory lists and result continuation     | Read                       |
+| search   | Project content and symbol search                  | Read                       |
+| edit     | Scoped file or project-note mutation               | Write                      |
+| run      | Approved command/build/task execution              | Potential external effects |
+| process  | Inspect/cancel owned jobs                          | Mixed                      |
+| inspect  | Specialized editor/Git inspection                  | Read                       |
+| action   | Specialized state-changing operations              | Mixed/high risk            |
 
 All except discover accept `operation` and `args`; discover accepts `query`, `operation`, and `offset`. Baseline generic schema uses an object with unknown properties for args, followed by strict operation-specific validation. Use descriptions and MCP annotations as client guidance, never as enforcement. Metadata should be conservative for mixed operations. Stable public names reduce tool churn.
 
 ### 7.2 Exact baseline operation catalog
 
-| Operation | Public tool | Group |
-| --- | --- | --- |
-| workspace.info | context | read |
-| project.get | context | read |
-| project.update | edit | edit |
-| result.read | read | read |
-| file.list | read | read |
-| file.read | read | read |
-| file.readMany | read | read |
-| file.search | search | read |
-| file.replace | edit | edit |
-| file.replaceMany | edit | edit |
-| file.create | edit | edit |
-| directory.create | edit | edit |
-| file.delete | action | delete |
-| command.run | run | execute (mandatory approval) |
-| job.list | process | execute |
-| job.output | process | execute |
-| job.stop | process | execute |
-| editor.diagnostics | inspect | read |
-| code.symbols | inspect | read |
-| code.definition | inspect | read |
-| code.references | inspect | read |
-| code.hover | inspect | read |
-| git.status | inspect | read |
-| git.log | inspect | read |
-| git.diff | inspect | read |
-| git.commit | action | gitWrite (mandatory approval) |
-| git.push | action | external (mandatory approval) |
+| Operation          | Public tool | Group                         |
+| ------------------ | ----------- | ----------------------------- |
+| workspace.info     | context     | read                          |
+| project.get        | context     | read                          |
+| project.update     | edit        | edit                          |
+| result.read        | read        | read                          |
+| file.list          | read        | read                          |
+| file.read          | read        | read                          |
+| file.readMany      | read        | read                          |
+| file.search        | search      | read                          |
+| file.replace       | edit        | edit                          |
+| file.replaceMany   | edit        | edit                          |
+| file.create        | edit        | edit                          |
+| directory.create   | edit        | edit                          |
+| file.delete        | action      | delete                        |
+| command.run        | run         | execute (mandatory approval)  |
+| job.list           | process     | execute                       |
+| job.output         | process     | execute                       |
+| job.stop           | process     | execute                       |
+| editor.diagnostics | inspect     | read                          |
+| code.symbols       | inspect     | read                          |
+| code.definition    | inspect     | read                          |
+| code.references    | inspect     | read                          |
+| code.hover         | inspect     | read                          |
+| git.status         | inspect     | read                          |
+| git.log            | inspect     | read                          |
+| git.diff           | inspect     | read                          |
+| git.commit         | action      | gitWrite (mandatory approval) |
+| git.push           | action      | external (mandatory approval) |
 
 Only operations whose host providers are available should be registered. No capability may be advertised as available based only on an installation plan.
 
@@ -371,37 +371,40 @@ Compact mode is default. Future Standard and Full modes may expose selected oper
 ### 7.4 Examples
 
 ```json
-{"operation":"file.read","args":{"path":"src/server.ts","start":1,"count":40}}
+{ "operation": "file.read", "args": { "path": "src/server.ts", "start": 1, "count": 40 } }
 ```
 
 Discover exact schema before invoking unfamiliar operations:
+
 ```json
-{"operation":"file.replaceMany"}
+{ "operation": "file.replaceMany" }
 ```
 
 Large response continuation:
+
 ```json
-{"operation":"result.read","args":{"id":"<resultId returned by server>","offset":0}}
+{ "operation": "result.read", "args": { "id": "<resultId returned by server>", "offset": 0 } }
 ```
+
 The angle-bracket value is an explanatory reference, not a real ID; use the actual returned ID and nextOffset.
 
 Current result envelopes contain resultId, encoding, offset, nextOffset, totalChars, partial and text. A client can concatenate complete json-text pages. If partial is true, retained text was capped and may not reconstruct the original JSON; use a narrower source query. Future envelope should add explicit protocol version, request ID, retryable error codes and safe recovery hints without unnecessary text.
 
 ### 7.5 Baseline resource limits
 
-| Resource | Existing behavior |
-| --- | --- |
-| MCP request body | 512,000 bytes |
-| Concurrent MCP requests | 8 |
-| File reads | Up to 2,000,000 bytes and 500 lines per call |
-| Parallel file reads | Up to 8 files, 200 lines each |
-| Search | Literal, bounded by scanned files, time and match limit |
-| Default tool output | 12,000 characters, not tokens |
-| Stored continuation | 500,000 chars/item, 4,000,000 total chars, 100 items |
-| Continuation lifetime | Five minutes (logical expiration on access/sweep) |
-| Concurrent jobs | 4 |
-| Job output buffer | 100,000 characters; 8,000-character output segment |
-| Token expiry | Eight hours by default |
+| Resource                | Existing behavior                                       |
+| ----------------------- | ------------------------------------------------------- |
+| MCP request body        | 512,000 bytes                                           |
+| Concurrent MCP requests | 8                                                       |
+| File reads              | Up to 2,000,000 bytes and 500 lines per call            |
+| Parallel file reads     | Up to 8 files, 200 lines each                           |
+| Search                  | Literal, bounded by scanned files, time and match limit |
+| Default tool output     | 12,000 characters, not tokens                           |
+| Stored continuation     | 500,000 chars/item, 4,000,000 total chars, 100 items    |
+| Continuation lifetime   | Five minutes (logical expiration on access/sweep)       |
+| Concurrent jobs         | 4                                                       |
+| Job output buffer       | 100,000 characters; 8,000-character output segment      |
+| Token expiry            | Eight hours by default                                  |
 
 Future limits should be validated independently of configuration UI and enforced before large allocations. Output budgets count actual serialized bytes and/or selected tokenizer tokens; character counts are not token estimates.
 
@@ -423,18 +426,18 @@ Future limits should be validated independently of configuration UI and enforced
 
 The numbers below are proposed release targets, not benchmark results.
 
-| Metric | Proposed target / measurement |
-| --- | --- |
-| Core exposed tools | 9 in Compact mode |
-| Initial metadata | Under 1,500 tokens using a declared tokenizer, excluding client-added wrappers |
-| VSIX | Under 1 MiB for core; optional browser binaries not bundled |
-| Idle incremental memory | Under 50 MiB where feasible, measured vs. same VS Code host baseline |
-| Warm local registry discovery | p95 under 10 ms in representative workspace |
-| Warm local small file read | p95 under 50 ms excluding network/model |
-| Result budget | Default about 2,000 tokens when tokenizer available; current chars limit retained as compatibility fallback |
-| Usability | First local connection in <= 3 main user actions after install/open; hosted clients may require additional steps |
-| Reliability | No unauthorized handler execution in negative tests; no orphaned tracked processes after controlled stop tests |
-| Portability | Windows, Linux, macOS verified against declared minimum and current supported VS Code versions |
+| Metric                        | Proposed target / measurement                                                                                    |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Core exposed tools            | 9 in Compact mode                                                                                                |
+| Initial metadata              | Under 1,500 tokens using a declared tokenizer, excluding client-added wrappers                                   |
+| VSIX                          | Under 1 MiB for core; optional browser binaries not bundled                                                      |
+| Idle incremental memory       | Under 50 MiB where feasible, measured vs. same VS Code host baseline                                             |
+| Warm local registry discovery | p95 under 10 ms in representative workspace                                                                      |
+| Warm local small file read    | p95 under 50 ms excluding network/model                                                                          |
+| Result budget                 | Default about 2,000 tokens when tokenizer available; current chars limit retained as compatibility fallback      |
+| Usability                     | First local connection in <= 3 main user actions after install/open; hosted clients may require additional steps |
+| Reliability                   | No unauthorized handler execution in negative tests; no orphaned tracked processes after controlled stop tests   |
+| Portability                   | Windows, Linux, macOS verified against declared minimum and current supported VS Code versions                   |
 
 Record machine, OS, editor, Node runtime, versions, fixture size, cold/warm conditions, iterations and p50/p95. Compare real task completion and model-visible input/output against LocalBridge under equivalent scopes, not merely tool count. Require reproducible commands and raw measurements. Avoid fake performance scores.
 

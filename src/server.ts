@@ -37,8 +37,13 @@ export class Gateway {
     this.oauth = oauth;
   }
   private pending = 0;
-  private mediaInFlight = 0;
+  private mediaInFlight = new Map<string, number>();
   private legacyPending = new Map<string, number>();
+  private totalMediaInFlight() {
+    let total = 0;
+    for (const count of this.mediaInFlight.values()) total += count;
+    return total;
+  }
   private scheduler: Scheduler;
   private requests = new Map<AbortController, string>();
   private stopped = false;
@@ -141,6 +146,8 @@ export class Gateway {
       res.writeHead(503).end();
       return;
     }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
     const raw = req.url || '';
     if (
       this.oauth &&
@@ -155,7 +162,7 @@ export class Gateway {
     const directAttempt = raw.startsWith('/mcp?');
     const legacyRoute = this.legacyEnabled && (raw === '/sse' || raw.startsWith('/messages?'));
     if (!directAttempt && /[?&]access_token(?:=|&|$)/i.test(raw)) {
-      res.writeHead(404, { 'Cache-Control': 'no-store' }).end();
+      res.writeHead(404).end();
       return;
     }
     if (raw !== '/mcp' && !directAttempt && !legacyRoute) {
@@ -163,8 +170,6 @@ export class Gateway {
       return;
     }
     res.setHeader('X-DevBridge-Instance', this.instance);
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Referrer-Policy', 'no-referrer');
     if (req.headers.origin) {
       res.writeHead(403).end();
       return;
@@ -431,14 +436,17 @@ export class Gateway {
               let release: (() => void) | undefined;
               if (category === 'read' && a.operation === 'file.readMedia') {
                 if (!retainMedia) throw Error('Media transfer requires modern Streamable HTTP');
-                if (this.mediaInFlight >= 2)
+                const current = this.mediaInFlight.get(agent.id) || 0;
+                if (current >= 2 || this.totalMediaInFlight() >= 6)
                   throw Error('Media transfer capacity reached; retry later');
-                this.mediaInFlight++;
+                this.mediaInFlight.set(agent.id, current + 1);
                 let released = false;
                 release = () => {
                   if (!released) {
                     released = true;
-                    this.mediaInFlight--;
+                    const left = (this.mediaInFlight.get(agent.id) || 1) - 1;
+                    if (left > 0) this.mediaInFlight.set(agent.id, left);
+                    else this.mediaInFlight.delete(agent.id);
                   }
                 };
               }

@@ -672,11 +672,114 @@ test('hardening & tooling: boundary redaction, sensitive paths, trailing EOL, re
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('x-accel-buffering'), 'no');
       await res.body?.cancel();
+      const missing = await fetch('http://127.0.0.1:' + port + '/unknown-route');
+      assert.equal(missing.status, 404);
+      assert.equal(missing.headers.get('cache-control'), 'no-store');
+      assert.equal(missing.headers.get('referrer-policy'), 'no-referrer');
     } finally {
       await gateway.stop();
     }
   } finally {
     jobs.stopAll();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+test('file.readMedia enforces per-agent concurrency without starving other agents', async () => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'devbridge-media-conc-'));
+  const jobs = new Jobs();
+  const { agent: agentA, token: tokenA } = issueAgent('a', presets.Observer, 1);
+  const { agent: agentB, token: tokenB } = issueAgent('b', presets.Observer, 1);
+  try {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    await fs.writeFile(path.join(root, 'pixel.png'), png);
+    const w = await Workspace.open(root);
+    let releaseMedia!: () => void;
+    let entered = 0;
+    const twoEntered = new Promise<void>((resolve) => {
+      const origMedia = w.media.bind(w);
+      w.media = async (relPath: string) => {
+        if (entered < 2) {
+          entered++;
+          if (entered === 2) resolve();
+          await new Promise<void>((r) => {
+            if (!releaseMedia) releaseMedia = r;
+            else {
+              const prev = releaseMedia;
+              releaseMedia = () => {
+                prev();
+                r();
+              };
+            }
+          });
+        }
+        return origMedia(relPath);
+      };
+    });
+    const registry = new Registry({
+      workspace: w,
+      jobs,
+      active: () => true,
+      approve: async () => true,
+      audit: () => {},
+    });
+    const gateway = new Gateway(
+      registry,
+      () => [agentA, agentB],
+      () => 12000,
+      'JSON',
+    );
+    const port = await gateway.start();
+    const clientA1 = new Client({ name: 'a1', version: '1' });
+    const clientA2 = new Client({ name: 'a2', version: '1' });
+    const clientA3 = new Client({ name: 'a3', version: '1' });
+    const clientB = new Client({ name: 'b1', version: '1' });
+    try {
+      for (const [client, token] of [
+        [clientA1, tokenA],
+        [clientA2, tokenA],
+        [clientA3, tokenA],
+        [clientB, tokenB],
+      ] as const) {
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL('http://127.0.0.1:' + port + '/mcp'), {
+            requestInit: { headers: { Authorization: 'Bearer ' + token } },
+          }),
+        );
+      }
+      const pendingA1 = clientA1.callTool({
+        name: 'read',
+        arguments: { operation: 'file.readMedia', args: { path: 'pixel.png' } },
+      });
+      const pendingA2 = clientA2.callTool({
+        name: 'read',
+        arguments: { operation: 'file.readMedia', args: { path: 'pixel.png' } },
+      });
+      await twoEntered;
+      const thirdA = await clientA3.callTool({
+        name: 'read',
+        arguments: { operation: 'file.readMedia', args: { path: 'pixel.png' } },
+      });
+      assert.equal(thirdA.isError, true);
+      assert.match(JSON.stringify(thirdA.content), /Media transfer capacity reached/);
+      const resB = await clientB.callTool({
+        name: 'read',
+        arguments: { operation: 'file.readMedia', args: { path: 'pixel.png' } },
+      });
+      assert.notEqual(resB.isError, true);
+      releaseMedia();
+      const [resA1, resA2] = await Promise.all([pendingA1, pendingA2]);
+      assert.notEqual(resA1.isError, true);
+      assert.notEqual(resA2.isError, true);
+    } finally {
+      releaseMedia?.();
+      await Promise.all([clientA1.close(), clientA2.close(), clientA3.close(), clientB.close()]);
+      await gateway.stop();
+    }
+  } finally {
+    await jobs.stopAll();
     await fs.rm(root, { recursive: true, force: true });
   }
 });

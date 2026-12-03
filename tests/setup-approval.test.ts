@@ -15,7 +15,7 @@ import {
   type ScopedAgent,
 } from '../src/policy';
 import { applyPatch, emptyPatch, effectiveRule } from '../src/core/access-model';
-import { ApprovalManager, approvalError } from '../src/core/approvals';
+import { ApprovalManager, approvalError, formatApprovalDetail } from '../src/core/approvals';
 import { connectionMethods, methodGuide, setupLinks } from '../src/core/setup-guide';
 import { credentialText } from '../src/core/credential-format';
 import { inbound } from '../src/ui/protocol';
@@ -184,4 +184,32 @@ test('real registry saves only accepted operations; later calls use remembered p
     await jobs.stopAll();
     await rm(root, { recursive: true, force: true });
   }
+});
+test('formatApprovalDetail highlights script interpreters and operation-specific guidance', () => {
+  const interp = formatApprovalDetail('Agent', 'Repo', '/repo', 'run', 'command.run', {
+    executable: '/usr/bin/python3',
+    args: ['-c', 'print(1)'],
+  });
+  assert.match(interp, /Script interpreters execute arbitrary code as your OS user/);
+  const regular = formatApprovalDetail('Agent', 'Repo', '/repo', 'run', 'command.run', {
+    executable: 'cargo',
+    args: ['test'],
+  });
+  assert.match(regular, /Commands and Git hooks run as your OS user/);
+  const restore = formatApprovalDetail(
+    'Agent',
+    'Repo',
+    '/repo',
+    'edit',
+    'checkpoint.restore',
+    { id: '123' },
+    [{ path: 'a.txt' }],
+  );
+  assert.match(restore, /Restore affects only the checkpoint files/);
+  assert.match(restore, /"files"/);
+  const http = formatApprovalDetail('Agent', 'Repo', '/repo', 'run', 'http.request', {
+    port: 3000,
+    path: '/',
+  });
+  assert.match(http, /The request can affect the verified local service/);
 });
