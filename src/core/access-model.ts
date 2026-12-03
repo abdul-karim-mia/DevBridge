@@ -20,6 +20,8 @@ export interface AccessAgent {
   name: string;
   grants: Record<string, WorkspaceGrant>;
   turbo?: boolean;
+  shellPermission?: Decision;
+  turboShell?: boolean;
 }
 export interface AccessModel {
   revision: string;
@@ -131,7 +133,8 @@ export function validatePatch(m: AccessModel, scope: string, root: string, patch
   if (scope === 'defaults') {
     if (root !== '*' || patch.access) throw Error('Invalid default scope');
   } else {
-    if (patch.shell) throw Error('Shell policy is workspace-wide; change it under Defaults');
+    if (patch.shell)
+      throw Error('The workspace-wide shell default and Deny ceiling are changed under Defaults');
     if (scope !== 'all' && !m.agents.some((a) => a.id === scope)) throw Error('Agent unavailable');
     if (root !== '*' && !m.roots.some((r) => r.id === root)) throw Error('Workspace unavailable');
     const selected = targets(m, scope, root);
@@ -239,7 +242,7 @@ export function permissionReason(
   turbo = false,
 ): string {
   if (turbo) {
-    if (op.id === 'command.shell' && shell !== 'allow') return 'Global shell policy: ' + shell;
+    if (op.id === 'command.shell' && shell !== 'allow') return 'Effective shell policy: ' + shell;
     if (op.lockedReview) return 'Standalone-folder review required';
     const deps = (operationDependencies[op.id] || []).filter(
       (id) => grantDecision(ops, grant, shell, id, true) !== 'allow',
@@ -249,7 +252,7 @@ export function permissionReason(
   if (grant.rules[op.group] === 'block') return 'Security limit denies access';
   if (grant.toolRules?.[op.tool] === 'block') return 'Tool group denies access';
   if (grant.overrides?.[op.id] === 'block') return 'Operation denied';
-  if (op.id === 'command.shell' && shell !== 'allow') return 'Global shell policy: ' + shell;
+  if (op.id === 'command.shell' && shell !== 'allow') return 'Effective shell policy: ' + shell;
   if (op.lockedReview) return 'Standalone-folder review required';
   const deps = (operationDependencies[op.id] || []).filter(
     (id) => grantDecision(ops, grant, shell, id) !== 'allow',
@@ -266,6 +269,18 @@ export function permissionReason(
     return 'Default review; choose explicit Allow and save';
   return 'Inherited or configured permission';
 }
+/** Global Deny is a ceiling; other global values are defaults for legacy/inherited agents. */
+export function agentShellDecision(
+  global: Decision,
+  agent?: { shellPermission?: Decision; turbo?: boolean; turboShell?: boolean },
+): Decision {
+  if (global === 'block') return 'block';
+  if (agent?.shellPermission !== undefined)
+    return agent.shellPermission === 'allow' || agent.shellPermission === 'ask'
+      ? agent.shellPermission
+      : 'block';
+  return agent?.turbo === true && agent.turboShell === true ? 'allow' : global;
+}
 export function effectiveRule(
   op: AccessOperation,
   rule: OperationRule,
@@ -277,7 +292,7 @@ export function effectiveRule(
   turbo = false,
 ): Decision {
   // Explicit local Turbo opt-in overlays saved rules without changing them.
-  // Global shell policy and mandatory standalone reviews are never overridden.
+  // The resolved agent shell policy and mandatory standalone reviews are never overridden.
   if (turbo) return op.id === 'command.shell' ? shell : op.lockedReview ? 'ask' : 'allow';
   if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
   const explicit = rule !== 'inherit' ? rule : toolRule;

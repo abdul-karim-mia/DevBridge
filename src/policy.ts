@@ -53,6 +53,8 @@ export interface Agent {
   workspaces?: Record<string, WorkspaceGrant>;
   paused?: boolean;
   turbo?: boolean;
+  shellPermission?: Decision;
+  turboShell?: boolean;
   authSource?: 'manual' | 'direct' | 'oauth';
 }
 export const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
@@ -169,6 +171,15 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
       ...(workspaces ? { workspaces } : {}),
       ...(a.paused === true ? { paused: true } : {}),
       ...(a.turbo === true ? { turbo: true } : {}),
+      ...(a.shellPermission === undefined
+        ? {}
+        : {
+            shellPermission: (typeof a.shellPermission === 'string' &&
+            decisionSet.has(a.shellPermission)
+              ? a.shellPermission
+              : 'block') as Decision,
+          }),
+      ...(a.turboShell === true ? { turboShell: true } : {}),
       authSource,
     });
   }

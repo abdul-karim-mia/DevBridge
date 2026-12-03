@@ -279,6 +279,7 @@ function overview() {
       save: saveAccess,
       reset: resetAccess,
       toggleTurbo: (id) => target('agentTurbo', id),
+      configureShell: (id) => target('agentShell', id),
     },
     openAccess: (id) => {
       selectAccess(id, '*');

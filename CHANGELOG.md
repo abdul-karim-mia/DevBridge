@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.8 - Individual shell execution permissions
+
+- Add per-agent Inherit, Allow, Ask and Deny shell policy and a separate, locally confirmed Turbo shell opt-in. Global Deny remains a hard ceiling; legacy grants retain their behavior.
+- Show shell configuration in Access and Agents, update effective permission explanations and invalidate outstanding work on policy changes.
+- Add persistence, isolation and live registry regression coverage.
+
 ## 0.10.7 - Task-aware agent activity and operation improvements
 
 - Add an optional 80-character human-readable label to all nine MCP tool schemas, with sanitized fallback labels and isolated request correlation. Older clients remain compatible.

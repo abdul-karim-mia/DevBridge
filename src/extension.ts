@@ -461,6 +461,8 @@ class Controller {
         permanent: neverExpires(a),
         paused: !!a.paused,
         turbo: a.turbo === true,
+        shellPermission: a.shellPermission,
+        turboShell: a.turboShell === true,
         lastSeen: this.activityManager.lastSeen(a.id),
         roots: Object.keys(a.workspaces || {}).map(
           (id) => roots.find((r) => r.id === id)?.name || 'Saved workspace',
@@ -863,7 +865,7 @@ class Controller {
                   ? 'Git push sends local commits to the configured upstream. Always allow permits future pushes without another review for this agent and workspace.'
                   : entry.rememberable
                     ? 'Review the request. You can allow it once or save a scoped permission.'
-                    : 'This operation requires review because of its dependency, global shell policy or mandatory folder review.',
+                    : 'This operation requires review because of its dependency, effective shell policy or mandatory folder review.',
               fields: [],
               initial: {},
               submit: 'Allow once',
@@ -900,6 +902,8 @@ class Controller {
         id: a.id,
         name: a.name,
         turbo: a.turbo === true,
+        shellPermission: a.shellPermission,
+        turboShell: a.turboShell === true,
         grants: structuredClone(a.workspaces || {}),
       }));
     const roots = live.map((r) => ({
@@ -1102,6 +1106,10 @@ class Controller {
       await this.changeExpiration(agent);
       return;
     }
+    if (action === 'agentShell') {
+      await this.configureAgentShell(agent);
+      return;
+    }
     if (action === 'agentTurbo') {
       await this.setTurbo(agent, !agent.turbo);
       return;
@@ -1125,6 +1133,92 @@ class Controller {
     }
     if (action === 'agentRotate') await this.rotateAgent(agent);
   }
+  /** Shell access is an explicit local decision, never a remotely writable setting. */
+  private async configureAgentShell(agent: Agent) {
+    const available = () =>
+      this.agents.includes(agent) &&
+      agent.expires > Date.now() &&
+      !this.busy &&
+      !this.shutdown &&
+      !this.joined &&
+      !this.reconnectAbort &&
+      vscode.workspace.isTrusted;
+    if (!available()) throw Error('Agent shell settings unavailable');
+    const revision = this.accessModel().revision;
+    const previous = { shellPermission: agent.shellPermission, turboShell: agent.turboShell };
+    const result = await this.sidebar.ask({
+      title: 'Shell execution · ' + agent.name,
+      description:
+        'Applies only to this credential in its authorized workspaces. Shell commands run with your OS privileges, outside filesystem restrictions. Global Deny always blocks shell; mandatory standalone-folder reviews still apply.',
+      fields: [
+        {
+          key: 'policy',
+          label: 'Agent shell policy',
+          kind: 'select',
+          options: [
+            { value: 'inherit', label: 'Inherit global default' },
+            { value: 'allow', label: 'Allow' },
+            { value: 'ask', label: 'Ask every time' },
+            { value: 'block', label: 'Deny' },
+          ],
+        },
+        {
+          key: 'turboShell',
+          label: 'Include shell execution in Turbo Mode',
+          kind: 'checkbox',
+          description:
+            'With Inherit selected, Turbo may run shell scripts without review even when the global default is Ask. Explicit Ask, Deny and global Deny still take precedence.',
+          when: { key: 'policy', values: ['inherit'] },
+        },
+      ],
+      initial: {
+        policy: agent.shellPermission || 'inherit',
+        turboShell: agent.turboShell === true,
+      },
+      submit: 'Review & save',
+    });
+    if (!result) return;
+    if (!['inherit', 'allow', 'ask', 'block'].includes(String(result.policy)))
+      throw Error('Invalid shell policy');
+    const next = {
+      shellPermission: result.policy === 'inherit' ? undefined : (result.policy as Decision),
+      turboShell: result.policy === 'inherit' && result.turboShell === true,
+    };
+    if (
+      next.shellPermission === previous.shellPermission &&
+      next.turboShell === (previous.turboShell === true)
+    )
+      return;
+    if (
+      (next.shellPermission === 'allow' || next.turboShell) &&
+      !(await this.sidebar.confirm(
+        'Allow unreviewed shell execution for ' + agent.name + '?',
+        'This agent can run arbitrary scripts with your OS privileges whenever its effective policy permits. Other agents are unchanged. Global Deny still applies.',
+        'Save shell permission',
+        true,
+      ))
+    )
+      return;
+    if (!available() || this.accessModel().revision !== revision)
+      throw Error('Agent or permissions changed; reopen settings');
+    Object.assign(agent, next);
+    agent.workspaces = structuredClone(agent.workspaces || {});
+    this.approvals.cancelAgent(agent.id);
+    this.gateway?.cancelOwner(agent.id);
+    this.router?.clearOwner(agent);
+    try {
+      await this.saveAgents();
+    } catch (error) {
+      Object.assign(agent, previous);
+      agent.workspaces = structuredClone(agent.workspaces || {});
+      this.approvals.cancelAgent(agent.id);
+      this.gateway?.cancelOwner(agent.id);
+      this.router?.clearOwner(agent);
+      throw error;
+    }
+    this.notice = 'Agent shell permissions saved.';
+    this.render();
+  }
   /** Local-only, reversible per-agent overlay; invalidate all in-flight work on change. */
   private async setTurbo(agent: Agent, enabled: boolean) {
     if (this.busy || this.shutdown || this.joined || !vscode.workspace.isTrusted)
@@ -1133,7 +1227,7 @@ class Controller {
       enabled &&
       !(await this.sidebar.confirm(
         'Enable Turbo Mode for ' + agent.name + '?',
-        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Global shell policy and mandatory standalone reviews still apply. Commands run with your OS privileges.',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Individual shell policy, the global Deny ceiling and mandatory standalone reviews still apply. Commands run with your OS privileges.',
         'Enable Turbo Mode',
         true,
       ))

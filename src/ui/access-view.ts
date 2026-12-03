@@ -10,6 +10,7 @@ import {
   common,
   dirtyPatch,
   grantDecision,
+  agentShellDecision,
   permissionReason,
   operationDependencies,
   bulkPatch,
@@ -50,6 +51,7 @@ export interface AccessEditor {
   save: () => void;
   reset: () => void;
   toggleTurbo?: (id: string) => void;
+  configureShell?: (id: string) => void;
 }
 const tools = [
   'context',
@@ -129,12 +131,19 @@ export function accessEditor(s: Summary, p: AccessEditor) {
     p.scope !== 'defaults' &&
     (agent?.turbo === true ||
       m.agents.some((a) => a.id === selected[i]?.agent && a.turbo === true));
+  const shellFor = (i: number) =>
+    agentShellDecision(
+      p.patch.shell || m.shell,
+      p.scope === 'defaults'
+        ? undefined
+        : agent || m.agents.find((a) => a.id === selected[i]?.agent),
+    );
   const effective = new Map(
     ops.map((o) => [
       o.id,
       drafts.flatMap((d, i) =>
         catalogs[i].some((item) => item.id === o.id)
-          ? [grantDecision(catalogs[i], d, p.patch.shell || m.shell, o.id, turboFor(i))]
+          ? [grantDecision(catalogs[i], d, shellFor(i), o.id, turboFor(i))]
           : [],
       ),
     ]),
@@ -198,7 +207,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         'muted',
         agent.turbo
           ? 'Turbo overrides saved rules for every authorized workspace. Disable it to restore normal permissions.'
-          : 'Allow all current and future operations for this agent, subject to global shell policy and mandatory standalone reviews.',
+          : 'Allow current and future operations, subject to individual shell policy, global Deny and mandatory standalone reviews.',
       ),
     );
   } else if (p.scope === 'all' && m.agents.some((a) => a.turbo)) {
@@ -207,6 +216,34 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         'p',
         'muted',
         'Turbo-enabled agents override saved rules. Select an individual agent to disable Turbo.',
+      ),
+    );
+  }
+  if (agent && p.configureShell) {
+    root.append(
+      row(
+        el('strong', '', 'Agent shell policy'),
+        pill(display(agentShellDecision(m.shell, agent)), 'neutral'),
+      ),
+      el(
+        'p',
+        'muted',
+        'Shell policy: ' +
+          display(agent.shellPermission || 'inherit') +
+          ' · Include shell in Turbo: ' +
+          (agent.turboShell ? 'On' : 'Off'),
+      ),
+      button(
+        'Configure agent shell',
+        () => p.configureShell!(agent.id),
+        'secondary',
+        locked || dirty,
+        'agent-shell-settings',
+      ),
+      el(
+        'p',
+        'muted',
+        'Global Deny always blocks shell. Standalone-folder mandatory write reviews remain. Shell commands run with OS privileges.',
       ),
     );
   }
@@ -468,17 +505,8 @@ export function accessEditor(s: Summary, p: AccessEditor) {
               drafts.flatMap((d, i) => {
                 const actual = catalogs[i].find((o) => o.id === op.id);
                 return actual &&
-                  grantDecision(catalogs[i], d, p.patch.shell || m.shell, op.id, turboFor(i)) !==
-                    'allow'
-                  ? [
-                      permissionReason(
-                        actual,
-                        d,
-                        p.patch.shell || m.shell,
-                        catalogs[i],
-                        turboFor(i),
-                      ),
-                    ]
+                  grantDecision(catalogs[i], d, shellFor(i), op.id, turboFor(i)) !== 'allow'
+                  ? [permissionReason(actual, d, shellFor(i), catalogs[i], turboFor(i))]
                   : [];
               }),
             ),
@@ -496,7 +524,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
                   : op.forceAsk
                     ? ' · Ask by default; explicit Allow enables unattended use'
                     : '') +
-                (op.id === 'command.shell' ? ' · Global shell policy' : '') +
+                (op.id === 'command.shell' ? ' · Agent shell policy / global Deny' : '') +
                 ((operationDependencies[op.id] || []).length
                   ? ' · Also requires: ' + operationDependencies[op.id].join(', ')
                   : ''),
@@ -521,9 +549,9 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   }
   if (p.scope !== 'defaults')
     root.append(
-      el('p', 'muted', 'Global shell policy (all agents): ' + display(m.shell)),
+      el('p', 'muted', 'Global shell default / Deny ceiling: ' + display(m.shell)),
       button(
-        'Configure global shell policy',
+        'Configure global shell default',
         () => p.select('defaults', '*'),
         'secondary',
         locked || dirty,
@@ -533,7 +561,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   if (p.scope === 'defaults') {
     const shell = keyed(el('div', 'permission-edit-row'), 'shell');
     shell.append(
-      el('span', 'permission-label', 'Shell execution (all agents)'),
+      el('span', 'permission-label', 'Default shell execution (Deny blocks all agents)'),
       segments(
         'Shell execution',
         decisions,
@@ -545,7 +573,7 @@ export function accessEditor(s: Summary, p: AccessEditor) {
       el(
         'p',
         'muted',
-        'Allow runs scripts with your OS privileges. This global policy never overrides a hard deny.',
+        'Inherit uses this default. Individual shell settings may override Ask or Allow, but global Deny always blocks. Shell commands run with your OS privileges.',
       ),
     );
     root.append(shell);

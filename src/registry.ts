@@ -4,7 +4,12 @@ import { stat } from 'node:fs/promises';
 import { Agent, Decision, Group, redact, sensitive, type ScopedAgent } from './policy';
 import * as nodePath from 'node:path';
 import { approvalError, type ApprovalDecision } from './core/approvals';
-import { effectiveRule, withDependencies, operationDependencies } from './core/access-model';
+import {
+  agentShellDecision,
+  effectiveRule,
+  withDependencies,
+  operationDependencies,
+} from './core/access-model';
 import { Workspace, type Mutation } from './workspace';
 import { Jobs } from './jobs';
 import { Locks } from './locks';
@@ -1558,7 +1563,7 @@ export class Registry {
         },
         agent.overrides?.[id] ?? 'inherit',
         agent.rules[op.group],
-        this.host.shellPermission?.() ?? 'ask',
+        agentShellDecision(this.host.shellPermission?.() ?? 'ask', agent),
         agent.toolRules?.[op.category] ?? 'inherit',
         (agent as ScopedAgent).scope?.grant.rememberedPush === true,
         (agent as ScopedAgent).scope?.grant.reviewAllows?.includes(id) === true,
@@ -1619,7 +1624,8 @@ export class Registry {
           (operationDependencies[id] || []).every(
             (dep) => this.decision(agent, dep, this.operations.get(dep)!) === 'allow',
           ) &&
-          (id !== 'command.shell' || this.host.shellPermission?.() === 'allow');
+          (id !== 'command.shell' ||
+            agentShellDecision(this.host.shellPermission?.() ?? 'ask', agent) === 'allow');
         const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
         const failure = approvalError(
           approval === 'always' && !rememberable ? 'invalid' : approval,

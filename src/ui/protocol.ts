@@ -91,6 +91,8 @@ export interface AgentCard {
   permanent: boolean;
   paused: boolean;
   turbo?: boolean;
+  shellPermission?: import('../policy').Decision;
+  turboShell?: boolean;
   lastSeen: number;
   roots: string[];
   available: number;
@@ -206,6 +208,7 @@ export const targetActions = [
   'agentExpiry',
   'agentPause',
   'agentTurbo',
+  'agentShell',
   'agentRevoke',
   'agentRotate',
   'jobStop',

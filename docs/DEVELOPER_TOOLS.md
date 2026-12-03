@@ -1,6 +1,6 @@
 # Developer tools and project collaboration
 
-DevBridge continues to expose nine grouped MCP tools. Ask the client to call discover for the exact operation schema and authorized workspace. New operations inherit existing Access group rules. Sensitive operations ask by default unless explicitly opted in locally; existing permissions do not silently gain unattended access. Standalone-folder write reviews and global shell policy remain protected.
+DevBridge continues to expose nine grouped MCP tools. Ask the client to call discover for the exact operation schema and authorized workspace. New operations inherit existing Access group rules. Sensitive operations ask by default unless explicitly opted in locally; existing permissions do not silently gain unattended access. Standalone-folder write reviews, agent shell policies and the global shell Deny ceiling remain protected.
 
 ## Developer intelligence
 

@@ -19,6 +19,7 @@ import {
   accessOperations,
   bulkPatch,
   grantDecision,
+  agentShellDecision,
   permissionReason,
   emptyPatch,
   effectiveRule,
@@ -281,6 +282,141 @@ test('Turbo persists per credential, preserves grants, and invalidates stale sco
     restored[0].workspaces = structuredClone(restored[0].workspaces);
     assert.equal(router.discover(restored[0], '', 'file.read', 0, id).length, 0);
     assert.deepEqual(restored[0].workspaces, grants);
+  } finally {
+    await jobs.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('agent shell policy preserves legacy defaults, explicit restrictions and global Deny', () => {
+  for (const global of ['allow', 'ask', 'block'] as const) {
+    assert.equal(agentShellDecision(global, {}), global);
+    assert.equal(agentShellDecision(global, { turbo: true }), global);
+    assert.equal(agentShellDecision(global, { turbo: false, turboShell: true }), global);
+    assert.equal(
+      agentShellDecision(global, { turbo: true, turboShell: true }),
+      global === 'block' ? 'block' : 'allow',
+    );
+    for (const individual of ['allow', 'ask', 'block'] as const)
+      for (const turbo of [true, false])
+        for (const turboShell of [true, false])
+          assert.equal(
+            agentShellDecision(global, { shellPermission: individual, turbo, turboShell }),
+            global === 'block' ? 'block' : individual,
+          );
+  }
+  const blockedGrant = { ...grant(), rules: { ...presets.Observer } };
+  assert.equal(
+    grantDecision(
+      catalog,
+      blockedGrant,
+      agentShellDecision('ask', { shellPermission: 'allow' }),
+      'command.shell',
+    ),
+    'block',
+  );
+  assert.equal(
+    grantDecision(
+      catalog,
+      blockedGrant,
+      agentShellDecision('ask', { turbo: true, turboShell: true }),
+      'command.shell',
+      true,
+    ),
+    'allow',
+  );
+  assert.equal(
+    grantDecision(
+      catalog,
+      blockedGrant,
+      agentShellDecision('ask', { turbo: true, shellPermission: 'block', turboShell: true }),
+      'command.shell',
+      true,
+    ),
+    'block',
+  );
+});
+
+test('individual shell permission survives persistence and cannot authorize other agents or stale work', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'devbridge-agent-shell-'));
+  const jobs = new Jobs();
+  try {
+    const workspace = await Workspace.open(root);
+    const router = new WorkspaceRouter(jobs, () => true);
+    let global: 'allow' | 'ask' | 'block' = 'ask';
+    let reviews = 0;
+    const registry = new Registry({
+      workspace,
+      jobs,
+      active: (a) => router.isActive(a),
+      approve: async () => {
+        reviews++;
+        return false;
+      },
+      audit: () => {},
+      shellPermission: () => global,
+    });
+    const id = rootId(workspace.root);
+    router.add({ id, name: 'Fixture', workspace, registry }, 'generation');
+    const grants = router.grants([id], presets.Developer);
+    const a = issueAgent('first', presets.Developer, 1, grants).agent;
+    const b = issueAgent('second', presets.Developer, 1, grants).agent;
+    a.turbo = true;
+    b.turbo = true;
+    const permission = (agent: Agent) =>
+      router.discover(agent, '', 'command.shell', 0, id)[0]?.permission || 'block';
+    assert.equal(permission(a), 'ask');
+    assert.equal(permission(b), 'ask');
+    const old = router.resolve(a, id).scoped;
+    a.turboShell = true;
+    a.workspaces = structuredClone(a.workspaces);
+    assert.equal(router.isActive(old), false);
+    assert.equal(permission(a), 'allow');
+    assert.equal(permission(b), 'ask');
+    const restored = parsePersistedAgents(JSON.parse(JSON.stringify([a, b])));
+    assert.equal(restored[0].turboShell, true);
+    assert.equal(restored[1].turboShell, undefined);
+    assert.deepEqual(restored[0].workspaces, grants);
+    const result = await router.call(
+      restored[0],
+      'run',
+      'command.shell',
+      { script: 'echo devbridge-shell-test', waitMs: 1000 },
+      12000,
+      id,
+    );
+    assert.ok(result);
+    assert.equal(reviews, 0);
+    await assert.rejects(
+      router.call(
+        restored[1],
+        'run',
+        'command.shell',
+        { script: 'echo must-not-execute', waitMs: 1000 },
+        12000,
+        id,
+      ),
+      /denied/i,
+    );
+    assert.equal(reviews, 1);
+    restored[0].turbo = false;
+    assert.equal(permission(restored[0]), 'ask');
+    restored[0].shellPermission = 'allow';
+    assert.equal(permission(restored[0]), 'allow');
+    restored[0].shellPermission = 'ask';
+    restored[0].turbo = true;
+    assert.equal(permission(restored[0]), 'ask');
+    restored[0].shellPermission = 'block';
+    assert.equal(permission(restored[0]), 'block');
+    const invalid = parsePersistedAgents([
+      { ...restored[0], shellPermission: 'invalid', turboShell: true },
+    ]);
+    assert.equal(invalid[0].shellPermission, 'block');
+    assert.equal(permission(invalid[0]), 'block');
+    global = 'block';
+    restored[0].shellPermission = 'allow';
+    assert.equal(permission(restored[0]), 'block');
+    assert.equal(permission(restored[1]), 'block');
   } finally {
     await jobs.stopAll();
     await rm(root, { recursive: true, force: true });

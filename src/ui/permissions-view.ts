@@ -40,7 +40,7 @@ export function permissionEditor(s: Summary, p: PermissionEditor) {
     el(
       'p',
       'muted',
-      'Defaults apply to new agents. Shell execution is workspace-wide; existing agent grants stay unchanged.',
+      'Defaults apply to new agents. Inherited shell settings use the workspace default; global Deny applies to every agent.',
     ),
   );
   const select = keyed(el('select'), 'permission-preset');
@@ -98,8 +98,8 @@ export function permissionEditor(s: Summary, p: PermissionEditor) {
       'p',
       'muted',
       p.draft.shell === 'allow'
-        ? 'Shell Allow permits unattended scripts with full local OS privileges. Workspace and operation blocks still apply.'
-        : 'Shell is independent of the preset; stricter agent rules still apply.',
+        ? 'Shell Allow permits unattended scripts with full local OS privileges for inheriting agents. Normal workspace and operation blocks still apply.'
+        : 'Shell is independent of the preset. Individual shell settings may override Ask; global Deny cannot be overridden.',
     ),
   );
   if (stale) root.append(el('p', 'error', 'Saved permissions changed. Reset before saving.'));

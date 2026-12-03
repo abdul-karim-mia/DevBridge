@@ -114,6 +114,8 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       detail('Expires', a.permanent ? 'Until revoked' : date(a.expires)),
       detail('Last operation', date(a.lastSeen)),
       detail('Available roots', a.available + ' / ' + a.roots.length),
+      detail('Shell policy', a.shellPermission || 'Inherit'),
+      detail('Shell in Turbo', a.turboShell ? 'On' : 'Off'),
       detail(
         'Recent calls',
         records.length + ' · ' + records.filter((r) => r.status === 'ok').length + ' successful',
@@ -167,6 +169,13 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
             a.id + 'expiry',
           ),
           button('Permissions', () => c.openAccess(a.id), 'small', s.busy, a.id + 'rules'),
+          button(
+            'Shell settings',
+            () => c.target('agentShell', a.id),
+            'small',
+            s.busy || s.joined || !!s.uiBusy,
+            a.id + 'shell',
+          ),
         ),
         row(
           ...(a.mode === 'OAuth'
