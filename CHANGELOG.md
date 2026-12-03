@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4 - Remote consent build validation
+
+- Correct the explicit workspace preparation type and format remote consent changes for CI.
+
 ## 0.10.3 - Remember remote connection approval
 
 - Remember explicit remote-access consent for the exact provider configuration and resolved workspace roots, with an opt-out checkbox and a Settings reset.

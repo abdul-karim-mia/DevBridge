@@ -1160,7 +1160,8 @@ class Controller {
           key: 'forgetRemoteConsent',
           label: 'Forget remembered remote-access approval',
           kind: 'checkbox',
-          description: 'Ask again before the next remote connection. Does not revoke agent credentials or disconnect the current gateway.',
+          description:
+            'Ask again before the next remote connection. Does not revoke agent credentials or disconnect the current gateway.',
         },
         {
           key: 'persistAudit',
@@ -1854,7 +1855,7 @@ class Controller {
         validateHttps(domain);
       }
       // Resolve the exact roots before consent; reuse these Workspace instances for registration.
-      const prepared = [];
+      const prepared: { folder: vscode.WorkspaceFolder; workspace: Workspace }[] = [];
       for (const folder of selected) {
         const workspace = await Workspace.open(folder.uri.fsPath);
         check();
