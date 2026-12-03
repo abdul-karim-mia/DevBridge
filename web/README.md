@@ -13,7 +13,7 @@ Import `abdul-karim-mia/DevBridge` into Vercel. Set:
 - Output Directory: `dist`
 - Install Command: npm ci --ignore-scripts --no-audit --no-fund
 
-The included vercel.json sets the build, clean URLs and security/cache headers. Enable automatic exposure of system environment variables so the build can read VERCEL_PROJECT_PRODUCTION_URL. For a preferred custom domain, set SITE_URL to the HTTPS origin (no trailing path), in the Production environment, then redeploy. SITE_URL overrides the default production hostname. Preview deployments get noindex and do not publish a sitemap.
+The included vercel.json sets the build, clean URLs and security/cache headers. Enable automatic exposure of system environment variables so the build can read VERCEL_PROJECT_PRODUCTION_URL (production site: `https://devbridge-vscode.vercel.app/`). For a preferred custom domain, set SITE_URL to the HTTPS origin (no trailing path), in the Production environment, then redeploy. SITE_URL overrides the default production hostname. Preview deployments get noindex and do not publish a sitemap.
 
 The deployment build generates the canonical URLs, Open Graph/Twitter card metadata, JSON-LD and sitemap.xml from the stable production origin. It never uses the transient deployment hostname for canonicals. If production lacks a hostname, the build fails rather than publishing incorrect metadata. For a local build with no hostname, the generated pages are noindex.
 

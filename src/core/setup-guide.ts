@@ -30,7 +30,7 @@ export const setupLinks = {
   },
   projectGuide: {
     label: 'DevBridge setup guide',
-    url: 'https://github.com/abdul-karim-mia/DevBridge#readme',
+    url: 'https://devbridge-vscode.vercel.app/guide',
   },
 } as const;
 export const setupLinkKeys = [

@@ -2,6 +2,8 @@
 
 **Connect your AI assistant to your local VS Code workspace. Stay in control of what it can do.**
 
+Website & docs: [devbridge-vscode.vercel.app](https://devbridge-vscode.vercel.app/)
+
 DevBridge is a free, open-source VS Code extension that lets compatible MCP clients work with your project files, editor diagnostics, Git and local tools. You choose the folders, permissions and credentials. No DevBridge account or hosted backend is required.
 
 ## What you can do
@@ -128,4 +130,4 @@ Report reproducible problems in [Issues](https://github.com/abdul-karim-mia/DevB
 
 ## Open source
 
-DevBridge is licensed under the [MIT License](LICENSE). Contributions are welcome! See [Contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md) and [changelog](CHANGELOG.md). Third-party dependency and icon attribution is in [Third-party notices](THIRD_PARTY_NOTICES.md).
+DevBridge is licensed under the [MIT License](LICENSE). Contributions are welcome! See the [website](https://devbridge-vscode.vercel.app/), [Contributing](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md), [security](SECURITY.md) and [changelog](CHANGELOG.md). Third-party dependency and icon attribution is in [Third-party notices](THIRD_PARTY_NOTICES.md).

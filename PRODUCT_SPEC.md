@@ -3,7 +3,7 @@
 **Document version:** 1.0 · 2026-12-01
 **Product baseline:** v0.1.0, commit `40680ed` (main)
 **Status:** Living specification for the initial release and subsequent development
-**Companion:** [Implementation plan](PLAN.md) · [Getting started](README.md) · [Security model](SECURITY.md)
+**Companion:** [Website](https://devbridge-vscode.vercel.app/) · [Implementation plan](PLAN.md) · [Getting started](README.md) · [Security model](SECURITY.md)
 
 ## Current implementation — v0.10.1
 
