@@ -352,7 +352,12 @@ export class Jobs {
     const verified = await this.verifyServer(owner, id, input.port);
     check();
     signal?.throwIfAborted();
-    const result = await localHttp({ ...input, host: verified.address }, signal);
+    const result = await localHttp({ ...input, host: verified.address }, signal, async () => {
+      const current = await this.verifyServer(owner, id, input.port);
+      if (current.address !== verified.address) throw Error('Listener changed');
+      check();
+      signal?.throwIfAborted();
+    });
     const job = this.get(owner, id);
     if (job.state === 'running' && job.ports.has(input.port))
       job.health.set(input.port, { status: result.status, checkedAt: Date.now() });

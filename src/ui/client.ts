@@ -279,7 +279,7 @@ function overview(allowArrivals = false) {
       },
       save: saveAccess,
       reset: resetAccess,
-      toggleTurbo: (id) => target('agentTurbo', id),
+      configurePreset: (id) => target('agentPreset', id),
       configureShell: (id) => target('agentShell', id),
     },
     openAccess: (id) => {
@@ -635,7 +635,7 @@ function renderForm(f: FormRequest) {
   popup.controls.append(submit);
   if (f.kind === 'operation' && f.alwaysAllow) {
     const always = button(
-      'Always allow',
+      'Allow Always',
       () => {
         if (submit.disabled || (f.expiresAt ?? 0) <= Date.now()) return;
         submit.disabled = true;
@@ -650,7 +650,7 @@ function renderForm(f: FormRequest) {
       el(
         'p',
         'muted',
-        'Always allow saves permission for this operation, agent and workspace until you change it in Access or revoke the credential.',
+        'Allow Always remembers these exact validated parameters for this agent and workspace. The same parameters can have different effects if project contents change. Revoke the approval in Access.',
       ),
     );
   }

@@ -68,14 +68,32 @@ test('Git refuses missing ancestor path containing a protected tracked file', as
     git('-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture');
     await rm(join(root, 'nested'), { recursive: true });
     await writeFile(join(root, 'normal.txt'), 'after\n');
+    await mkdir(join(root, 'untracked'));
+    await writeFile(join(root, 'untracked', '.env'), 'DUMMY_FIXTURE=not_a_secret\n');
+    await writeFile(join(root, 'untracked', 'visible.txt'), 'visible\n');
+    const environment = { ...process.env };
+    delete environment.GIT_DIR;
     const registry = new Registry({
       workspace: await Workspace.open(root),
-      jobs: new Jobs(),
+      jobs: new Jobs(4, () => environment),
       active: () => true,
       approve: async () => true,
       audit: () => {},
     });
     const agent = issueAgent('fixture', presets.Developer, 1).agent;
+    const originalGitDir = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(root, 'nonexistent-git-dir');
+    try {
+      for (const op of ['git.status', 'git.branch']) {
+        const status = (await registry.invoke(agent, 'inspect', op, {})) as { output: string };
+        assert.match(status.output, /normal\.txt/);
+        assert.match(status.output, /untracked\/visible\.txt/);
+        assert.doesNotMatch(status.output, /\.env/);
+      }
+    } finally {
+      if (originalGitDir === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = originalGitDir;
+    }
     for (const staged of [false, true])
       await assert.rejects(
         registry.invoke(agent, 'inspect', 'git.diff', { paths: ['nested'], staged }),

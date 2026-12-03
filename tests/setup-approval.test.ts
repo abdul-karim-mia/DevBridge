@@ -165,11 +165,10 @@ test('real registry saves only accepted operations; later calls use remembered p
         calls++;
         return eligible ? 'always' : false;
       },
-      rememberApproval: async (a, op) => {
+      rememberApproval: async (a, _op, key) => {
         saves++;
         const g = (a as ScopedAgent).scope.grant;
-        g.overrides = { ...g.overrides, [op]: 'allow' };
-        g.reviewAllows = [...new Set([...(g.reviewAllows || []), op])];
+        g.rememberedCalls = [...(g.rememberedCalls || []), key];
       },
       audit: () => {},
     });
@@ -193,6 +192,15 @@ test('real registry saves only accepted operations; later calls use remembered p
     await router.call(agent, 'run', 'command.run', args, 12000, id);
     assert.equal(calls, 3);
     assert.equal(saves, 2);
+    await router.call(agent, 'run', 'command.run', { ...args, args: ['-v'] }, 12000, id);
+    assert.equal(calls, 4);
+    assert.equal(saves, 3);
+    agent.workspaces![id].rememberedCalls = [];
+    await router.call(agent, 'run', 'command.run', args, 12000, id);
+    assert.equal(calls, 5);
+    agent.workspaces![id].overrides = { 'command.run': 'block' };
+    await assert.rejects(router.call(agent, 'run', 'command.run', args, 12000, id), /Blocked/);
+    assert.equal(calls, 5);
   } finally {
     await jobs.stopAll();
     await rm(root, { recursive: true, force: true });

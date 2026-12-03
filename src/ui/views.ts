@@ -153,8 +153,8 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
           a.id + 'pause',
         ),
         button(
-          a.turbo ? 'Disable Turbo' : 'Enable Turbo',
-          () => c.target('agentTurbo', a.id),
+          'Permission preset',
+          () => c.target('agentPreset', a.id),
           'small',
           s.busy || s.joined || !!s.uiBusy,
           a.id + 'turbo',

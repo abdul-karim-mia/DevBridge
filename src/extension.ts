@@ -5,6 +5,7 @@ import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   applyPatch,
+  presetPatch,
   targets,
   validatePatch,
   type AccessModel,
@@ -22,6 +23,9 @@ import {
   neverExpires,
   parsePersistedAgents,
   presets,
+  permissionPresets,
+  presetName,
+  agentPresets,
   Preset,
   Rules,
   redact,
@@ -232,6 +236,8 @@ class Controller {
     );
     this.statusBar.name = 'DevBridge Gateway';
     this.preset = context.workspaceState.get<string>('preset', 'Developer');
+    if (this.preset === 'Observer') this.preset = 'Safe';
+    if (this.preset === 'Autonomous') this.preset = 'Custom';
     const savedRules = context.workspaceState.get<Partial<Rules>>('rules', {});
     this.rules = Object.fromEntries(
       groups.map((g) => [
@@ -470,7 +476,7 @@ class Controller {
         available: roots.filter((r) => a.workspaces?.[r.id]?.generation === r.generation).length,
       }));
     return {
-      presets,
+      presets: permissionPresets,
       setupComplete: this.context.workspaceState.get('setupComplete', false),
       savedAuditCount: this.savedAudit.list().length,
       persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
@@ -868,7 +874,7 @@ class Controller {
                     : 'This operation requires review because of its dependency, effective shell policy or mandatory folder review.',
               fields: [],
               initial: {},
-              submit: 'Allow once',
+              submit: 'Allow Once',
               cancelLabel: 'Deny',
               danger: true,
               alwaysAllow: entry.rememberable === true,
@@ -953,6 +959,7 @@ class Controller {
         ([tool, v]) =>
           v === 'allow' && model.operations.some((o) => o.tool === tool && o.group !== 'read'),
       ) ||
+      Object.entries(patch.operations).some(([id, v]) => v === 'allow' && model.operations.some((o) => o.id === id && o.forceAsk)) ||
       Object.values(patch.rules).filter((v) => v === 'allow').length >= 5 ||
       patch.shell === 'allow'
     ) {
@@ -963,16 +970,16 @@ class Controller {
         true,
       );
       if (!accepted) throw Error('Permission changes cancelled');
-      if (this.accessModel().revision !== revision)
-        throw Error('Permissions changed; reset and retry');
+      if (
+        this.accessModel().revision !== revision ||
+        this.busy || this.shutdown || this.reconnectAbort || this.joined || !vscode.workspace.isTrusted
+      )
+        throw Error('Permissions or connection changed; reset and retry');
     }
     if (scope === 'defaults') {
       const next = applyPatch(model.defaults, patch, model.operations);
       const shell = patch.shell || this.shellPermission;
-      const preset =
-        Object.keys(presets).find((n) =>
-          groups.every((g) => presets[n as Preset][g] === next.rules[g]),
-        ) || 'Custom';
+      const preset = presetName(next.rules);
       // Changing a template does not mutate existing grants.
       await this.context.workspaceState.update('rules', next.rules);
       await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
@@ -1110,6 +1117,10 @@ class Controller {
       await this.configureAgentShell(agent);
       return;
     }
+    if (action === 'agentPreset') {
+      await this.configureAgentPreset(agent);
+      return;
+    }
     if (action === 'agentTurbo') {
       await this.setTurbo(agent, !agent.turbo);
       return;
@@ -1219,15 +1230,52 @@ class Controller {
     this.notice = 'Agent shell permissions saved.';
     this.render();
   }
+  /** Preset changes are local-only and never authorize additional workspaces. */
+  private async configureAgentPreset(agent: Agent) {
+    const revision = this.accessModel().revision;
+    const result = await this.sidebar.ask({
+      title: 'Permission preset · ' + agent.name,
+      description: 'Applies to every existing workspace grant for this agent. Safe and Auto restrict access; Developer runs trusted project scripts without repeated reviews; Turbo allows all operations except hard security limits.',
+      fields: [{ key: 'preset', label: 'Preset', kind: 'choice', options: agentPresets.map((value) => ({ value, label: value, description: value === 'Safe' ? 'Read only' : value === 'Auto' ? 'Ask for changes; remember approved calls' : value === 'Developer' ? 'Edit, test, build and commit; review risky actions' : 'Full operation access, including shell' })) }],
+      initial: { preset: agent.turbo ? 'Turbo' : presetName(agent.rules) === 'Custom' ? 'Auto' : presetName(agent.rules) },
+      submit: 'Apply preset',
+    });
+    if (!result) return;
+    const name = String(result.preset);
+    if (!agentPresets.some((p) => p === name)) throw Error('Invalid preset');
+    if (this.accessModel().revision !== revision || !this.agents.includes(agent) || this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted) throw Error('Agent or permissions changed; reopen settings');
+    if (name === 'Turbo') { await this.setTurbo(agent, true); return; }
+    if (name === 'Developer' && !(await this.sidebar.confirm('Enable unattended development?', 'Project build, test, lint and typecheck scripts and Git commit hooks run with your OS privileges. Apply only to trusted workspaces.', 'Apply Developer', true))) return;
+    if (this.accessModel().revision !== revision || !this.agents.includes(agent) || agent.expires <= Date.now() || this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted) throw Error('Permissions changed; reopen settings');
+    const previous = { rules: agent.rules, workspaces: agent.workspaces, turbo: agent.turbo, turboShell: agent.turboShell, shellPermission: agent.shellPermission };
+    const rules = { ...permissionPresets[name as Preset] };
+    const next = structuredClone(agent.workspaces || {});
+    for (const [id, grant] of Object.entries(next)) {
+      const ops = this.router?.all().find((r) => r.id === id)?.registry.catalog() || this.permissionCatalog;
+      next[id] = { generation: grant.generation, ...applyPatch({ rules }, presetPatch(name, rules, ops), ops) };
+    }
+    agent.rules = rules;
+    agent.workspaces = next;
+    agent.turbo = false;
+    agent.turboShell = false;
+    if (agent.shellPermission !== 'block') agent.shellPermission = 'ask';
+    this.approvals.cancelAgent(agent.id);
+    this.gateway?.cancelOwner(agent.id);
+    this.router?.clearOwner(agent);
+    try { await this.saveAgents(); } catch (error) { Object.assign(agent, previous); throw error; }
+    this.notice = name + ' preset applied.';
+    this.render();
+  }
   /** Local-only, reversible per-agent overlay; invalidate all in-flight work on change. */
   private async setTurbo(agent: Agent, enabled: boolean) {
-    if (this.busy || this.shutdown || this.joined || !vscode.workspace.isTrusted)
+    const revision = this.accessModel().revision;
+    if (this.busy || this.shutdown || this.joined || this.reconnectAbort || !vscode.workspace.isTrusted)
       throw Error('Turbo Mode unavailable during connection changes');
     if (
       enabled &&
       !(await this.sidebar.confirm(
         'Enable Turbo Mode for ' + agent.name + '?',
-        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Individual shell policy, the global Deny ceiling and mandatory standalone reviews still apply. Commands run with your OS privileges.',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global Deny and mandatory standalone reviews still apply. Commands run with your OS privileges.',
         'Enable Turbo Mode',
         true,
       ))
@@ -1236,14 +1284,20 @@ class Controller {
     if (
       !this.agents.includes(agent) ||
       agent.expires <= Date.now() ||
+      this.accessModel().revision !== revision ||
       this.busy ||
       this.shutdown ||
       this.joined ||
+      this.reconnectAbort ||
       !vscode.workspace.isTrusted
     )
       throw Error('Agent or connection changed');
     const previous = agent.turbo;
+    const previousShell = agent.turboShell;
+    const previousPolicy = agent.shellPermission;
     agent.turbo = enabled;
+    agent.turboShell = enabled;
+    if (enabled && agent.shellPermission === 'ask') agent.shellPermission = undefined;
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
     this.gateway?.cancelOwner(agent.id);
@@ -1252,6 +1306,8 @@ class Controller {
       await this.saveAgents();
     } catch (error) {
       agent.turbo = previous;
+      agent.turboShell = previousShell;
+      agent.shellPermission = previousPolicy;
       agent.workspaces = structuredClone(agent.workspaces || {});
       this.approvals.cancelAgent(agent.id);
       this.gateway?.cancelOwner(agent.id);
@@ -1595,11 +1651,11 @@ class Controller {
           key: 'preset',
           label: 'Initial permission preset',
           kind: 'choice',
-          options: Object.keys(presets).map((value) => ({
+          options: Object.keys(permissionPresets).map((value) => ({
             value,
             label: value,
             description:
-              value === 'Observer'
+              value === 'Safe'
                 ? 'Read-only workspace access'
                 : value === 'Developer'
                   ? 'Scoped development access'
@@ -1613,17 +1669,19 @@ class Controller {
     if (!result || this.endpoint || this.busy || this.joined) return;
     // The wizard changes the template only, never the existing agent grants.
     const name = String(result.preset) as Preset;
-    if (!Object.hasOwn(presets, name)) throw Error('Invalid preset');
-    await this.context.workspaceState.update('rules', presets[name]);
+    if (!Object.hasOwn(permissionPresets, name)) throw Error('Invalid preset');
+    const next = applyPatch({ rules: permissionPresets[name] }, presetPatch(name, permissionPresets[name], this.permissionCatalog), this.permissionCatalog);
+    if (name === 'Developer' && !(await this.sidebar.confirm('Enable unattended development?', 'Trusted project scripts and Git hooks can run without individual review.', 'Apply Developer', true))) return;
+    await this.context.workspaceState.update('rules', next.rules);
     await this.context.workspaceState.update('preset', name);
-    await this.context.workspaceState.update('defaultOperationOverrides', {});
-    await this.context.workspaceState.update('defaultToolRules', {});
-    await this.context.workspaceState.update('defaultReviewAllows', []);
-    this.rules = { ...presets[name] };
+    await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
+    await this.context.workspaceState.update('defaultToolRules', next.toolRules);
+    await this.context.workspaceState.update('defaultReviewAllows', next.reviewAllows);
+    this.rules = next.rules;
     this.preset = name;
-    this.defaultOverrides = {};
-    this.defaultToolRules = {};
-    this.defaultReviewAllows = [];
+    this.defaultOverrides = next.overrides;
+    this.defaultToolRules = next.toolRules;
+    this.defaultReviewAllows = next.reviewAllows;
     await this.chooseProvider();
   }
   private async showSavedAudit() {
@@ -2965,18 +3023,13 @@ class Controller {
           if (task) this.activityManager.setAwaitingApproval(task.requestId, false);
         }
       },
-      rememberApproval: async (a, op, signal) => {
+      rememberApproval: async (a, op, key, signal) => {
         const scope = (a as import('./policy').ScopedAgent).scope;
         if (!scope || signal?.aborted || !router.isActive(a) || this.router !== router) return;
         const grant = scope.grant;
-        const before = grant.overrides,
-          push = grant.rememberedPush,
-          previousReviews = grant.reviewAllows;
-        const next = { ...before, [op]: 'allow' as const };
-        // Only escalate the exact operation approved locally. Do not replace the live grant object mid-call.
-        grant.overrides = next;
-        grant.reviewAllows = [...new Set([...(grant.reviewAllows || []), op])];
-        if (op === 'git.push') grant.rememberedPush = true;
+        const before = grant.rememberedCalls;
+        const next = [...new Set([...(before || []), key])].slice(-300);
+        grant.rememberedCalls = next;
         try {
           await this.saveAgents();
           if (
@@ -2993,11 +3046,7 @@ class Controller {
             op +
             '. Change it in Access.';
         } catch {
-          if (grant.overrides === next) {
-            grant.overrides = before;
-            grant.rememberedPush = push;
-            grant.reviewAllows = previousReviews;
-          }
+          if (grant.rememberedCalls === next) grant.rememberedCalls = before;
           this.error = 'Operation allowed once; could not save the permanent permission.';
         }
         this.render();

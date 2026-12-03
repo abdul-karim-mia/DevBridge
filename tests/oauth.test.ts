@@ -264,6 +264,51 @@ test('OAuth discovery and DCR require pairing; real MCP connection, PKCE, refres
       }
     }
   }));
+test('OAuth rejects an authorization code expiring while the token body is read', async (t) =>
+  fixture(async (f) => {
+    f.arm('claude', 'dcr');
+    const { client_id } = await (await f.register(redirect)).json();
+    const auth = await f.authorize(client_id, redirect);
+    assert.ok(auth.code);
+    let now = Date.now();
+    const clock = t.mock.method(Date, 'now', () => now);
+    try {
+      const form = new URLSearchParams({
+        grant_type: 'authorization_code',
+        client_id,
+        code: auth.code,
+        redirect_uri: redirect,
+        code_verifier: auth.verifier,
+      }).toString();
+      const req = {
+        url: '/token',
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        async *[Symbol.asyncIterator]() {
+          now += 61_000;
+          yield Buffer.from(form);
+        },
+      } as unknown as Parameters<OAuthServer['handle']>[0];
+      let status = 0;
+      let response = '';
+      const res = {
+        setHeader() {},
+        writeHead(code: number) {
+          status = code;
+          return this;
+        },
+        end(value: string) {
+          response = value;
+        },
+      } as unknown as Parameters<OAuthServer['handle']>[1];
+      assert.equal(await f.oauth.handle(req, res), true);
+      assert.equal(status, 400);
+      assert.deepEqual(JSON.parse(response), { error: 'invalid_grant' });
+      assert.equal(f.oauth.snapshot().sessions.length, 0);
+    } finally {
+      clock.mock.restore();
+    }
+  }));
 test('manual Gemini client requires secret, supports refresh and revocation', async () =>
   fixture(async (f) => {
     const reg = f.arm('gemini', 'manual', gemRedirect, true)!;

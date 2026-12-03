@@ -1,7 +1,15 @@
 /** Operation catalog and permission enforcement. Validate inputs and recheck agent scope before performing side effects. */
 import { z } from 'zod';
 import { stat } from 'node:fs/promises';
-import { Agent, Decision, Group, redact, sensitive, type ScopedAgent } from './policy';
+import {
+  Agent,
+  Decision,
+  Group,
+  redact,
+  sensitive,
+  rememberedCallKey,
+  type ScopedAgent,
+} from './policy';
 import * as nodePath from 'node:path';
 import { approvalError, type ApprovalDecision } from './core/approvals';
 import {
@@ -39,7 +47,7 @@ export interface Host {
     signal?: AbortSignal,
     rememberable?: boolean,
   ) => Promise<ApprovalDecision>;
-  rememberApproval?: (agent: Agent, op: string, signal?: AbortSignal) => Promise<void>;
+  rememberApproval?: (agent: Agent, op: string, key: string, signal?: AbortSignal) => Promise<void>;
   active: (agent: Agent) => boolean;
   audit: (agent: Agent, op: string, status: string, ms: number) => void;
   diagnostics?: (filter: DiagnosticsFilter) => unknown;
@@ -1227,10 +1235,16 @@ export class Registry {
           z.object({ path, line, column: line }).strict(),
           async (a) => host.intelligence!(kind, await w.resolve(a.path), a.line, a.column),
         );
-    const gitOptions = { cwd: w.root, timeout: 10000, maxBuffer: 128000, windowsHide: true };
+    const gitOptions = () => ({
+      cwd: w.root,
+      timeout: 10000,
+      maxBuffer: 128000,
+      windowsHide: true,
+      env: j.commandEnvironment(),
+    });
     const ensureGit = async (signal?: AbortSignal) => {
       const { stdout } = await exec('git', ['rev-parse', '--show-toplevel'], {
-        ...gitOptions,
+        ...gitOptions(),
         signal,
       });
       const resolved = await Workspace.open(stdout.trim());
@@ -1253,7 +1267,7 @@ export class Registry {
           'core.hooksPath=/dev/null',
           ...args,
         ],
-        { cwd: w.root, timeout: 15000, maxBuffer: 2_000_000, windowsHide: true, signal },
+        { ...gitOptions(), timeout: 15000, maxBuffer: 2_000_000, signal },
       );
       return { output: result.stdout };
     };
@@ -1294,7 +1308,7 @@ export class Registry {
         .split('\0')
         .filter(Boolean);
       const exists = await exec('git', ['rev-parse', '--verify', 'HEAD'], {
-        ...gitOptions,
+        ...gitOptions(),
         signal,
       }).then(
         () => true,
@@ -1326,13 +1340,35 @@ export class Registry {
         throw Error('Use explicit non-sensitive files');
       return [...allowed];
     };
+    const gitStatus = async (signal?: AbortSignal) => {
+      const { output } = await git(
+        ['status', '--porcelain=v1', '-z', '--branch', '--no-renames', '--untracked-files=all'],
+        signal,
+      );
+      const visible = output.split('\0').filter((entry) => {
+        if (entry.startsWith('## ')) return true;
+        return /^[ MADRCU?!]{2} /.test(entry) && !sensitive(entry.slice(3));
+      });
+      return {
+        output:
+          visible
+            .map((entry) => {
+              if (entry.startsWith('## ')) return entry;
+              const file = entry.slice(3);
+              return (
+                entry.slice(0, 3) + (/[\x00-\x20\x7f"\\]/.test(file) ? JSON.stringify(file) : file)
+              );
+            })
+            .join('\n') + (visible.length ? '\n' : ''),
+      };
+    };
     add(
       'git.status',
       'inspect',
       'Inspect Git working tree and branch.',
       'read',
       empty,
-      (_a, _agent, signal) => git(['status', '--short', '--branch'], signal),
+      (_a, _agent, signal) => gitStatus(signal),
     );
     add(
       'git.branch',
@@ -1340,7 +1376,7 @@ export class Registry {
       'Read current Git branch and upstream tracking status.',
       'read',
       empty,
-      (_a, _agent, signal) => git(['status', '--short', '--branch'], signal),
+      (_a, _agent, signal) => gitStatus(signal),
     );
     add(
       'git.show',
@@ -1440,7 +1476,7 @@ export class Registry {
         await ensureGit(signal);
         const paths = await explicitGitFiles(a.paths, signal);
         if (!host.active(agent)) throw Error('Session revoked');
-        const options = { cwd: w.root, timeout: 20000, maxBuffer: 512000, windowsHide: true };
+        const options = { ...gitOptions(), timeout: 20000, maxBuffer: 512000 };
         // Existing tracked paths need no git add. New paths need intent-to-add only.
         const intent = new Map<string, string>();
         const indexEntry = async (file: string) =>
@@ -1616,16 +1652,25 @@ export class Registry {
         !op.forceAsk &&
         !agent.overrides?.[id] &&
         !agent.toolRules?.[op.category];
+      const grant = (agent as ScopedAgent).scope?.grant;
+      const approvalKey = decision === 'ask' && grant ? rememberedCallKey(id, parsed) : undefined;
+      const canRemember =
+        !!this.host.rememberApproval &&
+        !!approvalKey &&
+        !this.lockedReview(op) &&
+        (operationDependencies[id] || []).every(
+          (dep) => this.decision(agent, dep, this.operations.get(dep)!) === 'allow',
+        ) &&
+        (id !== 'command.shell' ||
+          agentShellDecision(this.host.shellPermission?.() ?? 'ask', agent) === 'allow');
+      const remembered = !!(
+        canRemember &&
+        approvalKey &&
+        grant?.rememberedCalls?.includes(approvalKey)
+      );
       let remember = false;
-      if (!jobControl && decision === 'ask') {
-        const rememberable =
-          !!this.host.rememberApproval &&
-          !this.lockedReview(op) &&
-          (operationDependencies[id] || []).every(
-            (dep) => this.decision(agent, dep, this.operations.get(dep)!) === 'allow',
-          ) &&
-          (id !== 'command.shell' ||
-            agentShellDecision(this.host.shellPermission?.() ?? 'ask', agent) === 'allow');
+      if (!jobControl && decision === 'ask' && !remembered) {
+        const rememberable = canRemember;
         const approval = await this.host.approve(agent, id, parsed, signal, rememberable);
         const failure = approvalError(
           approval === 'always' && !rememberable ? 'invalid' : approval,
@@ -1639,6 +1684,8 @@ export class Registry {
         signal?.throwIfAborted();
         if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)
           throw Error('Session or permissions changed; retry');
+        if (remembered && (!approvalKey || !grant?.rememberedCalls?.includes(approvalKey)))
+          throw Error('Remembered approval revoked; retry');
         return op.handler(parsed, agent, signal);
       };
       let value: unknown;
@@ -1748,7 +1795,7 @@ export class Registry {
         this.host.active(agent) &&
         this.decision(agent, id, op) === decision
       ) {
-        await this.host.rememberApproval?.(agent, id, signal);
+        if (approvalKey) await this.host.rememberApproval?.(agent, id, approvalKey, signal);
       }
       status = 'ok';
       return value;

@@ -1,5 +1,6 @@
 /** Versioned native file operations constrained to authorized roots. Path and hash checks reduce races but are not an OS sandbox. */
 import * as fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import * as p from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { sensitive } from './policy';
@@ -160,12 +161,42 @@ export class Workspace {
     }
     return target;
   }
+  /** Bound reads on a single handle and revalidate its identity before returning bytes. Parent-directory races cannot be fully excluded without OS-level isolation. */
+  private async readChecked(target: string, limit = 2_000_000) {
+    const relative = p.relative(this.root, target);
+    const checked = await this.resolve(relative);
+    const before = await fs.lstat(checked);
+    if (!before.isFile() || before.nlink > 1 || before.size > limit)
+      throw Error('Not a readable regular file or exceeds limit');
+    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    const handle = await fs.open(checked, flags);
+    const same = (a: typeof before, b: typeof before) =>
+      a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs && b.isFile() && b.nlink === 1;
+    try {
+      const opened = await handle.stat();
+      if (!same(before, opened) || opened.size > limit) throw Error('File changed; read it again');
+      const buffer = Buffer.allocUnsafe(opened.size + 1);
+      let bytes = 0;
+      while (bytes < buffer.length) {
+        const part = await handle.read(buffer, bytes, buffer.length - bytes, bytes);
+        if (!part.bytesRead) break;
+        bytes += part.bytesRead;
+      }
+      const after = await handle.stat();
+      const current = await fs.lstat(await this.resolve(relative));
+      if (bytes > limit || bytes !== opened.size || !same(opened, after) || !same(after, current) || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs || current.mtimeMs !== after.mtimeMs || current.ctimeMs !== after.ctimeMs || current.size !== bytes)
+        throw Error('File changed; read it again');
+      return buffer.subarray(0, bytes);
+    } finally {
+      await handle.close();
+    }
+  }
   async read(path: string, start = 1, count = 200) {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000)
       throw Error('Not a readable text file or exceeds 2 MB');
-    const data = await fs.readFile(target);
+    const data = await this.readChecked(target);
     if (data.includes(0)) throw Error('Binary file');
     const raw = decodeText(data);
     const parts = raw.split(/(\r\n|\n)/);
@@ -189,7 +220,7 @@ export class Workspace {
     const base = await this.resolve(path);
     const entries = await fs.readdir(base, { withFileTypes: true });
     const visible = entries
-      .filter((e) => !ignored.has(e.name) && !sensitive(e.name) && !e.isSymbolicLink())
+      .filter((e) => !ignored.has(e.name) && !sensitive(p.relative(this.root, p.join(base, e.name))) && !e.isSymbolicLink())
       .sort(
         (a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name),
       );
@@ -299,7 +330,7 @@ export class Workspace {
     const scanFile = async (target: string, relative: string) => {
       const st = await fs.stat(target);
       if (st.size > 256_000) return;
-      const data = await fs.readFile(target);
+      const data = await this.readChecked(target, 256_000);
       let raw: string;
       try {
         raw = decodeText(data);
@@ -364,7 +395,7 @@ export class Workspace {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
-    const data = await fs.readFile(target);
+    const data = await this.readChecked(target);
     if (hash(data) !== expected) throw Error('File changed; read it again');
     const raw = decodeText(data);
     const lines = raw.match(/[^\n]*\n|[^\n]+$/g) || [];
@@ -393,14 +424,14 @@ export class Workspace {
       kind: st.isDirectory() ? 'directory' : 'file',
       bytes: st.size,
       modified: st.mtime.toISOString(),
-      ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await fs.readFile(target)) } : {}),
+      ...(st.isFile() && st.size <= 2_000_000 ? { hash: hash(await this.readChecked(target)) } : {}),
     };
   }
   async snapshotText(path: string, expected: string) {
     const target = await this.resolve(path),
       st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
-    const original = await fs.readFile(target);
+    const original = await this.readChecked(target);
     if (hash(original) !== expected) throw Error('File changed; read it again');
     return { path, target, expected, original, mode: st.mode, text: decodeText(original) };
   }
@@ -612,7 +643,7 @@ export class Workspace {
       } else {
         if (!st.isFile() || st.size > 2_000_000 || (bytes += st.size) > 8_000_000)
           throw Error('Directory exceeds text snapshot budget');
-        const data = await fs.readFile(checked);
+        const data = await this.readChecked(checked);
         if (data.length > 2_000_000 || data.length !== st.size) throw Error('File changed; retry');
         decodeText(data);
         mutations.push({ path: relative, expected: hash(data), result: null });
@@ -646,7 +677,7 @@ export class Workspace {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
-    const data = await fs.readFile(target);
+    const data = await this.readChecked(target);
     if (hash(data) !== expected) throw Error('File changed; read it again');
     if (data.includes(0)) throw Error('Binary file');
     const counts: number[] = [];
@@ -663,7 +694,7 @@ export class Workspace {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
-    const data = await fs.readFile(target);
+    const data = await this.readChecked(target);
     if (hash(data) !== expected) throw Error('File changed; read it again');
     if (data.includes(0)) throw Error('Binary file');
     const result = decodeText(data) + content;
@@ -686,7 +717,7 @@ export class Workspace {
       await fs.writeFile(temp, result, { flag: 'wx', mode: mode & 0o777 });
       for (let attempt = 0; ; attempt++) {
         await this.resolve(path);
-        if (hash(await fs.readFile(target)) !== expected)
+        if (hash(await this.readChecked(target)) !== expected)
           throw Error('File changed; read it again');
         try {
           await fs.rename(temp, target);
@@ -730,33 +761,21 @@ export class Workspace {
     const mimeType = mediaType(target);
     if (!mimeType) throw Error('Unsupported media type');
     if (st.size > MEDIA_LIMIT) throw Error('Media file exceeds 4 MB');
-    const handle = await fs.open(target, 'r');
-    try {
-      const data = Buffer.allocUnsafe(MEDIA_LIMIT + 1);
-      let bytes = 0;
-      while (bytes < data.length) {
-        const part = await handle.read(data, bytes, data.length - bytes, bytes);
-        if (!part.bytesRead) break;
-        bytes += part.bytesRead;
-      }
-      if (bytes > MEDIA_LIMIT) throw Error('Media file exceeds 4 MB');
-      return {
-        kind: 'media' as const,
-        path,
-        file: target,
-        mimeType,
-        base64: data.subarray(0, bytes).toString('base64'),
-        bytes,
-      };
-    } finally {
-      await handle.close();
-    }
+    const data = await this.readChecked(target, MEDIA_LIMIT);
+    return {
+      kind: 'media' as const,
+      path,
+      file: target,
+      mimeType,
+      base64: data.toString('base64'),
+      bytes: data.length,
+    };
   }
   async remove(path: string, expected: string) {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('Not a supported file');
-    const data = await fs.readFile(target);
+    const data = await this.readChecked(target);
     if (hash(data) !== expected) throw Error('File changed; read it again');
     await fs.unlink(target);
     return { path, deleted: true };

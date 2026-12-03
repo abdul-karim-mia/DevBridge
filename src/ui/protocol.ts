@@ -208,6 +208,7 @@ export const targetActions = [
   'agentExpiry',
   'agentPause',
   'agentTurbo',
+  'agentPreset',
   'agentShell',
   'agentRevoke',
   'agentRotate',
@@ -245,6 +246,7 @@ export const inbound = z.discriminatedUnion('type', [
             )
             .refine((v) => Object.keys(v).length <= 300),
           shell: z.enum(['allow', 'ask', 'block']).optional(),
+          revokeRemembered: z.array(z.string().regex(/^[a-zA-Z][a-zA-Z0-9.]{0,99}:[a-f0-9]{64}$/)).max(300).optional(),
           access: z.enum(['allow', 'block']).optional(),
         })
         .strict(),

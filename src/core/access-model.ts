@@ -41,15 +41,43 @@ export interface AccessPatch {
   tools: Record<string, OperationRule>;
   operations: Record<string, OperationRule>;
   shell?: Decision;
+  revokeRemembered?: string[];
   access?: 'allow' | 'block';
 }
 export const emptyPatch = (): AccessPatch => ({ rules: {}, tools: {}, operations: {} });
+export const developerOperations = [
+  'file.write',
+  'file.patch',
+  'project.test',
+  'project.build',
+  'project.lint',
+  'project.typecheck',
+  'git.commit',
+] as const;
+/** Apply one preset to known operations; never implicitly create workspace grants. */
+export function presetPatch(name: string, rules: Rules, ops: AccessOperation[]): AccessPatch {
+  return {
+    rules: { ...rules },
+    tools: Object.fromEntries(
+      [...new Set(ops.map((op) => op.tool))].map((tool) => [tool, 'inherit']),
+    ),
+    operations: Object.fromEntries(
+      ops.map((op) => [
+        op.id,
+        name === 'Developer' && !op.lockedReview && developerOperations.some((id) => id === op.id)
+          ? 'allow'
+          : 'inherit',
+      ]),
+    ),
+  };
+}
 export const dirtyPatch = (p: AccessPatch) =>
   !!(
     Object.keys(p.rules).length ||
     Object.keys(p.tools).length ||
     Object.keys(p.operations).length ||
     p.shell ||
+    p.revokeRemembered?.length ||
     p.access
   );
 export function targets(m: AccessModel, scope: string, root: string) {
@@ -76,7 +104,7 @@ export function accessOperations(m: AccessModel, scope: string, root: string) {
 export function applyPatch(
   grant: Pick<
     WorkspaceGrant,
-    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows'
+    'rules' | 'overrides' | 'toolRules' | 'rememberedPush' | 'reviewAllows' | 'rememberedCalls'
   >,
   patch: AccessPatch,
   ops: AccessOperation[],
@@ -120,10 +148,21 @@ export function applyPatch(
     )
       reviewAllows.add(op.id);
   }
+  const rememberedCalls = (grant.rememberedCalls || []).filter((key) => {
+    const op = ops.find((o) => o.id === key.split(':')[0]);
+    return (
+      !!op &&
+      !patch.revokeRemembered?.includes(key) &&
+      !Object.hasOwn(patch.rules, op.group) &&
+      !Object.hasOwn(patch.tools, op.tool) &&
+      !Object.hasOwn(patch.operations, op.id)
+    );
+  });
   return {
     rules,
     overrides,
     toolRules,
+    ...(rememberedCalls.length ? { rememberedCalls } : {}),
     reviewAllows: [...reviewAllows],
     ...(rememberedPush ? { rememberedPush: true } : {}),
   };
@@ -131,13 +170,22 @@ export function applyPatch(
 export function validatePatch(m: AccessModel, scope: string, root: string, patch: AccessPatch) {
   if (!dirtyPatch(patch)) throw Error('No permission changes');
   if (scope === 'defaults') {
-    if (root !== '*' || patch.access) throw Error('Invalid default scope');
+    if (root !== '*' || patch.access || patch.revokeRemembered?.length)
+      throw Error('Invalid default scope');
   } else {
     if (patch.shell)
       throw Error('The workspace-wide shell default and Deny ceiling are changed under Defaults');
     if (scope !== 'all' && !m.agents.some((a) => a.id === scope)) throw Error('Agent unavailable');
     if (root !== '*' && !m.roots.some((r) => r.id === root)) throw Error('Workspace unavailable');
     const selected = targets(m, scope, root);
+    if (
+      patch.revokeRemembered?.length &&
+      (scope === 'all' ||
+        root === '*' ||
+        selected.length !== 1 ||
+        patch.revokeRemembered.some((key) => !selected[0].grant.rememberedCalls?.includes(key)))
+    )
+      throw Error('Select the exact remembered approval in an existing workspace grant');
     if (patch.access) {
       if (scope === 'all' || root === '*')
         throw Error('Select one agent and workspace to change access');

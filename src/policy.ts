@@ -30,10 +30,21 @@ export const presets = {
     external: 'ask',
   },
 } satisfies Record<string, Rules>;
-export type Preset = keyof typeof presets;
+export const permissionPresets = {
+  Safe: presets.Observer,
+  Auto: { read: 'allow', edit: 'ask', delete: 'ask', execute: 'ask', gitWrite: 'ask', external: 'ask' },
+  Developer: presets.Developer,
+} satisfies Record<string, Rules>;
+export type Preset = keyof typeof permissionPresets;
+export type AgentPreset = Preset | 'Turbo';
+export const agentPresets = ['Safe', 'Auto', 'Developer', 'Turbo'] as const;
+export function presetName(rules: Rules): Preset | 'Custom' {
+  return (Object.keys(permissionPresets) as Preset[]).find((name) => groups.every((g) => permissionPresets[name][g] === rules[g])) || 'Custom';
+}
 export interface WorkspaceGrant {
   generation: string;
   rememberedPush?: boolean;
+  rememberedCalls?: string[];
   reviewAllows?: string[];
   rules: Rules;
   toolRules?: Record<string, Decision>;
@@ -102,6 +113,38 @@ export function validOverrides(v: unknown): Record<string, Decision> | undefined
       out[k] = val as Decision;
   return Object.keys(out).length ? out : undefined;
 }
+/** Hash validated parameters without retaining raw arguments or secrets. */
+export function rememberedCallKey(operation: string, args: unknown): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value !== null && typeof value === 'object')
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([key, val]) => [key, canonical(val)]),
+      );
+    return value;
+  };
+  return (
+    operation +
+    ':' +
+    createHash('sha256')
+      .update(JSON.stringify(canonical(args)) ?? 'null')
+      .digest('hex')
+  );
+}
+export function validRememberedCalls(value: unknown): string[] {
+  return Array.isArray(value)
+    ? [
+        ...new Set(
+          value.filter(
+            (key): key is string =>
+              typeof key === 'string' && /^[a-zA-Z][a-zA-Z0-9.]{0,99}:[a-f0-9]{64}$/.test(key),
+          ),
+        ),
+      ].slice(0, 300)
+    : [];
+}
 /** Validate persisted records defensively. Reject invalid, expired, duplicated and unscoped credentials. */
 export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth = false): Agent[] {
   if (!Array.isArray(raw)) return [];
@@ -144,8 +187,10 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
               ),
             ].slice(0, 300)
           : [];
+        const rememberedCalls = validRememberedCalls(gr.rememberedCalls);
         workspaces[wid] = {
           generation: gr.generation,
+          ...(rememberedCalls.length ? { rememberedCalls } : {}),
           ...(gr.rememberedPush === true && overrides?.['git.push'] === 'allow'
             ? { rememberedPush: true }
             : {}),
@@ -254,7 +299,7 @@ export function redact(value: string): string {
           )
         )
           return match;
-        if (/[?<>+*]|===|!==|^[a-z_$][\w$]*\.[a-z_$][\w$]*/i.test(val)) return match;
+        // Credential values may contain punctuation or resemble property references.
         return prefix + '[REDACTED]';
       },
     );
@@ -292,7 +337,7 @@ export function redactSlice(full: string, start: number, end: number): string {
           )
         )
           continue;
-        if (/[?<>+*]|===|!==|^[a-z_$][\w$]*\.[a-z_$][\w$]*/i.test(val)) continue;
+        // Apply the same conservative credential masking across slice boundaries.
       }
       const s = Math.max(relStart, mStart) - relStart,
         e = Math.min(relEnd, mEnd) - relStart;

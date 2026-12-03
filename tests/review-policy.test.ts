@@ -14,7 +14,15 @@ import {
   type Agent,
   type ScopedAgent,
 } from '../src/policy';
-import { applyPatch, bulkPatch, emptyPatch, effectiveRule } from '../src/core/access-model';
+import {
+  applyPatch,
+  bulkPatch,
+  emptyPatch,
+  effectiveRule,
+  grantDecision,
+  presetPatch,
+} from '../src/core/access-model';
+import { rememberedCallKey } from '../src/policy';
 const ops = Registry.templateCatalog();
 const op = (id: string) => {
   const found = ops.find((o) => o.id === id);
@@ -116,10 +124,9 @@ test('live registry remembers checkpoint restoration and denies unauthorized reu
         approvals++;
         return 'always';
       },
-      rememberApproval: async (a, id) => {
+      rememberApproval: async (a, _id, key) => {
         const g = (a as ScopedAgent).scope.grant;
-        g.overrides = { ...g.overrides, [id]: 'allow' };
-        g.reviewAllows = [id];
+        g.rememberedCalls = [...(g.rememberedCalls || []), key];
       },
       audit: () => {},
     });
@@ -147,8 +154,8 @@ test('live registry remembers checkpoint restoration and denies unauthorized reu
       );
       await router.call(agent, 'edit', 'checkpoint.restore', { id: edit.checkpoint }, 12000, id);
     }
-    assert.equal(approvals, 1);
-    assert.equal(router.discover(agent, '', 'checkpoint.restore', 0, id)[0].permission, 'allow');
+    assert.equal(approvals, 2);
+    assert.equal(router.discover(agent, '', 'checkpoint.restore', 0, id)[0].permission, 'ask');
     agent.workspaces![id].rules.edit = 'block';
     await assert.rejects(
       router.call(
@@ -165,4 +172,49 @@ test('live registry remembers checkpoint restoration and denies unauthorized reu
     await jobs.stopAll();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('Developer preset permits normal edits and project tasks but not destructive or arbitrary execution', () => {
+  const original = { rules: { ...presets.Developer }, overrides: {}, toolRules: {} };
+  const grant = applyPatch(original, presetPatch('Developer', presets.Developer, ops), ops);
+  for (const id of [
+    'file.create',
+    'file.replace',
+    'file.write',
+    'file.patch',
+    'project.test',
+    'project.build',
+    'git.commit',
+  ])
+    assert.equal(grantDecision(ops, grant, 'ask', id), 'allow', id);
+  for (const id of ['file.delete', 'file.changeSet', 'command.run', 'command.shell', 'git.push'])
+    assert.equal(grantDecision(ops, grant, 'ask', id), 'ask', id);
+  const locked = ops.map((o) => (o.id === 'file.write' ? { ...o, lockedReview: true } : o));
+  const lockedGrant = applyPatch(
+    original,
+    presetPatch('Developer', presets.Developer, locked),
+    locked,
+  );
+  assert.equal(grantDecision(locked, lockedGrant, 'ask', 'file.write'), 'ask');
+  const denied = applyPatch(
+    grant,
+    { ...emptyPatch(), operations: { 'file.replaceMany': 'block' } },
+    ops,
+  );
+  assert.equal(grantDecision(ops, denied, 'ask', 'file.write'), 'block');
+});
+
+test('revoking one remembered approval leaves other exact approvals and rules intact', () => {
+  const first = rememberedCallKey('command.run', { executable: 'node', args: ['-v'] });
+  const second = rememberedCallKey('command.run', { executable: 'node', args: ['--help'] });
+  const original = {
+    rules: { ...presets.Developer },
+    overrides: {},
+    toolRules: {},
+    rememberedCalls: [first, second],
+  };
+  const next = applyPatch(original, { ...emptyPatch(), revokeRemembered: [first] }, ops);
+  assert.deepEqual(next.rememberedCalls, [second]);
+  assert.deepEqual(next.rules, original.rules);
+  assert.deepEqual(original.rememberedCalls, [first, second]);
 });

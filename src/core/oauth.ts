@@ -294,6 +294,8 @@ export class OAuthServer {
   private registrationTimes = new Map<string, number>();
   private requestWindows = new Map<string, { started: number; count: number }>();
   private inFlight = 0;
+  private credentialInFlight = 0;
+  private proofWindows = new Map<string, { started: number; count: number }>();
   private closed = false;
   constructor(
     endpoint: string,
@@ -385,6 +387,9 @@ export class OAuthServer {
       throw Error('Enter the exact HTTPS callback URI from the web client');
     if (this.clients.size >= 128) throw Error('OAuth client limit reached');
     this.pair = { profile, mode, approve, redirect, expires: Date.now() + 15 * 60_000 };
+    // A locally initiated pairing starts its own public registration/authorize budget.
+    this.requestWindows.delete('/register');
+    this.requestWindows.delete('/authorize');
     if (mode !== 'manual') return;
     const id = 'devbridge-' + random(),
       secret = confidential ? random() : undefined;
@@ -425,6 +430,15 @@ export class OAuthServer {
         this.registrationTimes.delete(id);
       }
     if (this.pair && this.pair.expires <= now) this.pair = undefined;
+    for (const [id, window] of this.proofWindows) if (now - window.started >= 60000) this.proofWindows.delete(id);
+  }
+  private consumeProof(agent: Agent) {
+    const now = Date.now();
+    const current = this.proofWindows.get(agent.id);
+    const budget = current && now - current.started < 60000 ? current : { started: now, count: 0 };
+    if (budget.count >= 60) throw new OAuthError('temporarily_unavailable', 429);
+    budget.count++;
+    this.proofWindows.set(agent.id, budget);
   }
   private pairing() {
     if (this.closed || !this.pair || this.pair.expires <= Date.now())
@@ -570,6 +584,7 @@ export class OAuthServer {
     this.clients.clear();
     this.registrationTimes.clear();
     this.requestWindows.clear();
+    this.proofWindows.clear();
     this.pending.clear();
     this.codes.clear();
     this.sessions.clear();
@@ -593,19 +608,21 @@ export class OAuthServer {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    // Per-route global limits do not trust spoofable proxy headers. Browser polling has its own budget.
+    // Public endpoints keep bounded budgets without trusting spoofable proxy headers.
+    // Invalid credential traffic must not exhaust a verified client's proof budget.
+    const credentialRoute = path === '/token' || path === '/revoke';
     const now = Date.now();
     const window = this.requestWindows.get(path);
     const budget = window && now - window.started < 60000 ? window : { started: now, count: 0 };
     this.requestWindows.set(path, budget);
     const limit = path === '/oauth/pending' || path.startsWith('/.well-known/') ? 180 : 60;
-    if (budget.count >= limit || this.inFlight >= 16) {
+    if ((!credentialRoute && budget.count >= limit) || (credentialRoute ? this.credentialInFlight >= 16 : this.inFlight >= 16)) {
       res.setHeader('Retry-After', '60');
       json(res, 429, { error: 'temporarily_unavailable' });
       return true;
     }
-    budget.count++;
-    this.inFlight++;
+    if (credentialRoute) this.credentialInFlight++;
+    else { budget.count++; this.inFlight++; }
     try {
       if (this.closed || req.headers.origin) throw new OAuthError('invalid_request', 403);
       this.prune();
@@ -811,6 +828,7 @@ export class OAuthServer {
             verifier = p.get('code_verifier') || '';
           if (
             !code ||
+            code.expires <= Date.now() ||
             code.request.client !== client ||
             p.get('redirect_uri') !== code.request.redirect ||
             !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
@@ -819,6 +837,7 @@ export class OAuthServer {
             code.agent.paused
           )
             throw new OAuthError('invalid_grant');
+          this.consumeProof(code.agent);
           this.codes.delete(key);
           const s: Session = {
             client,
@@ -851,6 +870,7 @@ export class OAuthServer {
           if (n !== s.sequence || s.sequence >= Number.MAX_SAFE_INTEGER - 2)
             throw new OAuthError('invalid_grant');
           if (p.has('scope') && p.get('scope') !== s.scope) throw new OAuthError('invalid_scope');
+          this.consumeProof(s.agent);
           s.sequence++;
           const tokens = this.issue(s);
           await this.commit();
@@ -865,13 +885,16 @@ export class OAuthServer {
         } else throw new OAuthError('unsupported_grant_type');
       }
     } catch (e) {
-      if (!res.headersSent)
-        json(res, e instanceof OAuthError ? e.status : 400, {
-          error: e instanceof OAuthError ? e.code : 'invalid_request',
+      if (!res.headersSent) {
+        const limited = (credentialRoute && ++budget.count > limit) || (e instanceof OAuthError && e.status === 429);
+        if (limited) res.setHeader('Retry-After', '60');
+        json(res, limited ? 429 : e instanceof OAuthError ? e.status : 400, {
+          error: limited ? 'temporarily_unavailable' : e instanceof OAuthError ? e.code : 'invalid_request',
         });
-      else res.end();
+      } else res.end();
     } finally {
-      this.inFlight--;
+      if (credentialRoute) this.credentialInFlight--;
+      else this.inFlight--;
     }
     return true;
   }
