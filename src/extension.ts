@@ -60,6 +60,8 @@ import { executionEnvironment, type EnvironmentMode } from './core/environment';
 import { SavedAudit } from './core/saved-audit';
 import { ApprovalManager, formatApprovalDetail, type ApprovalDecision } from './core/approvals';
 import { credentialText, rotateDigest, type CredentialFormat } from './core/credential-format';
+import { diagnosticsFilter } from './core/diagnostics-filter';
+import { currentTask } from './core/request-task';
 import {
   setupLinks,
   clientLink,
@@ -142,13 +144,43 @@ class Controller {
   private legacyEnabled = false;
   private tunnel = new Tunnel();
   private shutdown?: Promise<void>;
-  private jobs = new Jobs(4, () => {
-    const config = vscode.workspace.getConfiguration('devbridge');
-    return executionEnvironment(
-      config.inspect<EnvironmentMode>('executionEnvironment')?.globalValue || 'inherited',
-      config.inspect<string[]>('executionEnvironmentVariables')?.globalValue || [],
-    );
-  });
+  private jobs = new Jobs(
+    4,
+    () => {
+      const config = vscode.workspace.getConfiguration('devbridge');
+      return executionEnvironment(
+        config.inspect<EnvironmentMode>('executionEnvironment')?.globalValue || 'inherited',
+        config.inspect<string[]>('executionEnvironmentVariables')?.globalValue || [],
+      );
+    },
+    (job) => {
+      this.sidebar?.activity();
+      this.updateStatusBar();
+      if (
+        !this.endpoint ||
+        this.shutdown ||
+        vscode.workspace.getConfiguration('devbridge').inspect<boolean>('notifyJobs')
+          ?.globalValue === false
+      )
+        return;
+      const purpose = job.taskLabel || 'Managed process';
+      if (job.state === 'failed')
+        void vscode.window
+          .showWarningMessage(
+            'DevBridge process failed: ' + purpose + ' (exit ' + (job.exitCode ?? 'unknown') + ')',
+            'View Activity',
+          )
+          .then((choice) => {
+            if (choice) return this.sidebar.navigate('Activity');
+          });
+      else if (job.state === 'done' && job.duration >= 30000)
+        void vscode.window
+          .showInformationMessage('DevBridge process completed: ' + purpose, 'View Activity')
+          .then((choice) => {
+            if (choice) return this.sidebar.navigate('Activity');
+          });
+    },
+  );
   private savedAudit: SavedAudit;
   private statusBar = vscode.window.createStatusBarItem(
     'devbridge.gateway',
@@ -506,6 +538,7 @@ class Controller {
       shellPermission: this.shellPermission,
       jobCards: this.jobs.snapshot().map((j) => ({
         ...j,
+        ownerId: j.owner.split(':')[0],
         owner:
           this.agents.find((a) => j.owner === a.id || j.owner.startsWith(a.id + ':'))?.name ||
           'Agent',
@@ -551,6 +584,20 @@ class Controller {
             'Turbo-enabled: ' + agents.filter((a) => a.turbo).length,
             'Active requests: ' + (this.gateway?.stats.active || 0),
           ]),
+      ...(!this.joined && this.endpoint
+        ? this.activityManager
+            .recent()
+            .filter((r) => ['queued', 'running', 'awaiting-approval'].includes(r.status))
+            .slice(0, 3)
+            .map((r) => r.agent + ' — ' + (r.label || r.operation) + ' (' + r.operation + ')')
+        : []),
+      ...(!this.joined && this.endpoint
+        ? this.jobs
+            .snapshot()
+            .filter((j) => j.state === 'running' || j.state === 'stopping')
+            .slice(0, 2)
+            .map((j) => 'Process: ' + (j.taskLabel || 'Managed process'))
+        : []),
       'Control Center: DevBridge in the Activity Bar',
     ];
     this.statusBar.tooltip = details.join('\n');
@@ -1332,6 +1379,19 @@ class Controller {
             'Ask again before the next remote connection. Does not revoke agent credentials or disconnect the current gateway.',
         },
         {
+          key: 'notifyJobs',
+          label: 'Notify about failed and long-running completed jobs',
+          kind: 'checkbox',
+          description: 'Avoids notifications for routine successful calls or cancelled processes.',
+        },
+        {
+          key: 'logTaskLabels',
+          label: 'Include task labels in the VS Code output log',
+          kind: 'checkbox',
+          description:
+            'Off by default. VS Code may persist output logs to disk. Agent-provided labels are untrusted text and redaction is best effort.',
+        },
+        {
           key: 'persistAudit',
           label: 'Persist metadata-only audit',
           kind: 'checkbox',
@@ -1374,6 +1434,8 @@ class Controller {
           config.inspect<string[]>('executionEnvironmentVariables')?.globalValue || []
         ).join(', '),
         persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
+        notifyJobs: config.inspect<boolean>('notifyJobs')?.globalValue !== false,
+        logTaskLabels: config.inspect<boolean>('logTaskLabels')?.globalValue === true,
         cloudflaredPath: config.inspect<string>('cloudflaredPath')?.globalValue || 'cloudflared',
         ngrokPath: config.inspect<string>('ngrokPath')?.globalValue || 'ngrok',
         ngrokSdkPath: config.inspect<string>('ngrokSdkPath')?.globalValue || '',
@@ -1399,6 +1461,16 @@ class Controller {
     );
     await config.update('executionEnvironmentVariables', names, vscode.ConfigurationTarget.Global);
     await config.update('persistAudit', result.persistAudit, vscode.ConfigurationTarget.Global);
+    await config.update(
+      'notifyJobs',
+      result.notifyJobs === true,
+      vscode.ConfigurationTarget.Global,
+    );
+    await config.update(
+      'logTaskLabels',
+      result.logTaskLabels === true,
+      vscode.ConfigurationTarget.Global,
+    );
     for (const key of ['cloudflaredPath', 'ngrokPath', 'ngrokSdkPath'] as const)
       await config.update(key, result[key], vscode.ConfigurationTarget.Global);
     await this.context.workspaceState.update(
@@ -2202,14 +2274,22 @@ class Controller {
         this.transportMode,
         limits,
         this.legacyEnabled,
-        (agent, tool, operation, workspace, args) => {
+        (agent, tool, operation, workspace, args, task) => {
           const roots = router.list(agent);
           const label = workspace
             ? roots.find((r) => r.id === workspace)?.name || 'Unavailable workspace'
             : roots.length === 1
               ? roots[0].name
               : 'Gateway';
-          return this.activityManager.begin(agent.id, agent.name, label, tool, operation, args);
+          return this.activityManager.begin(
+            agent.id,
+            agent.name,
+            label,
+            tool,
+            operation,
+            args,
+            task,
+          );
         },
         this.provider === 'Localhost',
       );
@@ -2729,6 +2809,18 @@ class Controller {
       active: (a) => router.isActive(a),
       approve: async (a, op, args, signal, rememberable) => {
         const parent = (a as import('./policy').ScopedAgent).scope?.parent || a;
+        const task = currentTask();
+        let directoryManifest: unknown;
+        if (op === 'directory.delete') {
+          const request = args as { path: string; hash: string };
+          const plan = await workspace.planDirectoryDelete(request.path);
+          if (plan.hash !== request.hash) throw Error('Directory changed; preview again');
+          directoryManifest = plan.mutations.map(({ path, expected, kind }) => ({
+            path,
+            hash: expected,
+            kind,
+          }));
+        }
         const detail = formatApprovalDetail(
           a.name,
           name,
@@ -2738,29 +2830,46 @@ class Controller {
           args,
           op === 'checkpoint.restore' || op === 'checkpoint.restoreChanges'
             ? registry.checkpointDetails(a, (args as { id: string }).id)
-            : op === 'directory.delete'
-              ? (
-                  await workspace.planDirectoryDelete((args as { path: string }).path)
-                ).mutations.map(({ path, expected, kind }) => ({ path, hash: expected, kind }))
-              : undefined,
+            : directoryManifest,
         );
-        return this.approvals.request(
-          { agentId: parent.id, agent: a.name, workspace: name, operation: op, rememberable },
-          detail,
-          () => router.isActive(a),
-          signal,
-          120000,
-          kind === 'editor' && op === 'checkpoint.restore'
-            ? async () =>
-                showPreparedPreview(
-                  await registry.prepareCheckpointPreview(a, (args as { id: string }).id),
-                  () => router.isActive(a) && !signal?.aborted,
-                )
-            : kind === 'editor' && previewableEdits.has(op)
-              ? () =>
-                  showEditPreview(workspace, op, args, () => router.isActive(a) && !signal?.aborted)
-              : undefined,
-        );
+        if (task) this.activityManager.setAwaitingApproval(task.requestId, true);
+        try {
+          return await this.approvals.request(
+            {
+              agentId: parent.id,
+              agent: a.name,
+              workspace: name,
+              operation: op,
+              rememberable,
+              label: task?.label,
+            },
+            (task
+              ? (task.source === 'agent' ? 'Agent-provided purpose: ' : 'Generated purpose: ') +
+                task.label +
+                '\n\n'
+              : '') + detail,
+            () => router.isActive(a),
+            signal,
+            120000,
+            kind === 'editor' && op === 'checkpoint.restore'
+              ? async () =>
+                  showPreparedPreview(
+                    await registry.prepareCheckpointPreview(a, (args as { id: string }).id),
+                    () => router.isActive(a) && !signal?.aborted,
+                  )
+              : kind === 'editor' && previewableEdits.has(op)
+                ? () =>
+                    showEditPreview(
+                      workspace,
+                      op,
+                      args,
+                      () => router.isActive(a) && !signal?.aborted,
+                    )
+                : undefined,
+          );
+        } finally {
+          if (task) this.activityManager.setAwaitingApproval(task.requestId, false);
+        }
       },
       rememberApproval: async (a, op, signal) => {
         const scope = (a as import('./policy').ScopedAgent).scope;
@@ -2826,8 +2935,16 @@ class Controller {
           ' · ' +
           ms +
           'ms';
-        this.log.appendLine(entry);
-        this.activity = [entry, ...this.activity].slice(0, 100);
+        const task = currentTask();
+        this.log.appendLine(
+          entry +
+            (task &&
+            vscode.workspace.getConfiguration('devbridge').inspect<boolean>('logTaskLabels')
+              ?.globalValue === true
+              ? ' · ' + task.label
+              : ''),
+        );
+        this.activity = [entry + (task ? ' · ' + task.label : ''), ...this.activity].slice(0, 100);
         this.sidebar.activity();
       },
     });
@@ -3002,7 +3119,8 @@ class Controller {
               rejectDirty(target);
               await peer.call(item.id, 'beforeWrite', { path: relative(target) });
             },
-            diagnostics: () => peer.call(item.id, 'diagnostics', {}),
+            diagnostics: (filter: import('./core/diagnostics-filter').DiagnosticsFilter) =>
+              peer.call(item.id, 'diagnostics', filter),
             activeEditor: () => peer.call(item.id, 'activeEditor', {}),
             symbols: (target: string) => peer.call(item.id, 'symbols', { path: relative(target) }),
             intelligence: (
@@ -3082,8 +3200,7 @@ class Controller {
           return entry.editor.activeEditor();
         }
         if (method === 'diagnostics') {
-          z.object({}).strict().parse(args);
-          return entry.editor.diagnostics();
+          return entry.editor.diagnostics(diagnosticsFilter.parse(args));
         }
         if (method === 'beforeWrite' || method === 'symbols') {
           const { path } = z

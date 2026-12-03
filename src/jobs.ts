@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { redactSlice } from './policy';
 import { diagnosticText } from './core/activity';
+import { currentTask } from './core/request-task';
 import { RetentionBudget } from './core/retention';
 import {
   advertisedPorts,
@@ -27,6 +28,8 @@ interface Job {
   started: number;
   settled: boolean;
   label: string;
+  taskLabel?: string;
+  requestId?: string;
   revision: number;
   resource?: string;
   done: Promise<void>;
@@ -61,6 +64,13 @@ export class Jobs {
   constructor(
     private limit = 4,
     private environment: () => NodeJS.ProcessEnv = () => process.env,
+    private onSettled?: (job: {
+      id: string;
+      state: Job['state'];
+      taskLabel?: string;
+      duration: number;
+      exitCode: number | null;
+    }) => void,
   ) {}
   commandEnvironment() {
     return this.environment();
@@ -143,6 +153,8 @@ export class Jobs {
       resource,
       done,
       label: diagnosticText(executable + ' ' + args.join(' ')).slice(0, 160),
+      taskLabel: currentTask()?.label,
+      requestId: currentTask()?.requestId,
       revision: 0,
     };
     this.jobs.set(job.id, job);
@@ -189,6 +201,15 @@ export class Jobs {
       job.revision++;
       clearTimeout(timer);
       settle();
+      try {
+        this.onSettled?.({
+          id: job.id,
+          state: job.state,
+          taskLabel: job.taskLabel,
+          duration: Date.now() - job.started,
+          exitCode: job.exitCode,
+        });
+      } catch {}
     };
     child.on('error', (e) => {
       append(e.message);
@@ -217,6 +238,8 @@ export class Jobs {
       started: j.started,
       exitCode: j.exitCode,
       label: j.label,
+      taskLabel: j.taskLabel,
+      requestId: j.requestId,
       revision: j.revision,
       characters: j.output.length + j.dropped,
     }));
@@ -340,10 +363,30 @@ export class Jobs {
     id: string,
     offset = 0,
     stream: 'combined' | 'stdout' | 'stderr' = 'combined',
+    tailLines?: number,
   ) {
     const j = this.get(owner, id);
     const { text, dropped } =
       stream === 'combined' ? { text: j.output, dropped: j.dropped } : j.streams[stream];
+    if (tailLines !== undefined) {
+      let pos = text.length;
+      if (text.endsWith('\n')) pos--;
+      for (let n = 0; n < tailLines; n++) {
+        pos = pos > 0 ? text.lastIndexOf('\n', pos - 1) : -1;
+        if (pos < 0) break;
+      }
+      const rel = Math.max(pos + 1, text.length - 8000, 0);
+      return {
+        id,
+        state: j.state,
+        exitCode: j.exitCode,
+        output: redactSlice(text, rel, text.length),
+        nextOffset: dropped + text.length,
+        dropped,
+        stream,
+        tail: true,
+      };
+    }
     const start = Math.min(Math.max(offset, dropped), dropped + text.length);
     const rel = start - dropped;
     let end = Math.min(text.length, rel + 8000);

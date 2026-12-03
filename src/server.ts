@@ -10,6 +10,13 @@ import { z } from 'zod';
 import { Agent, authenticate, neverExpires } from './policy';
 import { Registry, descriptions, bounded, errorTag } from './registry';
 import type { TraceHandle } from './core/activity';
+import {
+  createTask,
+  taskLabelSchema,
+  taskLabelDescription,
+  withTask,
+  type RequestTask,
+} from './core/request-task';
 import { WorkspaceRouter } from './router';
 import { Media, isMedia } from './media';
 import { Limits, profiles, Scheduler } from './scheduler';
@@ -69,6 +76,7 @@ export class Gateway {
       operation: string,
       workspace: string | undefined,
       args: unknown,
+      task?: RequestTask,
     ) => TraceHandle,
     private localOnly = false,
   ) {
@@ -335,9 +343,10 @@ export class Gateway {
       operation: string,
       workspace: string | undefined,
       args: unknown,
+      task: RequestTask,
     ) => {
       try {
-        return this.trace?.(agent, tool, operation, workspace, args);
+        return this.trace?.(agent, tool, operation, workspace, args, task);
       } catch {
         return undefined;
       }
@@ -358,8 +367,10 @@ export class Gateway {
       'discover',
       {
         description:
-          'Find allowed operations; specify workspace when needed. Exact ID returns schema; operations returns up to six schemas.',
+          'Find allowed operations; specify workspace when needed. Exact ID returns schema; operations returns up to six schemas. ' +
+          taskLabelDescription,
         inputSchema: {
+          label: taskLabelSchema,
           query: z.string().max(256).optional(),
           operation: z.string().max(100).optional(),
           operations: z.array(z.string().min(1).max(100)).min(1).max(6).optional(),
@@ -370,7 +381,9 @@ export class Gateway {
         annotations: { readOnlyHint: true },
       },
       async (a) => {
-        const trace = observe('discover', a.operation || 'discover', a.workspace, a);
+        const task = createTask('discover', a.operation || 'discover', a.label);
+        const { label: _label, ...args } = a;
+        const trace = observe('discover', a.operation || 'discover', a.workspace, args, task);
         try {
           const result = await schedule(() => {
             started(trace);
@@ -401,9 +414,13 @@ export class Gateway {
       mcp.registerTool(
         category,
         {
-          description: description + ' Use discover for arguments; workspace.list for IDs.',
+          description:
+            description +
+            ' Use discover for arguments; workspace.list for IDs. ' +
+            taskLabelDescription,
           inputSchema: {
             operation: z.string().min(1).max(100),
+            label: taskLabelSchema,
             workspace,
             args: z.record(z.string(), z.unknown()).optional(),
           },
@@ -415,89 +432,92 @@ export class Gateway {
           },
         },
         async (a, extra) => {
-          const trace = observe(category, a.operation, a.workspace, a.args ?? {});
+          const task = createTask(category, a.operation, a.label);
+          const trace = observe(category, a.operation, a.workspace, a.args ?? {}, task);
           try {
-            const response = await schedule(async () => {
-              started(trace);
-              const signal = AbortSignal.any([controller.signal, extra.signal]);
-              const progress = extra._meta?.progressToken;
-              if (streaming && progress !== undefined)
-                await extra
-                  .sendNotification({
-                    method: 'notifications/progress',
-                    params: {
-                      progressToken: progress,
-                      progress: 0,
-                      total: 1,
-                      message: 'Running operation',
-                    },
-                  })
-                  .catch(() => {});
-              let release: (() => void) | undefined;
-              if (category === 'read' && a.operation === 'file.readMedia') {
-                if (!retainMedia) throw Error('Media transfer requires modern Streamable HTTP');
-                const current = this.mediaInFlight.get(agent.id) || 0;
-                if (current >= 2 || this.totalMediaInFlight() >= 6)
-                  throw Error('Media transfer capacity reached; retry later');
-                this.mediaInFlight.set(agent.id, current + 1);
-                let released = false;
-                release = () => {
-                  if (!released) {
-                    released = true;
-                    const left = (this.mediaInFlight.get(agent.id) || 1) - 1;
-                    if (left > 0) this.mediaInFlight.set(agent.id, left);
-                    else this.mediaInFlight.delete(agent.id);
-                  }
-                };
-              }
-              try {
-                let result: string | Media;
-                if (this.registry instanceof WorkspaceRouter)
-                  result = await this.registry.call(
-                    agent,
-                    category,
-                    a.operation,
-                    a.args ?? {},
-                    this.maxOutput(),
-                    a.workspace,
-                    signal,
-                  );
-                else {
-                  const value = await this.registry.invoke(
-                    agent,
-                    category,
-                    a.operation,
-                    a.args ?? {},
-                    signal,
-                  );
-                  result = isMedia(value)
-                    ? value
-                    : this.registry.format(agent, a.operation, value, this.maxOutput());
-                }
-                if (!stillActive() || signal.aborted) throw Error('Request cancelled');
+            const response = await schedule(() =>
+              withTask(task, async () => {
+                started(trace);
+                const signal = AbortSignal.any([controller.signal, extra.signal]);
+                const progress = extra._meta?.progressToken;
                 if (streaming && progress !== undefined)
                   await extra
                     .sendNotification({
                       method: 'notifications/progress',
                       params: {
                         progressToken: progress,
-                        progress: 1,
+                        progress: 0,
                         total: 1,
-                        message: 'Completed',
+                        message: 'Running operation',
                       },
                     })
                     .catch(() => {});
-                if (typeof result === 'string') return text(result);
-                const content = mediaContent(result);
-                if (release && retainMedia) {
-                  retainMedia(release);
-                  release = undefined;
+                let release: (() => void) | undefined;
+                if (category === 'read' && a.operation === 'file.readMedia') {
+                  if (!retainMedia) throw Error('Media transfer requires modern Streamable HTTP');
+                  const current = this.mediaInFlight.get(agent.id) || 0;
+                  if (current >= 2 || this.totalMediaInFlight() >= 6)
+                    throw Error('Media transfer capacity reached; retry later');
+                  this.mediaInFlight.set(agent.id, current + 1);
+                  let released = false;
+                  release = () => {
+                    if (!released) {
+                      released = true;
+                      const left = (this.mediaInFlight.get(agent.id) || 1) - 1;
+                      if (left > 0) this.mediaInFlight.set(agent.id, left);
+                      else this.mediaInFlight.delete(agent.id);
+                    }
+                  };
                 }
-                return content;
-              } finally {
-                release?.();
-              }
-            });
+                try {
+                  let result: string | Media;
+                  if (this.registry instanceof WorkspaceRouter)
+                    result = await this.registry.call(
+                      agent,
+                      category,
+                      a.operation,
+                      a.args ?? {},
+                      this.maxOutput(),
+                      a.workspace,
+                      signal,
+                    );
+                  else {
+                    const value = await this.registry.invoke(
+                      agent,
+                      category,
+                      a.operation,
+                      a.args ?? {},
+                      signal,
+                    );
+                    result = isMedia(value)
+                      ? value
+                      : this.registry.format(agent, a.operation, value, this.maxOutput());
+                  }
+                  if (!stillActive() || signal.aborted) throw Error('Request cancelled');
+                  if (streaming && progress !== undefined)
+                    await extra
+                      .sendNotification({
+                        method: 'notifications/progress',
+                        params: {
+                          progressToken: progress,
+                          progress: 1,
+                          total: 1,
+                          message: 'Completed',
+                        },
+                      })
+                      .catch(() => {});
+                  if (typeof result === 'string') return text(result);
+                  const content = mediaContent(result);
+                  if (release && retainMedia) {
+                    retainMedia(release);
+                    release = undefined;
+                  }
+                  return content;
+                } finally {
+                  release?.();
+                }
+              }),
+            );
             finish(trace, 'ok', response);
             return response;
           } catch (e) {

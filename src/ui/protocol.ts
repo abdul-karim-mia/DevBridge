@@ -98,10 +98,13 @@ export interface AgentCard {
 export interface JobCard {
   id: string;
   owner: string;
+  ownerId?: string;
   state: string;
   started: number;
   exitCode: number | null;
   label?: string;
+  taskLabel?: string;
+  requestId?: string;
   revision?: number;
   characters?: number;
 }

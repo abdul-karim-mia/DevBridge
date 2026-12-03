@@ -15,6 +15,7 @@ interface Checkpoint {
   changes: ChangeSnapshot[];
   bytes: number;
   restored: boolean;
+  operation?: string;
   release?: () => void;
 }
 /** Session-local, bounded, workspace-scoped snapshots. Never return source text in history metadata. */
@@ -28,7 +29,7 @@ export class Checkpoints {
       entry.release?.();
     }
   }
-  add(owner: string, changes: ChangeSnapshot[]) {
+  add(owner: string, changes: ChangeSnapshot[], operation?: string) {
     const bytes = changes.reduce((n, c) => n + Buffer.byteLength(c.before), 0);
     if (!changes.length || bytes > 8_000_000) return undefined;
     const entry: Checkpoint = {
@@ -38,6 +39,7 @@ export class Checkpoints {
       changes,
       bytes,
       restored: false,
+      operation,
     };
     entry.release = this.budget?.reserve(
       changes.reduce((n, c) => n + c.before.length * 2 + c.path.length * 2 + 256, 0),
@@ -55,6 +57,7 @@ export class Checkpoints {
         id: e.id,
         time: e.time,
         restored: e.restored,
+        operation: e.operation,
         restoreOperation: e.changes.some((c) => !c.beforeHash || !c.afterHash || c.kind)
           ? 'checkpoint.restoreChanges'
           : 'checkpoint.restore',

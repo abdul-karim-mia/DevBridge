@@ -175,6 +175,7 @@ export function common<T extends string>(values: T[]): T | 'mixed' {
   return values.length && values.every((v) => v === values[0]) ? values[0] : 'mixed';
 }
 export const operationDependencies: Record<string, string[]> = {
+  'file.write': ['file.replaceMany'],
   'file.editMany': ['file.replaceMany'],
   'file.editLines': ['file.replaceMany'],
   'file.patch': ['file.replaceMany'],

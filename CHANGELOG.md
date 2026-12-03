@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.7 - Task-aware agent activity and operation improvements
+
+- Add an optional 80-character human-readable label to all nine MCP tool schemas, with sanitized fallback labels and isolated request correlation. Older clients remain compatible.
+- Show task purpose in Activity, Home, agent cards, approval reviews, jobs and status-bar tooltips. Add activity dimensions, call/process links and configurable important-job notifications. Keep label persistence opt-in for the output channel; saved audit stays metadata-only.
+- Add full-file versioned writes, explicit replace-all, file sorting and search exclusion, diagnostics filters, process output tails, checkpoint filtering, safe Git revision comparisons and restricted loopback HTTP headers.
+- Extend regression tests for concurrency, permission isolation, hash checks, UI and security.
+
 ## 0.10.6 - Workflow and developer capability upgrade
 
 - Add native status-bar Quick Actions and command palette shortcuts; optional remembered startup for unchanged successful local or stable remote configurations.

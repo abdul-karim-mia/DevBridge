@@ -29,6 +29,7 @@ let selected: Page = pages.includes(api.getState?.()?.page as Page)
   query = '';
 let activityMode: 'calls' | 'jobs' = 'calls',
   callStatus = 'all',
+  callFilters = { agent: '', workspace: '', tool: '' },
   selectionDetail: ActivityViewState['selected'],
   inspection: Inspection | undefined,
   follow = true,
@@ -71,6 +72,8 @@ function inspect(kind: 'trace' | 'job', id: string | number) {
 }
 function setActivityMode(mode: 'calls' | 'jobs') {
   activityMode = mode;
+  callStatus = 'all';
+  callFilters = { agent: '', workspace: '', tool: '' };
   query = '';
   selectionDetail = undefined;
   inspection = undefined;
@@ -140,7 +143,12 @@ function tickDeadline() {
 setInterval(() => {
   tickDeadline();
   if (!state || selected !== 'Activity' || form || document.hidden) return;
-  if (!frozen && state.records?.some((r) => r.status === 'running')) overview();
+  if (
+    !frozen &&
+    (state.records?.some((r) => r.status === 'running') ||
+      state.jobCards?.some((j) => j.state === 'running' || j.state === 'stopping'))
+  )
+    overview();
   if (!selectionDetail || (selectionDetail.kind === 'trace' && state.captureDetails === false))
     return;
   const current = selectionDetail;
@@ -285,6 +293,11 @@ function overview() {
     activity: {
       mode: activityMode,
       status: callStatus,
+      filters: callFilters,
+      setFilter: (key, value) => {
+        callFilters = { ...callFilters, [key]: value };
+        overview();
+      },
       selected: selectionDetail,
       inspection,
       follow,

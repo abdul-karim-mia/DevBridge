@@ -7,6 +7,9 @@ export interface ActivityRecord {
   agent: string;
   workspace: string;
   operation: string;
+  label?: string;
+  labelSource?: 'agent' | 'generated';
+  requestId?: string;
   status: string;
   duration: number;
   tool?: string;
@@ -152,7 +155,7 @@ export class ActivityManager {
       let index = this.records.length - 1;
       while (
         index >= 0 &&
-        (this.records[index].status === 'running' || this.records[index].status === 'queued')
+        ['running', 'queued', 'awaiting-approval'].includes(this.records[index].status)
       )
         index--;
       if (index < 0) index = this.records.length - 1;
@@ -191,6 +194,7 @@ export class ActivityManager {
     tool: string,
     operation: string,
     args: unknown,
+    task?: import('./request-task').RequestTask,
   ): TraceHandle {
     const record: ActivityRecord = {
       id: ++this.sequence,
@@ -200,6 +204,7 @@ export class ActivityManager {
       workspace: diagnosticText(workspace).slice(0, 100),
       tool,
       operation: diagnosticText(operation).slice(0, 100),
+      ...(task ? { label: task.label, labelSource: task.source, requestId: task.requestId } : {}),
       status: 'queued',
       duration: 0,
       hasDetail: this.capture,
@@ -250,6 +255,17 @@ export class ActivityManager {
         update();
       },
     };
+  }
+  setAwaitingApproval(requestId: string, waiting: boolean) {
+    const record = this.records.find(
+      (r) => r.requestId === requestId && ['running', 'awaiting-approval'].includes(r.status),
+    );
+    if (!record) return;
+    record.status = waiting ? 'awaiting-approval' : 'running';
+    record.revision = (record.revision || 0) + 1;
+    const detail = this.details.get(record.id);
+    if (detail) detail.revision = record.revision;
+    this.changed();
   }
   recent() {
     return this.records.map((r) => ({ ...r }));

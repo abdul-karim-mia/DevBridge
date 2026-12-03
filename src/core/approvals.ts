@@ -79,6 +79,7 @@ export interface ApprovalItem {
   agent: string;
   workspace: string;
   operation: string;
+  label?: string;
   created: number;
   expires: number;
   reviewing: boolean;

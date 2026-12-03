@@ -46,7 +46,11 @@ function decodeText(data: Buffer) {
   }
 }
 /** Require each replacement to match exactly once, with CRLF fallback for Windows text files. */
-export function applyReplacements(raw: string, edits: { oldText: string; newText: string }[]) {
+export function applyReplacements(
+  raw: string,
+  edits: { oldText: string; newText: string; replaceAll?: boolean }[],
+  counts?: number[],
+) {
   let result = raw;
   for (const edit of edits) {
     let { oldText, newText } = edit;
@@ -55,14 +59,32 @@ export function applyReplacements(raw: string, edits: { oldText: string; newText
       oldText = oldText.replace(/\r?\n/g, '\r\n');
       at = result.indexOf(oldText);
     }
-    if (!oldText || at < 0 || result.indexOf(oldText, at + 1) >= 0)
+    if (!oldText || at < 0 || (!edit.replaceAll && result.indexOf(oldText, at + 1) >= 0))
       throw Error('Each replacement must match exactly once');
     if (
       oldText.includes('\r\n') ||
       (!oldText.includes('\n') && result.includes('\r\n') && !/(?<!\r)\n/.test(result))
     )
       newText = newText.replace(/\r?\n/g, '\r\n');
-    result = result.slice(0, at) + newText + result.slice(at + oldText.length);
+    if (edit.replaceAll) {
+      const parts = result.split(oldText);
+      if (
+        Buffer.byteLength(result) +
+          (parts.length - 1) * (Buffer.byteLength(newText) - Buffer.byteLength(oldText)) >
+        2_000_000
+      )
+        throw Error('Edited file exceeds limit');
+      counts?.push(parts.length - 1);
+      result = parts.join(newText);
+    } else {
+      if (
+        Buffer.byteLength(result) + Buffer.byteLength(newText) - Buffer.byteLength(oldText) >
+        2_000_000
+      )
+        throw Error('Edited file exceeds limit');
+      counts?.push(1);
+      result = result.slice(0, at) + newText + result.slice(at + oldText.length);
+    }
   }
   if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
   return result;
@@ -189,9 +211,19 @@ export class Workspace {
       return false;
     }
   }
-  async find(pattern: string, path = '.', limit = 100) {
+  async find(
+    pattern: string,
+    path = '.',
+    limit = 100,
+    sort: 'path' | 'name' | 'modified' = 'path',
+  ) {
     const base = await this.resolve(path);
     const files: string[] = [];
+    const modified = new Map<string, number>();
+    const add = async (relative: string, target: string) => {
+      if (sort === 'modified') modified.set(relative, (await fs.stat(target)).mtimeMs);
+      files.push(relative);
+    };
     const ignores = new IgnoreRules(this);
     let scanned = 0,
       capped = false;
@@ -204,7 +236,7 @@ export class Workspace {
         a.name.localeCompare(b.name),
       );
       for (const e of entries) {
-        if (scanned >= 4000 || files.length >= limit || Date.now() > deadline) {
+        if (scanned >= 4000 || Date.now() > deadline) {
           capped = true;
           return;
         }
@@ -225,21 +257,30 @@ export class Workspace {
         const matched = matcher
           ? matcher.test(relative) || matcher.test(e.name)
           : relative.toLowerCase().includes(needle);
-        if (matched && (await this.verifyEntry(target, relative, false))) files.push(relative);
+        if (matched && (await this.verifyEntry(target, relative, false)))
+          await add(relative, target);
       }
     };
     const baseStat = await fs.stat(base);
     if (baseStat.isFile()) {
       const rel = p.relative(this.root, base).replace(/\\/g, '/');
-      if (matcher ? matcher.test(rel) : rel.toLowerCase().includes(needle)) files.push(rel);
+      if (matcher ? matcher.test(rel) : rel.toLowerCase().includes(needle)) await add(rel, base);
     } else await walk(base);
-    return { files, scanned, truncated: capped || files.length >= limit };
+    files.sort(
+      (a, b) =>
+        (sort === 'modified'
+          ? (modified.get(b) || 0) - (modified.get(a) || 0)
+          : sort === 'name'
+            ? p.basename(a).localeCompare(p.basename(b))
+            : 0) || a.localeCompare(b),
+    );
+    return { files: files.slice(0, limit), scanned, truncated: capped || files.length > limit };
   }
   async search(
     query: string,
     path = '.',
     limit = 40,
-    options?: { regex?: boolean; caseSensitive?: boolean; glob?: string },
+    options?: { regex?: boolean; caseSensitive?: boolean; glob?: string; excludeGlob?: string },
     signal?: AbortSignal,
   ) {
     const base = await this.resolve(path);
@@ -248,6 +289,10 @@ export class Workspace {
     let scanned = 0;
     let capped = false;
     const globRe = options?.glob ? globMatcher(options.glob) : undefined;
+    const excludeRe = options?.excludeGlob ? globMatcher(options.excludeGlob) : undefined;
+    const included = (relative: string) =>
+      (!globRe || globRe.test(relative) || globRe.test(p.basename(relative))) &&
+      (!excludeRe || (!excludeRe.test(relative) && !excludeRe.test(p.basename(relative))));
     const matcher = options?.regex ? new RegexSearch(query, !!options.caseSensitive) : undefined;
     const needle = options?.caseSensitive ? query : query.toLowerCase();
     const deadline = Date.now() + 3000;
@@ -300,14 +345,16 @@ export class Workspace {
         }
         if (!e.isFile()) continue;
         if (await ignores.ignored(target, false)) continue;
-        if (globRe && !globRe.test(relative) && !globRe.test(e.name)) continue;
+        if (!included(relative)) continue;
         if (await this.verifyEntry(target, relative, false)) await scanFile(target, relative);
       }
     };
     try {
       const baseStat = await fs.stat(base);
-      if (baseStat.isFile()) await scanFile(base, p.relative(this.root, base).replace(/\\/g, '/'));
-      else await walk(base);
+      if (baseStat.isFile()) {
+        const relative = p.relative(this.root, base).replace(/\\/g, '/');
+        if (included(relative)) await scanFile(base, relative);
+      } else await walk(base);
       return { matches, scanned, truncated: capped || matches.length >= limit };
     } finally {
       await matcher?.close();
@@ -360,11 +407,16 @@ export class Workspace {
   async prepareContent(path: string, expected: string, transform: (text: string) => string) {
     const f = await this.snapshotText(path, expected),
       result = transform(f.text);
-    if (Buffer.byteLength(result) > 2_000_000) throw Error('Edited file exceeds limit');
+    if (result.includes('\0') || Buffer.byteLength(result) > 2_000_000)
+      throw Error('Invalid text content or size');
     return { ...f, result, hash: hash(result) };
   }
   /** Validate the expected version and calculate the replacement before writing. */
-  async prepareEdit(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
+  async prepareEdit(
+    path: string,
+    expected: string,
+    edits: { oldText: string; newText: string; replaceAll?: boolean }[],
+  ) {
     return this.prepareContent(path, expected, (text) => applyReplacements(text, edits));
   }
   /** Preflight every file. Roll back only matching written versions on failure; this is not a cross-file transaction. */
@@ -459,7 +511,12 @@ export class Workspace {
     }
     const keys = plan.map((f) => f.target.normalize('NFC').toLowerCase());
     if (new Set(keys).size !== keys.length) throw Error('Duplicate path in change set');
-    if (plan.some(({ m }) => m.result !== null && Buffer.byteLength(m.result) > 2_000_000))
+    if (
+      plan.some(
+        ({ m }) =>
+          m.result !== null && (m.result.includes('\0') || Buffer.byteLength(m.result) > 2_000_000),
+      )
+    )
       throw Error('Edited file exceeds limit');
     if (
       plan.reduce(
@@ -565,19 +622,42 @@ export class Workspace {
     await visit(base);
     return { hash: hash(JSON.stringify(mutations)), mutations };
   }
-  async replace(path: string, expected: string, oldText: string, newText: string) {
-    return this.replaceMany(path, expected, [{ oldText, newText }]);
+  async write(path: string, expected: string, content: string) {
+    const snap = await this.snapshotText(path, expected);
+    if (content.includes('\0') || Buffer.byteLength(content) > 2_000_000)
+      throw Error('Invalid text content or size');
+    await this.commit(path, await this.resolve(path), expected, content, snap.mode);
+    return { path, hash: hash(content) };
   }
-  async replaceMany(path: string, expected: string, edits: { oldText: string; newText: string }[]) {
+  async replace(
+    path: string,
+    expected: string,
+    oldText: string,
+    newText: string,
+    replaceAll = false,
+  ) {
+    return this.replaceMany(path, expected, [{ oldText, newText, replaceAll }]);
+  }
+  async replaceMany(
+    path: string,
+    expected: string,
+    edits: { oldText: string; newText: string; replaceAll?: boolean }[],
+  ) {
     const target = await this.resolve(path);
     const st = await fs.stat(target);
     if (!st.isFile() || st.size > 2_000_000) throw Error('File too large');
     const data = await fs.readFile(target);
     if (hash(data) !== expected) throw Error('File changed; read it again');
     if (data.includes(0)) throw Error('Binary file');
-    const result = applyReplacements(decodeText(data), edits);
+    const counts: number[] = [];
+    const result = applyReplacements(decodeText(data), edits, counts);
     await this.commit(path, target, expected, result, st.mode);
-    return { path, hash: hash(result), edits: edits.length };
+    return {
+      path,
+      hash: hash(result),
+      edits: edits.length,
+      replacements: counts.reduce((a, b) => a + b, 0),
+    };
   }
   async append(path: string, expected: string, content: string) {
     const target = await this.resolve(path);
@@ -599,6 +679,8 @@ export class Workspace {
     result: string,
     mode: number,
   ) {
+    if (result.includes('\0') || Buffer.byteLength(result) > 2_000_000)
+      throw Error('Invalid text content or size');
     const temp = p.join(p.dirname(target), '.devbridge-write-' + randomUUID());
     try {
       await fs.writeFile(temp, result, { flag: 'wx', mode: mode & 0o777 });

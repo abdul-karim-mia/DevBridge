@@ -7,7 +7,7 @@
     "url": "https://github.com/abdul-karim-mia"
   },
   "icon": "media/logo.png",
-  "version": "0.10.6",
+  "version": "0.10.7",
   "publisher": "akmia51",
   "license": "MIT",
   "repository": {
@@ -201,6 +201,18 @@
           "default": [],
           "scope": "machine",
           "description": "Host variable names to include in Project mode. Values are never displayed by DevBridge."
+        },
+        "devbridge.notifyJobs": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Notify about failed managed jobs and successful jobs lasting at least 30 seconds."
+        },
+        "devbridge.logTaskLabels": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "Include sanitized agent task labels in VS Code output logs, which may persist to disk."
         },
         "devbridge.persistAudit": {
           "type": "boolean",

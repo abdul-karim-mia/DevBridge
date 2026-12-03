@@ -85,6 +85,28 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       a.mode + ' · ' + a.roots.length + ' workspace' + (a.roots.length === 1 ? '' : 's'),
     ),
   );
+  const records = (s.records || []).filter((r) => r.agentId === a.id);
+  const active = records.filter((r) =>
+    ['queued', 'running', 'awaiting-approval'].includes(r.status),
+  );
+  const jobs = (s.jobCards || []).filter(
+    (j) => j.ownerId === a.id && (j.state === 'running' || j.state === 'stopping'),
+  );
+  const task = active[0] || records[0];
+  if (jobs.length)
+    card.append(
+      el('p', '', jobs[0].taskLabel || 'Managed process'),
+      el('p', 'muted', jobs.length + ' active process' + (jobs.length === 1 ? '' : 'es')),
+    );
+  if (task)
+    card.append(
+      el('p', '', task.label || task.operation),
+      el(
+        'p',
+        'muted',
+        (active.length ? active.length + ' active · ' : 'Last task · ') + task.operation,
+      ),
+    );
   const expanded = !compact && c.expandedAgents.has(a.id);
   if (expanded) {
     const info = el('div', 'card-details');
@@ -92,6 +114,14 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       detail('Expires', a.permanent ? 'Until revoked' : date(a.expires)),
       detail('Last operation', date(a.lastSeen)),
       detail('Available roots', a.available + ' / ' + a.roots.length),
+      detail(
+        'Recent calls',
+        records.length + ' · ' + records.filter((r) => r.status === 'ok').length + ' successful',
+      ),
+      detail(
+        'Pending approvals',
+        String(active.filter((r) => r.status === 'awaiting-approval').length),
+      ),
     );
     card.append(info);
     const roots = el('div', 'root-chips');
@@ -247,12 +277,13 @@ function metrics(s: Summary) {
   }
   return m;
 }
-function events(c: Context, limit = 100) {
+function events(c: Context, limit = 100, activeOnly = false) {
   const records = (c.state.records || [])
+    .filter((r) => !activeOnly || ['running', 'queued', 'awaiting-approval'].includes(r.status))
     .filter(
       (e) =>
         !c.query ||
-        [e.agent, e.workspace, e.operation, e.status].some((v) =>
+        [e.agent, e.workspace, e.operation, e.label || '', e.status].some((v) =>
           v.toLowerCase().includes(c.query.toLowerCase()),
         ),
     )
@@ -265,10 +296,13 @@ function events(c: Context, limit = 100) {
   for (const e of records) {
     const item = el('div', 'event-row');
     const top = el('div', 'item-title');
-    top.append(el('strong', '', e.operation), pill(e.status, e.status === 'ok' ? 'good' : 'warn'));
+    top.append(
+      el('strong', '', e.label || e.operation),
+      pill(e.status, e.status === 'ok' ? 'good' : 'warn'),
+    );
     item.append(
       top,
-      el('p', 'muted', e.agent + ' · ' + e.workspace),
+      el('p', 'muted', e.agent + ' · ' + e.workspace + (e.label ? ' · ' + e.operation : '')),
       el('p', 'muted', date(e.time) + ' · ' + duration(e.duration)),
     );
     list.append(item);
@@ -307,6 +341,13 @@ function home(c: Context) {
   if (!s.workspaces.length) w.append(empty('Open a trusted local folder.'));
   w.append(button('Manage access', () => c.navigate('Access'), 'link'));
   root.append(w);
+  if (
+    (s.records || []).some((r) => ['running', 'queued', 'awaiting-approval'].includes(r.status))
+  ) {
+    const working = section('Currently working');
+    working.append(events({ ...c, query: '' }, 4, true));
+    root.append(working);
+  }
   const act = section('Recent activity');
   act.append(
     events({ ...c, query: '' }, 3),

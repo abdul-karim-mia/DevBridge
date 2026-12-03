@@ -31,6 +31,8 @@ export type Inspection =
 export interface ActivityViewState {
   mode: 'calls' | 'jobs';
   status: string;
+  filters: { agent: string; workspace: string; tool: string };
+  setFilter: (key: 'agent' | 'workspace' | 'tool', value: string) => void;
   selected?: { kind: 'trace' | 'job'; id: string | number };
   inspection?: Inspection;
   detailTab: 'request' | 'response' | 'info';
@@ -72,6 +74,7 @@ function statusName(status: string) {
         done: 'Completed',
         running: 'Running',
         queued: 'Queued',
+        'awaiting-approval': 'Awaiting approval',
         error: 'Error',
         denied: 'Denied',
         blocked: 'Blocked',
@@ -123,15 +126,16 @@ function matches(r: ActivityRecord, q: string, status: string) {
   return (
     (status === 'all' ||
       (status === 'active'
-        ? r.status === 'running' || r.status === 'queued'
+        ? ['running', 'queued', 'awaiting-approval'].includes(r.status)
         : status === 'errors'
-          ? !['ok', 'running', 'queued'].includes(r.status)
+          ? !['ok', 'running', 'queued', 'awaiting-approval'].includes(r.status)
           : r.status === status)) &&
     (!q ||
       [
         r.agent,
         r.workspace,
         r.operation,
+        r.label || '',
         r.tool || '',
         r.status,
         r.requestPreview || '',
@@ -157,26 +161,29 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
     glyph(
       r.status === 'ok'
         ? 'success'
-        : r.status === 'running' || r.status === 'queued'
+        : ['running', 'queued', 'awaiting-approval'].includes(r.status)
           ? 'clock'
           : 'failed',
     ),
     el('span', 'trace-tool', r.tool || 'tool'),
-    el('strong', 'operation-name', r.operation),
+    el('strong', 'operation-name' + (r.label ? ' task-title' : ''), r.label || r.operation),
     pill(statusName(r.status), statusTone(r.status)),
   );
   const meta = el('span', 'trace-meta');
   meta.append(
     el('span', '', time(r.time)),
     el('span', '', r.agent + ' / ' + r.workspace),
+    ...(r.label ? [el('span', '', r.operation)] : []),
     el(
       'span',
       '',
-      r.status === 'queued'
-        ? 'Queued'
-        : r.status === 'running'
-          ? duration(Math.max(0, Date.now() - r.time))
-          : duration(r.duration),
+      r.status === 'awaiting-approval'
+        ? 'Awaiting approval'
+        : r.status === 'queued'
+          ? 'Queued'
+          : r.status === 'running'
+            ? duration(Math.max(0, Date.now() - r.time))
+            : duration(r.duration),
     ),
   );
   head.append(top, meta);
@@ -191,7 +198,7 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
         el(
           'span',
           'muted',
-          r.status === 'running' || r.status === 'queued'
+          ['running', 'queued', 'awaiting-approval'].includes(r.status)
             ? 'Awaiting completion'
             : duration(r.duration),
         ),
@@ -212,6 +219,10 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
         ['Agent', r.agent],
         ['Workspace', r.workspace],
         ['Tool', r.tool || 'tool'],
+        ['Operation', r.operation],
+        ['Purpose', r.label || r.operation],
+        ['Purpose source', r.labelSource === 'agent' ? 'Agent-provided' : 'Generated'],
+        ['Request ID', r.requestId || 'Unavailable'],
         ['Status', statusName(r.status)],
         ['Started', date(r.time)],
       ])
@@ -275,13 +286,20 @@ function jobCard(j: JobCard, c: ActivityContext) {
   const top = el('span', 'trace-top');
   top.append(
     glyph('terminal'),
-    el('strong', 'operation-name', j.label || 'Command job'),
+    el(
+      'strong',
+      'operation-name' + (j.taskLabel ? ' task-title' : ''),
+      j.taskLabel || j.label || 'Command job',
+    ),
     pill(statusName(j.state), statusTone(j.state)),
   );
   const meta = el('span', 'trace-meta');
   meta.append(
     el('span', '', j.owner),
     el('span', '', time(j.started)),
+    ...(j.state === 'running' || j.state === 'stopping'
+      ? [el('span', '', duration(Math.max(0, Date.now() - j.started)))]
+      : []),
     el(
       'span',
       '',
@@ -289,6 +307,7 @@ function jobCard(j: JobCard, c: ActivityContext) {
     ),
   );
   header.append(top, meta);
+  if (j.taskLabel && j.label) header.append(el('span', 'trace-preview', j.label));
   item.append(header);
   if (open) {
     const details = el('div', 'trace-detail');
@@ -331,6 +350,18 @@ function jobCard(j: JobCard, c: ActivityContext) {
         details.append(pre);
       } else details.append(empty('Job output is no longer retained.'));
     } else details.append(el('p', 'loading', 'Loading process output…'));
+    const origin = j.requestId && c.state.records?.find((r) => r.requestId === j.requestId);
+    if (origin)
+      details.append(
+        button(
+          'View originating call',
+          () => {
+            a.setMode('calls');
+            a.inspect('trace', origin.id);
+          },
+          'secondary',
+        ),
+      );
     if (j.state === 'running')
       details.append(
         button(
@@ -352,7 +383,9 @@ export function activityView(c: ActivityContext) {
     a = c.activity;
   const calls = s.records || [],
     jobs = s.jobCards || [],
-    running = calls.filter((r) => r.status === 'running' || r.status === 'queued').length;
+    running = calls.filter((r) =>
+      ['running', 'queued', 'awaiting-approval'].includes(r.status),
+    ).length;
   root.append(
     row(
       heading('Activity'),
@@ -383,7 +416,7 @@ export function activityView(c: ActivityContext) {
   const search = el('input');
   search.type = 'search';
   search.placeholder =
-    a.mode === 'calls' ? 'Filter tool, agent, arguments…' : 'Filter process, agent…';
+    a.mode === 'calls' ? 'Filter task, tool, agent…' : 'Filter task, process, agent…';
   search.setAttribute('aria-label', 'Filter activity');
   search.dataset.focus = 'activity-search';
   search.value = c.query;
@@ -395,7 +428,8 @@ export function activityView(c: ActivityContext) {
     filter.dataset.focus = 'call-status';
     for (const [v, l] of [
       ['all', 'All statuses'],
-      ['active', 'Queued / running'],
+      ['active', 'Queued / running / approval'],
+      ['awaiting-approval', 'Awaiting approval'],
       ['ok', 'Successful'],
       ['errors', 'Failed / denied / cancelled'],
     ]) {
@@ -406,7 +440,32 @@ export function activityView(c: ActivityContext) {
     filter.value = a.status;
     filter.onchange = (e) => a.setStatus((e.currentTarget as HTMLSelectElement).value);
     root.append(filter);
-    const filtered = calls.filter((r) => matches(r, c.query, a.status));
+    const filters = el('div', 'activity-dimensions');
+    for (const [key, values] of [
+      ['agent', calls.map((r) => r.agent)],
+      ['workspace', calls.map((r) => r.workspace)],
+      ['tool', calls.map((r) => r.tool || 'tool')],
+    ] as const) {
+      const select = el('select', 'activity-filter');
+      select.setAttribute('aria-label', 'Filter by ' + key);
+      select.dataset.focus = 'activity-' + key;
+      for (const value of ['', ...new Set([...values, a.filters[key]])].sort()) {
+        const option = el('option', '', value || 'All ' + key + 's');
+        option.value = value;
+        select.append(option);
+      }
+      select.value = a.filters[key];
+      select.onchange = () => a.setFilter(key, select.value);
+      filters.append(select);
+    }
+    root.append(filters);
+    const filtered = calls.filter(
+      (r) =>
+        matches(r, c.query, a.status) &&
+        (!a.filters.agent || r.agent === a.filters.agent) &&
+        (!a.filters.workspace || r.workspace === a.filters.workspace) &&
+        (!a.filters.tool || (r.tool || 'tool') === a.filters.tool),
+    );
     const toolbar = el('div', 'item-title');
     toolbar.append(
       el('span', 'muted', filtered.length + ' calls · latest first'),
@@ -451,7 +510,7 @@ export function activityView(c: ActivityContext) {
       .filter(
         (j) =>
           !c.query ||
-          [j.owner, j.label || '', j.state].some((v) =>
+          [j.owner, j.taskLabel || '', j.label || '', j.state].some((v) =>
             v.toLowerCase().includes(c.query.toLowerCase()),
           ),
       );

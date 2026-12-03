@@ -11,7 +11,8 @@ import { Locks } from './locks';
 import { Results } from './results';
 import { detectProject, runtimeInfo } from './core/developer';
 import { Checkpoints, applyHunks } from './core/checkpoints';
-import { AuthorizedServers } from './core/local-server';
+import { AuthorizedServers, safeHttpHeaders } from './core/local-server';
+import { diagnosticsFilter, type DiagnosticsFilter } from './core/diagnostics-filter';
 import {
   ProjectMemory,
   memoryPatch,
@@ -36,7 +37,7 @@ export interface Host {
   rememberApproval?: (agent: Agent, op: string, signal?: AbortSignal) => Promise<void>;
   active: (agent: Agent) => boolean;
   audit: (agent: Agent, op: string, status: string, ms: number) => void;
-  diagnostics?: () => unknown;
+  diagnostics?: (filter: DiagnosticsFilter) => unknown;
   activeEditor?: () => Promise<unknown>;
   symbols?: (path: string) => Promise<unknown>;
   forceWriteApproval?: boolean;
@@ -413,9 +414,10 @@ export class Registry {
           pattern: z.string().min(1).max(256),
           path: path.default('.'),
           limit: z.number().int().min(1).max(200).default(100),
+          sort: z.enum(['path', 'name', 'modified']).default('path'),
         })
         .strict(),
-      (a) => w.find(a.pattern, a.path, a.limit),
+      (a) => w.find(a.pattern, a.path, a.limit, a.sort),
     );
     add(
       'file.search',
@@ -430,6 +432,7 @@ export class Registry {
           regex: z.boolean().default(false),
           caseSensitive: z.boolean().default(false),
           glob: z.string().min(1).max(256).optional(),
+          excludeGlob: z.string().min(1).max(256).optional(),
         })
         .strict(),
       (a, _agent, signal) =>
@@ -437,9 +440,27 @@ export class Registry {
           a.query,
           a.path,
           a.limit,
-          { regex: a.regex, caseSensitive: a.caseSensitive, glob: a.glob },
+          {
+            regex: a.regex,
+            caseSensitive: a.caseSensitive,
+            glob: a.glob,
+            excludeGlob: a.excludeGlob,
+          },
           signal,
         ),
+    );
+    add(
+      'file.write',
+      'edit',
+      'Replace an entire existing text file with exact SHA-256 validation. Review by default; records a checkpoint.',
+      'edit',
+      z.object({ path, hash: digest, content: z.string().max(200000) }).strict(),
+      async (a, agent) => {
+        await host.beforeWrite?.(await w.resolve(a.path));
+        if (!host.active(agent)) throw Error('Session revoked');
+        return w.write(a.path, a.hash, a.content);
+      },
+      true,
     );
     add(
       'file.replace',
@@ -452,12 +473,13 @@ export class Registry {
           hash: digest,
           oldText: z.string().min(1).max(100000),
           newText: z.string().max(100000),
+          replaceAll: z.boolean().default(false),
         })
         .strict(),
       async (a, agent) => {
         await host.beforeWrite?.(await w.resolve(a.path));
         if (!host.active(agent)) throw Error('Session revoked');
-        return w.replace(a.path, a.hash, a.oldText, a.newText);
+        return w.replace(a.path, a.hash, a.oldText, a.newText, a.replaceAll);
       },
       host.forceWriteApproval,
     );
@@ -473,7 +495,11 @@ export class Registry {
           edits: z
             .array(
               z
-                .object({ oldText: z.string().min(1).max(100000), newText: z.string().max(100000) })
+                .object({
+                  oldText: z.string().min(1).max(100000),
+                  newText: z.string().max(100000),
+                  replaceAll: z.boolean().default(false),
+                })
                 .strict(),
             )
             .min(1)
@@ -501,6 +527,7 @@ export class Registry {
                       .object({
                         oldText: z.string().min(1).max(100000),
                         newText: z.string().max(100000),
+                        replaceAll: z.boolean().default(false),
                       })
                       .strict(),
                   )
@@ -553,6 +580,7 @@ export class Registry {
                 beforeHash: f.expected,
                 afterHash: f.hash,
               })),
+              'file.editMany',
             ),
           );
         });
@@ -608,6 +636,7 @@ export class Registry {
                     beforeHash: f.expected,
                     afterHash: f.hash,
                   })),
+                  'file.patch',
                 )
             : undefined,
         );
@@ -700,7 +729,7 @@ export class Registry {
             mutations,
             a.preview,
             () => check(mutations),
-            (items) => this.checkpoints.add(agent.id, items),
+            (items) => this.checkpoints.add(agent.id, items, 'file.changeSet'),
           );
         }),
       true,
@@ -738,7 +767,7 @@ export class Registry {
             plan.mutations,
             false,
             () => check(plan.mutations),
-            (items) => this.checkpoints.add(agent.id, items),
+            (items) => this.checkpoints.add(agent.id, items, 'directory.delete'),
           );
         }),
       true,
@@ -769,10 +798,28 @@ export class Registry {
     add(
       'checkpoint.list',
       'inspect',
-      'List your session edit checkpoints (metadata only).',
+      'List your session edit checkpoints (metadata only), optionally filtered by exact file path, time and restoration status.',
       'read',
-      empty,
-      (_, agent) => this.checkpoints.list(agent.id),
+      z
+        .object({
+          path: path.optional(),
+          since: z.number().int().nonnegative().optional(),
+          operation: z.string().min(1).max(100).optional(),
+          restored: z.boolean().optional(),
+          limit: z.number().int().min(1).max(24).default(24),
+        })
+        .strict(),
+      (a, agent) =>
+        this.checkpoints
+          .list(agent.id)
+          .filter(
+            (c) =>
+              (a.since === undefined || c.time >= a.since) &&
+              (a.restored === undefined || c.restored === a.restored) &&
+              (!a.operation || c.operation === a.operation) &&
+              (!a.path || c.files.some((f) => f.path === a.path)),
+          )
+          .slice(0, a.limit),
     );
     add(
       'checkpoint.restore',
@@ -1065,6 +1112,7 @@ export class Registry {
           contentType: z
             .enum(['application/json', 'text/plain', 'application/x-www-form-urlencoded'])
             .optional(),
+          headers: safeHttpHeaders.optional(),
           timeoutMs: z.number().int().min(500).max(10000).default(5000),
         })
         .strict(),
@@ -1091,7 +1139,7 @@ export class Registry {
     add(
       'http.authorizedRequest',
       'run',
-      'Make a bounded HTTP or TLS-verified HTTPS request to an explicitly authorized existing local service. Never accepts arbitrary hostnames, ports or headers. Review by default.',
+      'Make a bounded HTTP or TLS-verified HTTPS request to an explicitly authorized existing local service. No arbitrary hosts, ports or headers; only an allowlisted header set. Review by default.',
       'execute',
       z
         .object({
@@ -1106,6 +1154,7 @@ export class Registry {
           contentType: z
             .enum(['application/json', 'text/plain', 'application/x-www-form-urlencoded'])
             .optional(),
+          headers: safeHttpHeaders.optional(),
           timeoutMs: z.number().int().min(500).max(10000).default(5000),
         })
         .strict(),
@@ -1123,9 +1172,10 @@ export class Registry {
           id: z.string().uuid(),
           offset: z.number().int().min(0).default(0),
           stream: z.enum(['combined', 'stdout', 'stderr']).default('combined'),
+          tailLines: z.number().int().min(1).max(200).optional(),
         })
         .strict(),
-      (a, agent) => j.output(agent.id, a.id, a.offset, a.stream),
+      (a, agent) => j.output(agent.id, a.id, a.offset, a.stream, a.tailLines),
     );
     add(
       'job.input',
@@ -1145,8 +1195,13 @@ export class Registry {
       (a, agent) => j.stop(agent.id, a.id),
     );
     if (host.diagnostics)
-      add('editor.diagnostics', 'inspect', 'Get current VS Code diagnostics.', 'read', empty, () =>
-        host.diagnostics!(),
+      add(
+        'editor.diagnostics',
+        'inspect',
+        'Get current VS Code diagnostics, optionally filtered by workspace path, severity and source.',
+        'read',
+        diagnosticsFilter,
+        (a) => host.diagnostics!(a),
       );
     if (host.symbols)
       add(
@@ -1196,6 +1251,22 @@ export class Registry {
         { cwd: w.root, timeout: 15000, maxBuffer: 2_000_000, windowsHide: true, signal },
       );
       return { output: result.stdout };
+    };
+    const safeRevision = z
+      .string()
+      .min(1)
+      .max(160)
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/)
+      .refine(
+        (v) => !v.includes('..') && !v.endsWith('/') && !v.includes('//'),
+        'Use HEAD, a commit SHA or a named ref',
+      );
+    const resolveRevision = async (revision: string, signal?: AbortSignal) => {
+      const value = (
+        await git(['rev-parse', '--verify', '--end-of-options', revision + '^{commit}'], signal)
+      ).output.trim();
+      if (!/^[a-f0-9]{40,64}$/i.test(value)) throw Error('Invalid commit reference');
+      return value;
     };
     const explicitGitFiles = async (files: string[], signal?: AbortSignal) => {
       await ensureGit(signal);
@@ -1269,11 +1340,20 @@ export class Registry {
     add(
       'git.show',
       'inspect',
-      'Show commit metadata (not file contents) for a commit SHA.',
+      'Show commit metadata (not file contents) for HEAD, a SHA or a named ref.',
       'read',
-      z.object({ commit: z.string().regex(/^[a-f0-9]{7,64}$/i) }).strict(),
-      (a, _agent, signal) =>
-        git(['show', '--no-patch', '--no-notes', '--format=fuller', a.commit], signal),
+      z.object({ commit: safeRevision.default('HEAD') }).strict(),
+      async (a, _agent, signal) =>
+        git(
+          [
+            'show',
+            '--no-patch',
+            '--no-notes',
+            '--format=fuller',
+            await resolveRevision(a.commit, signal),
+          ],
+          signal,
+        ),
     );
     add(
       'git.log',
@@ -1286,13 +1366,47 @@ export class Registry {
     add(
       'git.diff',
       'inspect',
-      'Read a diff for explicit non-sensitive file paths.',
+      'Read a working-tree, staged or historical two-commit diff for explicit non-sensitive file paths.',
       'read',
       z
-        .object({ paths: z.array(path).min(1).max(20), staged: z.boolean().default(false) })
+        .object({
+          paths: z.array(path).min(1).max(20),
+          staged: z.boolean().default(false),
+          from: safeRevision.optional(),
+          to: safeRevision.optional(),
+        })
         .strict(),
       async (a, _agent, signal) => {
         const paths = await explicitGitFiles(a.paths, signal);
+        if (!!a.from !== !!a.to || (a.from && a.staged))
+          throw Error('Historical diff requires from and to, without staged');
+        const revisions: string[] = [];
+        if (a.from && a.to) {
+          const allowed = new Set(paths);
+          for (const ref of [a.from, a.to]) {
+            const commit = await resolveRevision(ref, signal);
+            const entries = (
+              await git(
+                [
+                  '--literal-pathspecs',
+                  'ls-tree',
+                  '-r',
+                  '--name-only',
+                  '-z',
+                  commit,
+                  '--',
+                  ...paths,
+                ],
+                signal,
+              )
+            ).output
+              .split('\0')
+              .filter(Boolean);
+            if (entries.some((p) => !allowed.has(p) || sensitive(p)))
+              throw Error('Use explicit non-sensitive historical files');
+            revisions.push(commit);
+          }
+        }
         return git(
           [
             '--literal-pathspecs',
@@ -1301,6 +1415,7 @@ export class Registry {
             '--no-textconv',
             '--no-renames',
             ...(a.staged ? ['--cached'] : []),
+            ...revisions,
             '--',
             ...paths,
           ],
@@ -1529,6 +1644,7 @@ export class Registry {
         });
       else if (
         [
+          'file.write',
           'file.replace',
           'file.replaceMany',
           'file.editLines',
@@ -1548,8 +1664,13 @@ export class Registry {
           async () => {
             const a = parsed as { path: string; hash?: string };
             const versioned =
-              ['file.replace', 'file.replaceMany', 'file.editLines', 'file.append'].includes(id) &&
-              a.hash;
+              [
+                'file.write',
+                'file.replace',
+                'file.replaceMany',
+                'file.editLines',
+                'file.append',
+              ].includes(id) && a.hash;
             const before = versioned
               ? await this.host.workspace.snapshotText(a.path, a.hash!)
               : id === 'file.delete' && a.hash
@@ -1585,7 +1706,7 @@ export class Registry {
                         }
                       : undefined;
               if (change) {
-                const checkpoint = this.checkpoints.add(agent.id, [change]);
+                const checkpoint = this.checkpoints.add(agent.id, [change], id);
                 return { ...result, ...(checkpoint ? { checkpoint } : {}) };
               }
             }
@@ -1596,14 +1717,18 @@ export class Registry {
               'hash' in result &&
               typeof result.hash === 'string'
             ) {
-              const checkpoint = this.checkpoints.add(agent.id, [
-                {
-                  path: a.path,
-                  before: before.text,
-                  beforeHash: before.expected,
-                  afterHash: result.hash,
-                },
-              ]);
+              const checkpoint = this.checkpoints.add(
+                agent.id,
+                [
+                  {
+                    path: a.path,
+                    before: before.text,
+                    beforeHash: before.expected,
+                    afterHash: result.hash,
+                  },
+                ],
+                id,
+              );
               return { ...result, ...(checkpoint ? { checkpoint } : {}) };
             }
             return result;

@@ -54,3 +54,20 @@ The Project tab provides local editing of summary, objectives, architecture, con
 - **DevBridge: Reset Workspace / Prepare for Uninstall** requires a disconnected gateway and explicit local confirmation. Run it in each workspace before uninstalling if you want to remove its DevBridge state. It uses supported extension APIs, never edits VS Code's internal storage database. It revokes saved credentials and clears extension-owned workspace state, not your project files, global VS Code preferences or shared ngrok credential.
 
 See SECURITY.md for the complete trust model. Live browser-client and platform-specific interoperability must be verified before release.
+
+## Task labels and request correlation
+
+All nine public MCP tools accept an optional top-level label of at most 80 characters. Agents should supply a short action-oriented purpose (3–8 words). For example, call read with {"operation":"file.read","label":"Inspect gateway startup logic","args":{"path":"src/extension.ts"}}. Do not put credentials, private content or shell scripts in labels. Omitted or blank labels receive a generic, safe fallback. Labels are untrusted display-only metadata: the real operation, arguments, workspace and permission decision remain authoritative. Concurrent requests use isolated metadata; read-only batch children inherit their parent purpose, and managed jobs keep their original task purpose even when later polled. Joined-window editor RPCs continue to run under the owning gateway's request context; the gateway's Control Center is the activity authority.
+
+Activity, Home, agent cards, reviews and job cards display purpose separately from the operation or command. Filter Activity by agent, workspace, tool and status. Open the originating call from a process when retained. Labels are kept in bounded session metadata even when detailed payload capture is disabled. The persistent audit schema is unchanged. Settings can optionally include sanitized labels in the VS Code output channel (which may be retained by VS Code), and enable/disable failed-job and long-job completion notifications.
+
+## Additional operation options
+
+- edit/file.write replaces existing text with an exact SHA-256, checks write permissions and dirty editors, offers review and creates a checkpoint.
+- edit/file.replace and edit/file.replaceMany support explicit replaceAll (false by default); file.editMany supports replaceAll in each replacement. Single matches remain required by default.
+- search/file.find supports sort=path, name or modified. Results are sorted within the bounded scanned set. search/file.search supports excludeGlob in addition to include glob.
+- inspect/editor.diagnostics accepts path (file or directory), severity and source filters. Results remain workspace-scoped and bounded.
+- process/job.output accepts tailLines (1–200) with the existing stream selector; the returned nextOffset can resume normal streaming. Output is still bounded.
+- inspect/checkpoint.list accepts path, operation, since, restored and limit. To restore the latest unrestored checkpoint for a file, request restored=false, limit=1 and the exact path, then pass the returned ID to the indicated restore operation. No ambiguous auto-restore.
+- inspect/git.show accepts HEAD, a commit SHA or a named ref and returns commit metadata only. inspect/git.diff accepts both from and to for historical comparisons of explicit non-sensitive paths. It resolves both refs to commit hashes and verifies both trees, and never enables external diff drivers or text conversion.
+- run/http.request and run/http.authorizedRequest accept a strict lowercase allowlist of headers: accept, accept-language, cache-control, if-none-match, if-modified-since. No custom host, cookie, authorization, connection, framing or proxy headers. Loopback ownership checks and TLS certificate validation remain mandatory.

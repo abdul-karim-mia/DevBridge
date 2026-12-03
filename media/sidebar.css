@@ -578,6 +578,19 @@ footer {
   font: 600 11px var(--db-mono);
   overflow-wrap: anywhere;
 }
+.task-title {
+  font: 600 12px/1.4 var(--vscode-font-family);
+}
+.activity-dimensions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
+  gap: 4px;
+  min-width: 0;
+}
+.activity-dimensions select {
+  min-width: 0;
+  width: 100%;
+}
 .trace-meta {
   display: flex;
   flex-wrap: wrap;

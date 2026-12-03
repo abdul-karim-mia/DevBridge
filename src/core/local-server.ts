@@ -4,6 +4,21 @@ import { promisify } from 'node:util';
 import { request } from 'node:http';
 import { request as requestHttps } from 'node:https';
 import { diagnosticText } from './activity';
+import { z } from 'zod';
+const headerValue = z
+  .string()
+  .min(1)
+  .max(512)
+  .regex(/^[\x20-\x7e]+$/);
+export const safeHttpHeaders = z
+  .object({
+    accept: headerValue.optional(),
+    'accept-language': headerValue.optional(),
+    'cache-control': headerValue.optional(),
+    'if-none-match': headerValue.optional(),
+    'if-modified-since': headerValue.optional(),
+  })
+  .strict();
 const exec = promisify(execFile);
 const opts = { timeout: 4000, maxBuffer: 512000, windowsHide: true };
 export function advertisedPorts(text: string) {
@@ -160,6 +175,7 @@ export interface LocalHttpInput {
   path: string;
   body?: string;
   contentType?: string;
+  headers?: z.infer<typeof safeHttpHeaders>;
   timeoutMs: number;
 }
 export async function localHttp(input: LocalHttpInput, signal?: AbortSignal) {
@@ -167,6 +183,7 @@ export async function localHttp(input: LocalHttpInput, signal?: AbortSignal) {
   if (host !== '127.0.0.1' && host !== '::1') throw Error('Invalid local request host');
   if (!input.path.startsWith('/') || input.path.startsWith('//') || /[\r\n\x00]/.test(input.path))
     throw Error('Invalid local request path');
+  const customHeaders = safeHttpHeaders.parse(input.headers ?? {});
   const started = Date.now();
   return new Promise<{
     status: number;
@@ -195,7 +212,8 @@ export async function localHttp(input: LocalHttpInput, signal?: AbortSignal) {
         agent: false,
         ...(input.protocol === 'https' ? { rejectUnauthorized: true } : {}),
         headers: {
-          Accept: 'application/json, text/plain, */*',
+          accept: 'application/json, text/plain, */*',
+          ...customHeaders,
           ...(input.contentType ? { 'Content-Type': input.contentType } : {}),
           ...(input.body ? { 'Content-Length': Buffer.byteLength(input.body) } : {}),
         },

@@ -20,6 +20,7 @@ export function registerEditPreview(context: vscode.ExtensionContext) {
   );
 }
 export const previewableEdits = new Set([
+  'file.write',
   'file.replace',
   'file.replaceMany',
   'file.editMany',
@@ -39,6 +40,7 @@ export async function showEditPreview(
     hash: string;
     oldText: string;
     newText: string;
+    replaceAll?: boolean;
     content: string;
     edits: { oldText: string; newText: string }[];
     files: {
@@ -58,6 +60,8 @@ export async function showEditPreview(
           applyHunks(t, (f as (typeof a.files)[number]).patch),
         ),
       );
+    else if (op === 'file.write')
+      prepared.push(await w.prepareContent(f.path, f.hash, () => a.content));
     else if (op === 'file.append')
       prepared.push(await w.prepareContent(f.path, f.hash, (t) => t + a.content));
     else
@@ -65,7 +69,9 @@ export async function showEditPreview(
         await w.prepareEdit(
           f.path,
           f.hash,
-          op === 'file.replace' ? [{ oldText: a.oldText, newText: a.newText }] : f.edits,
+          op === 'file.replace'
+            ? [{ oldText: a.oldText, newText: a.newText, replaceAll: a.replaceAll }]
+            : f.edits,
         ),
       );
   }
@@ -192,17 +198,24 @@ export function editorServices(workspace: Workspace) {
         },
       };
     },
-    diagnostics: async () => {
+    diagnostics: async (filter: import('./core/diagnostics-filter').DiagnosticsFilter = {}) => {
+      const target = filter.path ? await workspace.resolve(filter.path) : undefined;
       const result = [];
       for (const [uri, ds] of vscode.languages.getDiagnostics()) {
         if (!ds.length) continue;
         const loc = await location(uri, ds[0].range);
-        if (!loc) continue;
-        for (const d of ds.slice(0, 50)) {
+        if (!loc || (target && !inside(target, uri.fsPath))) continue;
+        let count = 0;
+        for (const d of ds) {
+          const severity = SEVERITY_NAMES[d.severity] ?? String(d.severity);
+          if (filter.severity && severity.toLowerCase() !== filter.severity) continue;
+          if (filter.source && d.source !== filter.source) continue;
+          if (count++ >= 50) break;
           result.push({
             path: loc.path,
             line: d.range.start.line + 1,
-            severity: SEVERITY_NAMES[d.severity] ?? String(d.severity),
+            severity,
+            source: d.source?.slice(0, 100),
             message: d.message.slice(0, 2000),
           });
           if (result.length >= 100) return result;
