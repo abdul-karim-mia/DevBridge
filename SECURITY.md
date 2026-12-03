@@ -1,5 +1,11 @@
 # Security model
 
+## Current device automation boundary (v0.11.2)
+
+BrowserUse and ComputerUse are disabled by default and require explicit local device authorization per agent. Workspace grants and Turbo cannot create device access. Engine Deny is a hard block; operation Deny removes discovery access. Safe revokes device grants, Auto and Developer reset enabled device rules to Ask, and Turbo preserves explicit device policies. Browser contexts are isolated per agent; ComputerUse has exclusive desktop ownership. Neither is an OS sandbox. Desktop actions may affect applications and data outside authorized folders. Existing logged-in browser profiles are not attached.
+
+DevBridge installs pinned engines with npm lifecycle scripts disabled, reuses exact compatible installations and restricts upstream operations to reviewed names. Arbitrary code execution, file uploads and bypasses of upstream user-control protections are not exposed. Sidecar environments do not forward arbitrary credential variables. Automation audit is metadata-only; returned media is bounded but can contain sensitive screen or page content. Pause, revoke or disable device access when needed. Native OS protections still apply. See [automation internals](docs/automation-integration.md).
+
 ## Reporting a vulnerability
 
 Please use GitHub's private vulnerability reporting on the repository when available. Do not open public issues containing exploitable details, access tokens, private connection URLs or confidential logs. Include the affected version, impact and a minimal synthetic reproduction. Fixes are best effort; use the latest release.
@@ -50,7 +56,7 @@ DevBridge is a development tool, not a security sandbox. Remote access is opt-in
 
 Direct URL credentials are an explicit opt-in compatibility option, not anonymous access. Only a separately issued direct credential is accepted on the exact modern /mcp access_token query route. Mixing an Authorization header with a query token, supplying duplicate parameters, expired/revoked/paused credentials, or reusing a header credential in a URL is rejected. Direct credentials are not accepted in bearer headers or legacy SSE. The gateway strips the query before SDK dispatch, avoids reflecting credentials, and returns no-store/no-referrer headers. Unauthenticated /mcp requests receive a Bearer challenge, with OAuth protected-resource metadata on an HTTPS gateway. No raw token or generated private URL is persisted in DevBridge; the clipboard and client receive the full secret. Provider and client logging, clipboard history, shared configuration and OS-level access remain risks outside this guarantee. Prefer bearer headers when available.
 
-## Local OAuth authorization (unreleased)
+## Local OAuth authorization
 
 - Remote HTTPS only. A local Connect agent action opens a 15-minute pairing window for a selected client profile and registration method. Registration never authorizes access; the browser and VS Code show a matching comparison code, and local user consent is mandatory.
 - Authorization codes are one-use, expire after 60 seconds and bind the exact registered redirect, client and S256 PKCE challenge. Expiry is rechecked at redemption after reading the token request. OAuth sessions are bound to this gateway resource; mismatched resource indicators and unsupported scopes are rejected. The issuer is derived from the verified endpoint, not request headers.

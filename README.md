@@ -4,22 +4,28 @@
 
 Website & docs: [devbridge-vscode.vercel.app](https://devbridge-vscode.vercel.app/)
 
-DevBridge is a free, open-source VS Code extension that lets compatible MCP clients work with your project files, editor diagnostics, Git and local tools across VS Code and VSIX-compatible editors (Cursor, Windsurf, VSCodium, Trae, Kiro, and Positron). You choose the folders, permissions and credentials. No DevBridge account or hosted backend is required.
+DevBridge is a free, open-source local AI agent gateway and VS Code extension that lets compatible MCP clients work with your project files, editor diagnostics, Git and local tools across VS Code and VSIX-compatible editors (Cursor, Windsurf, VSCodium, Trae, Kiro, and Positron). You choose the folders, permissions and credentials. No DevBridge account or hosted backend is required.
 
 ## What you can do
 
 - Connect ChatGPT, Claude, Gemini or another compatible MCP client.
 - Let your assistant read, search and edit selected projects, run tests and inspect Git.
-- Choose Allow, Ask or Deny for each permission group.
-- View tool requests, responses and running command logs in the Activity page.
+- Control workspace, browser and desktop operations with scoped permissions.
+- View tool activity, filter calls and inspect permitted request/response details and running jobs.
 - Pause, rotate or revoke an agent credential at any time.
 - Share multiple authorized folders or VS Code windows through one gateway.
+
+## Browser and computer automation
+
+Optional BrowserUse (Playwright MCP) and ComputerUse (Zavora) extend the gateway beyond project files. Both are disabled by default. Enable each engine in Settings > Device tools, then explicitly authorize the agent in Access > Permissions. DevBridge detects compatible local installations or installs pinned dependencies automatically. Local Node.js 20+ and npm are required. Browser sessions are isolated per agent; desktop control is exclusive. Device access is not limited to workspace folders.
+
+Read the [BrowserUse guide](docs/BROWSER_USE.md), [ComputerUse guide](docs/COMPUTER_USE.md) and [automation internals](docs/automation-integration.md).
 
 ## Get started
 
 ### 1. Install DevBridge
 
-Download the latest `.vsix` from [GitHub Releases](https://github.com/abdul-karim-mia/DevBridge/releases). In VS Code—or any compatible editor such as **Cursor**, **Windsurf**, **VSCodium**, **Trae**, **Kiro**, or **Positron**—open **Extensions**, select the **…** menu, then **Install from VSIX**. Reload the editor if prompted.
+Install directly from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=akmia51.devbridge). Alternatively, download the latest `.vsix` from [GitHub Releases](https://github.com/abdul-karim-mia/DevBridge/releases). In VS Code—or any compatible editor such as **Cursor**, **Windsurf**, **VSCodium**, **Trae**, **Kiro**, or **Positron**—open **Extensions**, select the **…** menu, then **Install from VSIX**. Reload the editor if prompted.
 
 Alternatively, run `code --install-extension path/to/devbridge.vsix` (or substitute your editor CLI such as `cursor`, `windsurf`, `codium`, `trae`, `kiro`, or `positron`).
 
@@ -87,15 +93,15 @@ Client support depends on the application, plan and version. The OAuth protocol 
 | Home     | Connect, disconnect, restart and see gateway health                                                                       |
 | Agents   | Create credentials, change expiration, pause, rotate static tokens or revoke; open Access for permissions                 |
 | Access   | Manage workspace authorization, default/all-agent/individual-agent security limits, tool groups and operation permissions |
-| Activity | Expand requests/responses, inspect process logs and stop jobs                                                             |
+| Activity | Filter calls, inspect permitted details, pause the view and manage jobs                                                             |
 | Project  | Shared project memory, tasks, decisions and handoffs                                                                      |
-| Settings | Configure providers, runtime limits and diagnostic capture                                                                |
+| Settings | Configure providers, device tools, runtime limits and diagnostic capture                                                                |
 
 **Remote connection approval:** Remote providers ask for consent the first time and whenever the configured exposure or resolved workspace roots change. Keep “Remember this connection configuration” checked for one-click reconnects after editor restart. Uncheck it to approve only the current connection. Use Settings → Forget remembered remote-access approval to ask again; agent credentials and workspace grants are unaffected.
 
 ## Permissions and privacy
 
-Choose one of four per-agent permission presets under **Agents → Permission preset** or **Access → Change preset**. Default permissions for new agents offer Safe, Auto and Developer; Turbo is an explicit per-agent choice.
+Choose one of four per-agent permission presets under **Agents → Permission preset** or **Access → Permission preset**. Default permissions for new agents offer Safe, Auto and Developer; Turbo is an explicit per-agent choice.
 
 | Preset | Behavior |
 | --- | --- |
@@ -107,12 +113,12 @@ Choose one of four per-agent permission presets under **Agents → Permission pr
 Selecting a non-Turbo preset resets the agent's existing tool/operation overrides and remembered calls without adding workspaces. Turbo is a locally confirmed overlay; it includes shell execution automatically unless explicitly denied. Global shell Deny, mandatory standalone-folder reviews and native path protections still apply. The agent shell settings can impose stricter rules after enabling Turbo. Only enable it for trusted agents.
 
 1. Select **Default permissions** for new agents, **All agents** for bulk changes to existing grants, or one specific agent. For existing agents, select a workspace or all existing grants. Bulk changes never add workspace authorization.
-2. Open **Advanced permissions** to review security limits and use **All tools & operations** to set Allow, Ask or Deny across the selected scope. Presets reset individual overrides and apply their own operation defaults.
+2. Open **Advanced permissions** to review security limits and use **All workspace tools** to set Allow, Ask or Deny across the selected scope. Presets reset individual overrides and apply their own operation defaults.
 3. Set Allow, Ask, Deny or Inherit on each expandable tool group. Expand a group to set individual operation rules, or search by operation name. Setting a whole tool resets its current operation overrides to Inherit. New operations inherit the saved tool rule. Mixed indicates differing effective decisions. Discovery and authorized workspace listing remain system functions.
 4. Select one agent and one connected workspace to authorize or block it explicitly. To remove the last grant, revoke the credential under Agents.
 5. Save permissions. Broad unattended Allow changes require an additional local confirmation. Unsaved drafts are local; stale drafts must be reset. Existing requests and tracked jobs for changed grants are cancelled; checkpoints remain while the grant is retained.
 
-A denied security limit or tool group takes precedence over individual Allow. Commands, Git mutations, HTTP requests and checkpoint restores ask by default, but an explicit new Allow choice at the operation, tool or all-tools level opts known eligible operations into unattended execution. Existing grants retain their former review defaults until edited. Eligible reviews offer **Allow Always**. After a successful call, DevBridge remembers the operation and a fingerprint of its exact validated arguments for that agent and workspace, not permission for every call to that operation. Changed parameters require a new review. Select the individual agent and workspace in Access, open Advanced permissions → Remembered approvals, revoke the entry and save. Changing the corresponding permission or applying a preset clears the relevant remembered calls. Explicit operation-wide Allow rules remain a separate feature; existing broad permissions from older versions are preserved until edited. Standalone-folder write reviews remain mandatory. Shell execution has a workspace-wide default under Default permissions. Global Deny blocks every agent. Under Access, select an individual agent and choose Configure agent shell (also available in Agents → More actions → Shell settings). Choose Inherit, Allow, Ask, or Deny. Selecting Turbo includes shell by default unless explicitly denied. To restrict shell while Turbo is on, configure the agent shell policy explicitly. With Inherit selected, Include shell execution in Turbo Mode allows unattended shell scripts even when the global default is Ask. Global Deny always applies. Existing agents retain their saved policy until changed. Other agents remain unchanged. Discovery and workspace listing remain protected system functions. Compound operations honor the strictest effective rule of their dependencies (shown in Access). Common shell interpreters must use command.shell; arbitrary executables and project scripts are not an OS sandbox. Client-side confirmation is independent.
+A denied security limit or tool group takes precedence over individual Allow. Commands, Git mutations, HTTP requests and checkpoint restores ask by default, but an explicit new Allow choice at the operation, tool or all-tools level opts known eligible operations into unattended execution. Existing grants retain their former review defaults until edited. Eligible reviews offer **Allow Always**. After a successful call, DevBridge remembers the operation and a fingerprint of its exact validated arguments for that agent and workspace, not permission for every call to that operation. Changed parameters require a new review. Select the individual agent and workspace in Access, open Advanced permissions → Remembered approvals, revoke the entry and save. Changing the corresponding permission or applying a preset clears the relevant remembered calls. Explicit operation-wide Allow rules remain a separate feature; existing broad permissions from older versions are preserved until edited. Standalone-folder write reviews remain mandatory. Shell execution has a workspace-wide default under Default permissions. Global Deny blocks every agent. Under Access, select an individual agent and use the Shell policy dropdown (also available in Agents → More actions → Shell settings). Choose Inherit, Allow, Ask, or Deny. Selecting Turbo includes shell by default unless explicitly denied. To restrict shell while Turbo is on, configure the agent shell policy explicitly. With Inherit selected, Include shell execution in Turbo Mode allows unattended shell scripts even when the global default is Ask. Global Deny always applies. Existing agents retain their saved policy until changed. Other agents remain unchanged. Discovery and workspace listing remain protected system functions. Compound operations honor the strictest effective rule of their dependencies (shown in Access). Common shell interpreters must use command.shell; arbitrary executables and project scripts are not an OS sandbox. Client-side confirmation is independent.
 
 **DevBridge is not an operating-system sandbox.** Commands can run with your OS privileges and access files outside the selected folders. Only connect trusted agents to trusted projects. Tunnel providers and AI clients can process the data they receive. Redaction is best effort.
 
@@ -120,7 +126,7 @@ Tool detail capture is off by default for new workspaces; opt in to bounded sess
 
 ## Developer intelligence and project collaboration
 
-The nine public MCP tools remain unchanged. New operations are discovered through `discover` and controlled through Access. See [Developer tools and project memory](docs/DEVELOPER_TOOLS.md) for operation examples, platform limits, safety and workflow guidance.
+The nine core MCP tools remain unchanged; authorized agents may additionally discover `browser` and `computer` on the modern transport. New operations are discovered through `discover` and controlled through Access. See [Developer tools and project memory](docs/DEVELOPER_TOOLS.md) for operation examples, platform limits, safety and workflow guidance.
 
 - **Project:** view and edit revisioned shared memory, tasks, decisions, archives and agent handoffs, including while a trusted workspace is offline. Legacy notes remain available.
 - **Developer commands:** detect runtimes and project scripts; run supported test, build, lint, type-check and dev commands with explicit approval.
@@ -150,3 +156,10 @@ Discover `file.changeSet`, `directory.planDelete`, `directory.delete`, `checkpoi
 ## Human-readable agent activity
 
 Agents can now include a short top-level label (up to 80 characters) in any of the nine tool calls, e.g. "Inspect gateway startup logic" or "Verify regression tests". Activity, Home, agent cards, approvals, jobs and the status-bar tooltip display the task purpose beside the actual operation. Labels are untrusted session metadata, not authorization. Legacy clients work without them and receive generated fallback labels. Optional output-log label recording is disabled by default. The latest operation options are documented in [Developer tools](docs/DEVELOPER_TOOLS.md).
+
+## Documentation
+
+- [Getting started](docs/GETTING_STARTED.md) and [connection guide](docs/CONNECTION_GUIDE.md)
+- [Permissions](docs/PERMISSIONS.md) and [Activity](docs/ACTIVITY.md)
+- [Architecture](docs/ARCHITECTURE.md) and [developer tools](docs/DEVELOPER_TOOLS.md)
+- [Security](SECURITY.md), [support](SUPPORT.md) and [release process](docs/RELEASING.md)

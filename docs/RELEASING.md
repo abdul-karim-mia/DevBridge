@@ -9,15 +9,17 @@ CI runs on branch pushes, pull requests and manual dispatch. The reusable verifi
 3. Create and push a stable version tag that matches the manifest, for example:
 
 ```sh
-git tag -a v0.10.1 -m "DevBridge v0.10.1"
-git push origin v0.10.1
+git tag -a v0.11.2 -m "DevBridge v0.11.2"
+git push origin v0.11.2
 ```
 
 The release workflow requires the tagged commit to be in main's history. It repeats all verification gates, downloads the verified package, checks its SHA-256, creates a draft GitHub release with generated notes and both assets, then publishes it. The tag must not already have a release. If publication fails after draft creation, inspect the draft before retrying; the workflow does not silently overwrite existing releases. To retry, rerun failed jobs or dispatch Release with the existing version tag selected. Do not move an already-published version tag.
 
 Users can verify the download with sha256sum -c SHA256SUMS.txt (Linux), shasum -a 256 -c SHA256SUMS.txt (macOS), or Get-FileHash -Algorithm SHA256 on Windows. Compare the reported digest to SHA256SUMS.txt from the same release.
 
-## Optional Visual Studio Marketplace publication
+## Visual Studio Marketplace publication
+
+Public listing: [DevBridge](https://marketplace.visualstudio.com/items?itemName=akmia51.devbridge).
 
 GitHub Releases work without Marketplace setup. The Marketplace job is disabled unless the repository variable ENABLE_MARKETPLACE_PUBLISH is true.
 
@@ -30,3 +32,7 @@ For initial distribution, confirm publisher ownership and the production extensi
 ## Security and limitations
 
 The workflow uses pinned action commits, read-only build permissions, a separate release write job and no credentials on pull request builds. The path hygiene check is not a complete secret scanner; review changes before pushing. The dependency audit includes dev dependencies and fails at high severity. Public-tunnel tests are deliberately excluded from CI because they need external provider setup.
+
+## Device automation release checks
+
+Review pinned upstream versions, native prerequisites and third-party notices. Run TypeScript checks, regression tests, responsive Chromium fixtures and isolated extension-host tests before packaging. Record native platform smoke-test gaps rather than claiming unverified support. Verify the packaged manifest version and documentation links; do not include managed engine installations or credentials in the VSIX.

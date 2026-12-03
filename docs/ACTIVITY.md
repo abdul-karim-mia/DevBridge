@@ -1,0 +1,5 @@
+# Activity
+
+Activity displays tool calls and managed processes. The Calls counter tracks session calls since the last clear, independently of the bounded 100-record history. Active calls include queued, running, awaiting approval and stopping states. Use status, search and the collapsible Filters panel to narrow results by agent, workspace or tool. Successful internal discovery is hidden by default; enable Show discovery calls to inspect it. Search and errors can reveal discovery entries.
+
+Expand a call to inspect available request, response and metadata tabs. BrowserUse and ComputerUse retain metadata rather than raw automation payloads. Workspace detail capture is optional, bounded and session-only; redaction is best effort. Pause the view to inspect a stable snapshot, resume for live updates, or clear history. Managed processes expose bounded logs and stop controls.

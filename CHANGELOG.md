@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.2 - Activity and access refinements
+
+- Track total session calls independently of the 100-record retention limit; reset on clear.
+- Collapse advanced Activity filters, hide successful discovery by default, simplify cards and label device tools consistently.
+- Consolidate permission presets and shell policy into dropdowns, separate workspace management and unify device controls.
+- Verify responsive sidebar fixtures and add counter retention/reset regression assertions.
+
 ## 0.11.1 - Unified automation permissions
 
 - Integrate device-level tool and operation permissions into the shared Access editor and agent presets.

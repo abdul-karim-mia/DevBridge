@@ -28,3 +28,7 @@ Report security concerns privately as described in SECURITY.md. By contributing 
 ## Releases
 
 See [the release process](docs/RELEASING.md) for CI verification, version tagging, package checksums and optional Marketplace Trusted Publishing.
+
+## Automation and UI regression coverage
+
+Preserve the nine core tools and conditional device-tool exposure. Test installer reuse, explicit device grants, revocation, operation filtering and metadata-only audit. Run `npx tsx --test tests/automation.test.ts tests/automation-gateway.test.ts tests/activity-inspector.test.ts`. After building, run `node tests/run-ui.cjs "path/to/chrome"` and `node tests/run-host.cjs "path/to/Code"` directly when executable paths contain spaces. Native automation smoke tests must use safe fixtures and explicit local consent.

@@ -1,5 +1,9 @@
 # DevBridge — Complete Engineering & Release Plan
 
+## Current roadmap checkpoint - v0.11.2
+
+The older milestones below are historical planning records, not a current implementation checklist. Browser and desktop automation are implemented as optional managed sidecars; unified permissions, Activity refinements, scoped credentials and workspace routing are implemented. Current priorities are native macOS/Linux automation smoke tests, ongoing dependency security review, client compatibility validation and documentation/website synchronization. Do not treat historical browser-pack proposals as unimplemented current requirements. See [current product specification](PRODUCT_SPEC.md) and [automation internals](docs/automation-integration.md).
+
 **Plan revision:** 1.0 · 2026-12-01
 **Baseline:** v0.1.0, local main commit `40680ed`
 **Product contract:** [PRODUCT_SPEC.md](PRODUCT_SPEC.md)

@@ -23,10 +23,10 @@ After deployment, verify the homepage, all clean routes, robots.txt and sitemap.
 
 - Overview: interactive control-center illustration and connection architecture.
 - Features: control-center views, workspace and provider capabilities.
-- Tools: searchable nine-tool MCP reference and a copyable example.
+- Tools: searchable nine-core-tool MCP reference and optional device tools and a copyable example.
 - Setup: installation, connection steps, client formats and troubleshooting.
 - Security: permission model, credential lifecycle and limitations.
-- Download: latest GitHub release, checksum guidance and source links.
+- Download: Marketplace installation, latest GitHub release, checksum guidance and source links.
 
 ## Development
 

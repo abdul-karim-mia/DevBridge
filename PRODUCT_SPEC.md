@@ -1,11 +1,15 @@
 # DevBridge — Product & Technical Specification
 
+## Current implementation - v0.11.2
+
+This section supersedes older implementation snapshots below, which are retained as historical design context. The product is a local agent gateway with nine core workspace tools and optional authorized BrowserUse/ComputerUse tools on modern MCP transport. No central DevBridge service is required. Device engines are independently enabled, installed or reused locally, and governed by explicit per-agent device grants and operation policies. Access uses permission and workspace views, preset and shell dropdowns, and expandable tool rules. Activity tracks session totals independently of bounded history and hides successful discovery by default. See [architecture](docs/ARCHITECTURE.md), [permissions](docs/PERMISSIONS.md), [activity](docs/ACTIVITY.md) and [automation internals](docs/automation-integration.md) for the current contract. Older baseline catalogs are not exhaustive; live discovery is authoritative.
+
 **Document version:** 1.0 · 2026-12-01
 **Product baseline:** v0.1.0, commit `40680ed` (main)
 **Status:** Living specification for the initial release and subsequent development
 **Companion:** [Website](https://devbridge-vscode.vercel.app/) · [Implementation plan](PLAN.md) · [Getting started](README.md) · [Security model](SECURITY.md)
 
-## Current implementation — v0.10.1
+## Historical implementation snapshot — v0.10.1
 
 The Control Center uses native themed tabbed views for Home, Agents, Access, Activity, Project and Settings, and can also open in an editor panel. Connection stage tracking, health polling, opt-in stable-host recovery, persisted credential rotation, per-agent Turbo Mode, local structured project memory, developer intelligence, verified loopback HTTP checks, live jobs, shared 64 MiB retention budgeting, and a bounded local approval queue are implemented. OAuth (CIMD, DCR and manual client registration with PKCE, refresh-token rotation and SecretStorage persistence) is supported alongside static bearer headers and opt-in direct URL credentials. Saved digests and grants survive disconnect/restart. Timed credentials default to eight hours; explicit until-revoked credentials are available. Shell execution follows the independent workspace-wide Shell policy. See [README.md](README.md), [SECURITY.md](SECURITY.md) and [docs/DEVELOPER_TOOLS.md](docs/DEVELOPER_TOOLS.md) for current behavior. Historical sections below describe prior milestones.
 
