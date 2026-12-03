@@ -78,6 +78,7 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
   );
   card.append(
     name,
+    ...(a.turbo ? [pill('Turbo Mode', 'warn')] : []),
     el(
       'p',
       'muted',
@@ -114,6 +115,13 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
           'small',
           s.busy,
           a.id + 'pause',
+        ),
+        button(
+          a.turbo ? 'Disable Turbo' : 'Enable Turbo',
+          () => c.target('agentTurbo', a.id),
+          'small',
+          s.busy || s.joined || !!s.uiBusy,
+          a.id + 'turbo',
         ),
         more,
       ),

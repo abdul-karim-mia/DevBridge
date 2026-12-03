@@ -90,6 +90,7 @@ export interface AgentCard {
   expires: number;
   permanent: boolean;
   paused: boolean;
+  turbo?: boolean;
   lastSeen: number;
   roots: string[];
   available: number;
@@ -201,6 +202,7 @@ export type Action = (typeof actions)[number];
 export const targetActions = [
   'agentExpiry',
   'agentPause',
+  'agentTurbo',
   'agentRevoke',
   'agentRotate',
   'jobStop',

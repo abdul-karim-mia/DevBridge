@@ -52,6 +52,7 @@ export interface Agent {
   overrides?: Record<string, Decision>;
   workspaces?: Record<string, WorkspaceGrant>;
   paused?: boolean;
+  turbo?: boolean;
   authSource?: 'manual' | 'direct' | 'oauth';
 }
 export const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
@@ -167,6 +168,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
       ...(toolRules ? { toolRules } : {}),
       ...(workspaces ? { workspaces } : {}),
       ...(a.paused === true ? { paused: true } : {}),
+      ...(a.turbo === true ? { turbo: true } : {}),
       authSource,
     });
   }

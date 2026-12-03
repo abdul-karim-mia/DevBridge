@@ -19,6 +19,7 @@ export interface AccessAgent {
   id: string;
   name: string;
   grants: Record<string, WorkspaceGrant>;
+  turbo?: boolean;
 }
 export interface AccessModel {
   revision: string;
@@ -197,6 +198,7 @@ export function grantDecision(
   >,
   shell: Decision,
   id: string,
+  turbo = false,
 ): Decision {
   const op = ops.find((o) => o.id === id);
   if (!op) return 'block';
@@ -210,8 +212,9 @@ export function grantDecision(
       grant.toolRules?.[op.tool] ?? 'inherit',
       grant.rememberedPush === true,
       grant.reviewAllows?.includes(id) === true,
+      turbo,
     ),
-    (dep) => grantDecision(ops, grant, shell, dep),
+    (dep) => grantDecision(ops, grant, shell, dep, turbo),
   );
 }
 export function permissionReason(
@@ -222,7 +225,16 @@ export function permissionReason(
   >,
   shell: Decision,
   ops: AccessOperation[],
+  turbo = false,
 ): string {
+  if (turbo) {
+    if (op.id === 'command.shell' && shell !== 'allow') return 'Global shell policy: ' + shell;
+    if (op.lockedReview) return 'Standalone-folder review required';
+    const deps = (operationDependencies[op.id] || []).filter(
+      (id) => grantDecision(ops, grant, shell, id, true) !== 'allow',
+    );
+    return deps.length ? 'Underlying permission: ' + deps.join(', ') : 'Turbo Mode';
+  }
   if (grant.rules[op.group] === 'block') return 'Security limit denies access';
   if (grant.toolRules?.[op.tool] === 'block') return 'Tool group denies access';
   if (grant.overrides?.[op.id] === 'block') return 'Operation denied';
@@ -251,7 +263,11 @@ export function effectiveRule(
   toolRule: OperationRule = 'inherit',
   rememberedPush = false,
   reviewAllowed = false,
+  turbo = false,
 ): Decision {
+  // Explicit local Turbo opt-in overlays saved rules without changing them.
+  // Global shell policy and mandatory standalone reviews are never overridden.
+  if (turbo) return op.id === 'command.shell' ? shell : op.lockedReview ? 'ask' : 'allow';
   if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
   const explicit = rule !== 'inherit' ? rule : toolRule;
   if (op.id === 'command.shell') {

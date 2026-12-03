@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 - Per-agent Turbo Mode
+
+- Add a confirmed, persistent and reversible Turbo Mode for each agent, with effective permissions displayed in the permission editor.
+- Preserve workspace authorization, global shell policy and mandatory standalone-folder write reviews; restore saved rules when Turbo is disabled.
+- Cancel in-flight agent work on permission mode changes and cover the overlay with regression tests.
+
 ## 0.10.0 - Stabilization and developer collaboration
 
 - Validate Git path selections against tracked history and apply strictest compound-operation permissions in Access and execution.

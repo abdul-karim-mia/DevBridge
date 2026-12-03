@@ -215,3 +215,74 @@ test('bulk allow covers every actual workspace operation and does not erase opt-
   const changed = applyPatch(all, { ...emptyPatch(), rules: { execute: 'block' } }, ops);
   assert.equal(grantDecision(ops, changed, 'allow', 'project.test'), 'block');
 });
+
+test('Turbo overlays saved rules for future operations without overriding shell or locked review', () => {
+  const saved = {
+    ...grant(),
+    rules: { ...presets.Observer },
+    overrides: { 'file.read': 'block' as const },
+  };
+  const original = structuredClone(saved);
+  const extra = { ...op('project.test'), id: 'project.future' };
+  const ops = [...catalog, extra];
+  for (const item of ops)
+    assert.equal(grantDecision(ops, saved, 'allow', item.id, true), 'allow', item.id);
+  assert.equal(grantDecision(ops, saved, 'block', 'command.shell', true), 'block');
+  assert.equal(grantDecision(ops, saved, 'ask', 'command.shell', true), 'ask');
+  const locked = ops.map((item) =>
+    item.id === 'file.replaceMany' ? { ...item, lockedReview: true } : item,
+  );
+  assert.equal(grantDecision(locked, saved, 'allow', 'file.replaceMany', true), 'ask');
+  assert.equal(grantDecision(locked, saved, 'allow', 'file.editMany', true), 'ask');
+  assert.equal(grantDecision(ops, saved, 'allow', 'file.read'), 'block');
+  assert.deepEqual(saved, original);
+});
+
+test('Turbo persists per credential, preserves grants, and invalidates stale scoped work', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'devbridge-turbo-'));
+  const jobs = new Jobs();
+  try {
+    const ws = await Workspace.open(root);
+    await ws.create('a.txt', 'fixture');
+    const router = new WorkspaceRouter(jobs, () => true);
+    let approvals = 0;
+    const registry = new Registry({
+      workspace: ws,
+      jobs,
+      active: (a) => router.isActive(a),
+      approve: async () => {
+        approvals++;
+        return false;
+      },
+      audit: () => {},
+      shellPermission: () => 'block',
+    });
+    const id = rootId(ws.root);
+    router.add({ id, name: 'Fixture', workspace: ws, registry }, 'generation');
+    const grants = router.grants([id], presets.Observer);
+    grants[id].overrides = { 'file.read': 'block' };
+    const agent = issueAgent('turbo', presets.Observer, 1, grants).agent;
+    const otherAgent = issueAgent('other', presets.Observer, 1, grants).agent;
+    const before = router.resolve(agent, id).scoped;
+    agent.turbo = true;
+    agent.workspaces = structuredClone(agent.workspaces);
+    assert.equal(router.isActive(before), false);
+    const restored = parsePersistedAgents(JSON.parse(JSON.stringify([agent, otherAgent])));
+    assert.equal(restored[0].turbo, true);
+    assert.equal(restored[1].turbo, undefined);
+    assert.deepEqual(restored[0].workspaces, grants);
+    assert.equal(router.discover(restored[0], '', 'project.test', 0, id)[0].permission, 'allow');
+    assert.equal(router.discover(restored[0], '', 'command.shell', 0, id).length, 0);
+    assert.equal(router.discover(restored[1], '', 'project.test', 0, id).length, 0);
+    assert.throws(() => router.resolve(restored[0], 'f'.repeat(24)), /not authorized/);
+    await router.call(restored[0], 'read', 'file.read', { path: 'a.txt' }, 12000, id);
+    assert.equal(approvals, 0);
+    restored[0].turbo = false;
+    restored[0].workspaces = structuredClone(restored[0].workspaces);
+    assert.equal(router.discover(restored[0], '', 'file.read', 0, id).length, 0);
+    assert.deepEqual(restored[0].workspaces, grants);
+  } finally {
+    await jobs.stopAll();
+    await rm(root, { recursive: true, force: true });
+  }
+});

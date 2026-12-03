@@ -91,6 +91,8 @@ Client support depends on the application, plan and version. The OAuth protocol 
 
 ## Permissions and privacy
 
+**Turbo Mode:** On an individual agent card or its Access page, enable Turbo with local confirmation to allow all current and future operations in its authorized workspaces. Disable Turbo to restore the saved rules. Turbo does not grant additional workspaces, override the global shell policy, remove mandatory standalone-folder reviews, or disable structured-tool path protections. It runs commands with your local OS privileges; enable only for trusted agents.
+
 Start with Observer for read-only access or Developer for scoped editing. All permission management is in **Access**.
 
 1. Select **Default permissions** for new agents, **All agents** for bulk changes to existing grants, or one specific agent. For existing agents, select a workspace or all existing grants. Bulk changes never add workspace authorization.

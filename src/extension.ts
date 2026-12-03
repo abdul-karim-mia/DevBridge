@@ -400,6 +400,7 @@ class Controller {
         expires: a.expires,
         permanent: neverExpires(a),
         paused: !!a.paused,
+        turbo: a.turbo === true,
         lastSeen: this.activityManager.lastSeen(a.id),
         roots: Object.keys(a.workspaces || {}).map(
           (id) => roots.find((r) => r.id === id)?.name || 'Saved workspace',
@@ -642,7 +643,12 @@ class Controller {
     const operations = this.permissionCatalog;
     const agents = this.agents
       .filter((a) => a.expires > Date.now())
-      .map((a) => ({ id: a.id, name: a.name, grants: structuredClone(a.workspaces || {}) }));
+      .map((a) => ({
+        id: a.id,
+        name: a.name,
+        turbo: a.turbo === true,
+        grants: structuredClone(a.workspaces || {}),
+      }));
     const roots = live.map((r) => ({
       id: r.id,
       name: r.name,
@@ -843,6 +849,10 @@ class Controller {
       await this.changeExpiration(agent);
       return;
     }
+    if (action === 'agentTurbo') {
+      await this.setTurbo(agent, !agent.turbo);
+      return;
+    }
     if (action === 'agentPause') {
       await this.setPaused(agent, !agent.paused);
       return;
@@ -861,6 +871,50 @@ class Controller {
       return;
     }
     if (action === 'agentRotate') await this.rotateAgent(agent);
+  }
+  /** Local-only, reversible per-agent overlay; invalidate all in-flight work on change. */
+  private async setTurbo(agent: Agent, enabled: boolean) {
+    if (this.busy || this.shutdown || this.joined || !vscode.workspace.isTrusted)
+      throw Error('Turbo Mode unavailable during connection changes');
+    if (
+      enabled &&
+      !(await this.sidebar.confirm(
+        'Enable Turbo Mode for ' + agent.name + '?',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Global shell policy and mandatory standalone reviews still apply. Commands run with your OS privileges.',
+        'Enable Turbo Mode',
+        true,
+      ))
+    )
+      return;
+    if (
+      !this.agents.includes(agent) ||
+      agent.expires <= Date.now() ||
+      this.busy ||
+      this.shutdown ||
+      this.joined ||
+      !vscode.workspace.isTrusted
+    )
+      throw Error('Agent or connection changed');
+    const previous = agent.turbo;
+    agent.turbo = enabled;
+    agent.workspaces = structuredClone(agent.workspaces || {});
+    this.approvals.cancelAgent(agent.id);
+    this.gateway?.cancelOwner(agent.id);
+    this.router?.clearOwner(agent);
+    try {
+      await this.saveAgents();
+    } catch (error) {
+      agent.turbo = previous;
+      agent.workspaces = structuredClone(agent.workspaces || {});
+      this.approvals.cancelAgent(agent.id);
+      this.gateway?.cancelOwner(agent.id);
+      this.router?.clearOwner(agent);
+      throw error;
+    }
+    this.notice = enabled
+      ? 'Turbo Mode enabled.'
+      : 'Turbo Mode disabled; saved permissions restored.';
+    this.render();
   }
   /** Invalidate current work and grant references when changing pause state. */
   private async setPaused(agent: Agent, paused: boolean) {

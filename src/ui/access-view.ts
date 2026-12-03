@@ -49,6 +49,7 @@ export interface AccessEditor {
   search: (text: string) => void;
   save: () => void;
   reset: () => void;
+  toggleTurbo?: (id: string) => void;
 }
 const tools = [
   'context',
@@ -124,12 +125,16 @@ export function accessEditor(s: Summary, p: AccessEditor) {
         : m.roots.find((r) => r.id === selected[i]?.root)?.operations || ops,
   );
   const drafts = entries.map((e, i) => applyPatch(e, p.patch, catalogs[i]));
+  const turboFor = (i: number) =>
+    p.scope !== 'defaults' &&
+    (agent?.turbo === true ||
+      m.agents.some((a) => a.id === selected[i]?.agent && a.turbo === true));
   const effective = new Map(
     ops.map((o) => [
       o.id,
       drafts.flatMap((d, i) =>
         catalogs[i].some((item) => item.id === o.id)
-          ? [grantDecision(catalogs[i], d, p.patch.shell || m.shell, o.id)]
+          ? [grantDecision(catalogs[i], d, p.patch.shell || m.shell, o.id, turboFor(i))]
           : [],
       ),
     ]),
@@ -175,6 +180,36 @@ export function accessEditor(s: Summary, p: AccessEditor) {
           : 'Manage this agent’s existing grants, or select a connected workspace to authorize it.',
     ),
   );
+  if (agent && p.toggleTurbo) {
+    root.append(
+      row(
+        el('strong', '', 'Turbo Mode'),
+        pill(agent.turbo ? 'On' : 'Off', agent.turbo ? 'warn' : 'neutral'),
+        button(
+          agent.turbo ? 'Disable Turbo' : 'Enable Turbo',
+          () => p.toggleTurbo!(agent.id),
+          'small',
+          locked || dirty,
+          'permission-turbo',
+        ),
+      ),
+      el(
+        'p',
+        'muted',
+        agent.turbo
+          ? 'Turbo overrides saved rules for every authorized workspace. Disable it to restore normal permissions.'
+          : 'Allow all current and future operations for this agent, subject to global shell policy and mandatory standalone reviews.',
+      ),
+    );
+  } else if (p.scope === 'all' && m.agents.some((a) => a.turbo)) {
+    root.append(
+      el(
+        'p',
+        'muted',
+        'Turbo-enabled agents override saved rules. Select an individual agent to disable Turbo.',
+      ),
+    );
+  }
   if (single) {
     const a = el('div', 'permission-edit-row');
     a.append(
@@ -433,8 +468,17 @@ export function accessEditor(s: Summary, p: AccessEditor) {
               drafts.flatMap((d, i) => {
                 const actual = catalogs[i].find((o) => o.id === op.id);
                 return actual &&
-                  grantDecision(catalogs[i], d, p.patch.shell || m.shell, op.id) !== 'allow'
-                  ? [permissionReason(actual, d, p.patch.shell || m.shell, catalogs[i])]
+                  grantDecision(catalogs[i], d, p.patch.shell || m.shell, op.id, turboFor(i)) !==
+                    'allow'
+                  ? [
+                      permissionReason(
+                        actual,
+                        d,
+                        p.patch.shell || m.shell,
+                        catalogs[i],
+                        turboFor(i),
+                      ),
+                    ]
                   : [];
               }),
             ),
@@ -511,7 +555,8 @@ export function accessEditor(s: Summary, p: AccessEditor) {
   if (dirty)
     root.append(el('p', 'muted', 'Unsaved changes. Reset or save before switching scope.'));
   for (const b of root.querySelectorAll<HTMLButtonElement>('.segment'))
-    if (locked) b.disabled = true;
+    if (locked || (agent?.turbo && !b.dataset.focus?.startsWith('workspace-access')))
+      b.disabled = true;
   root.append(
     row(
       button('Reset', p.reset, 'small', p.pending || !dirty, 'permission-reset'),

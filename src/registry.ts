@@ -1256,6 +1256,7 @@ export class Registry {
         agent.toolRules?.[op.category] ?? 'inherit',
         (agent as ScopedAgent).scope?.grant.rememberedPush === true,
         (agent as ScopedAgent).scope?.grant.reviewAllows?.includes(id) === true,
+        agent.turbo === true,
       ),
       (dep) => {
         const underlying = this.operations.get(dep);
