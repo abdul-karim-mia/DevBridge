@@ -13,4 +13,4 @@ SVGs are selected, bundled and sized for DevBridge. Monochrome OpenAI and ngrok 
 
 ## Optional managed automation engines
 
-DevBridge installs or reuses Playwright MCP (`@playwright/mcp@0.0.86`) and Zavora (`@zavora-ai/computer-use-mcp@7.8.0`) separately at runtime. They are not bundled in the VSIX. Their packages and dependencies retain their own licenses and notices. See [automation integration](docs/automation-integration.md).
+DevBridge installs or reuses Playwright MCP (`@playwright/mcp@0.0.86`) and Zavora (`@zavora-ai/computer-use-mcp@7.8.0`) separately at runtime. On Windows x64, ComputerUse instead downloads the pinned Cua Driver 0.73.0 release from https://github.com/trycua/cua and verifies the archive and extracted binaries. They are not bundled in the VSIX. Their packages and dependencies retain their own licenses and notices. See [automation integration](docs/automation-integration.md).

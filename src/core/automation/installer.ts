@@ -4,6 +4,7 @@ import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, delimiter, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { prepareWindowsCard } from './windows-card';
+import { cuaEnabled, prepareCua } from './cua-provider';
 
 const exec = promisify(execFile);
 export type Engine = 'browser' | 'computer';
@@ -17,6 +18,7 @@ export interface InstalledEngine {
   entry: string;
   directory: string;
   source: 'managed' | 'global';
+  provider?: 'cua';
   version: string;
 }
 export interface Runtime {
@@ -108,6 +110,7 @@ export class EngineInstaller {
     private readonly storage: string,
     private readonly run: Command = command,
     private readonly runtime: (cwd: string, run: Command) => Promise<Runtime> = resolveRuntime,
+    private readonly useCua = cuaEnabled,
   ) {
     if (!isAbsolute(storage)) throw Error('Automation storage must be an absolute local path');
   }
@@ -120,6 +123,7 @@ export class EngineInstaller {
     return next;
   }
   private async prepare(engine: Engine): Promise<InstalledEngine> {
+    if (engine === 'computer' && this.useCua) return prepareCua(this.storage);
     const spec = enginePackages[engine];
     if (!spec) throw Error('Unknown automation engine');
     const root = join(this.storage, engine, spec.version);

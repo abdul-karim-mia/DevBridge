@@ -18,7 +18,7 @@ DevBridge is a free, open-source local AI agent gateway and VS Code extension th
 
 ## Browser and computer automation
 
-Optional BrowserUse (Playwright MCP) and ComputerUse (Zavora) extend the gateway beyond project files. Both are disabled by default. Enable each engine in Settings > Device tools, then explicitly authorize the agent in Access > Permissions. DevBridge detects compatible local installations or installs pinned dependencies automatically. Local Node.js 20+ and npm are required. Browser sessions are isolated per agent; desktop control is exclusive. Device access is not limited to workspace folders.
+Optional BrowserUse (Playwright MCP) and ComputerUse (Cua Driver on Windows x64, Zavora elsewhere) extend the gateway beyond project files. Both are disabled by default. Enable each engine in Settings > Device tools, then explicitly authorize the agent in Access > Permissions. DevBridge detects compatible local installations or installs pinned dependencies automatically. BrowserUse and Zavora require local Node.js 20+ and npm. Browser sessions are isolated per agent; desktop control is exclusive. Device access is not limited to workspace folders.
 
 Read the [BrowserUse guide](docs/BROWSER_USE.md), [ComputerUse guide](docs/COMPUTER_USE.md) and [automation internals](docs/automation-integration.md).
 

@@ -4,7 +4,11 @@ import {
   AutomationManager,
   automationOperations,
   permittedUpstreamTool,
+  computerGrantProvider,
+  deviceGrantMatches,
+  cuaGrantBlocked,
 } from './core/automation/manager';
+import { cuaEnabled, cuaSupportedPlatform } from './core/automation/cua-provider';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
@@ -27,6 +31,7 @@ import {
   NEVER_EXPIRES,
   neverExpires,
   parsePersistedAgents,
+  serializePersistedAgent,
   presets,
   permissionPresets,
   presetName,
@@ -528,13 +533,15 @@ class Controller {
     const staticSave = this.context.workspaceState.update(
       'persistedAgents',
       structuredClone(
-        this.agents.filter(
-          (a) =>
-            a.authSource !== 'oauth' &&
-            a.expires > Date.now() &&
-            a.workspaces &&
-            Object.keys(a.workspaces).length > 0,
-        ),
+        this.agents
+          .filter(
+            (a) =>
+              a.authSource !== 'oauth' &&
+              a.expires > Date.now() &&
+              a.workspaces &&
+              Object.keys(a.workspaces).length > 0,
+          )
+          .map(serializePersistedAgent),
       ),
     );
     const state = this.oauth?.snapshot() || this.oauthState;
@@ -832,7 +839,16 @@ class Controller {
                 computer: 0,
                 agents: this.agents.map((a) => {
                   const rule = (engine: 'browser' | 'computer') =>
-                    this.deviceFeature(engine)
+                    this.deviceFeature(engine) &&
+                    deviceGrantMatches(engine, a.deviceGrants?.[engine]) &&
+                    !(
+                      engine === 'computer' &&
+                      cuaEnabled &&
+                      cuaGrantBlocked(
+                        p.join(this.context.globalStorageUri.fsPath, 'automation'),
+                        a.id,
+                      )
+                    )
                       ? a.deviceGrants?.[engine]?.rule || 'block'
                       : 'block';
                   const effective = (engine: 'browser' | 'computer'): Decision => {
@@ -848,9 +864,10 @@ class Controller {
                       browser: this.deviceFeature('browser')
                         ? a.deviceGrants?.browser?.overrides || {}
                         : {},
-                      computer: this.deviceFeature('computer')
-                        ? a.deviceGrants?.computer?.overrides || {}
-                        : {},
+                      computer:
+                        rule('computer') !== 'block'
+                          ? a.deviceGrants?.computer?.overrides || {}
+                          : {},
                     },
                   };
                 }),
@@ -1897,6 +1914,7 @@ class Controller {
       if (name === 'Safe') delete grants[engine];
       else if (grants[engine])
         grants[engine] = {
+          ...grants[engine],
           rule: grants[engine]!.rule === 'inherit' ? 'inherit' : 'ask',
           overrides: {},
         };
@@ -2003,7 +2021,7 @@ class Controller {
           this.automation?.suspend(engine, agent.id),
         ),
       );
-    else this.restoreDeviceGrants(agent);
+    else await this.restoreDeviceGrants(agent);
     this.router?.clearOwner(agent);
     await this.saveAgents();
     this.render();
@@ -2094,7 +2112,7 @@ class Controller {
         'Credential storage failed; rotation was not confirmed. The copied credential may be invalid.',
       );
     }
-    this.restoreDeviceGrants(replacement);
+    await this.restoreDeviceGrants(replacement);
     this.notice = 'New credential copied. Old credential revoked.';
     this.render();
   }
@@ -3399,7 +3417,7 @@ class Controller {
             automation.isEnabled(engine, agent.id) &&
             !(this.automationSetup?.engine === engine && this.automationSetup.agentId === agent.id);
           if (!active()) return false;
-          const policy = automation.operationPermission(engine, agent.id, operation);
+          const policy = automation.operationPermission(engine, agent.id, operation, args);
           if (policy === 'block') return false;
           if (policy === 'allow') return true;
           const task = currentTask();
@@ -3430,7 +3448,7 @@ class Controller {
             return (
               result === true &&
               active() &&
-              automation.operationPermission(engine, agent.id, operation) !== 'block'
+              automation.operationPermission(engine, agent.id, operation, args) !== 'block'
             );
           } finally {
             if (task) this.activityManager.setAwaitingApproval(task.requestId, false);
@@ -3665,7 +3683,7 @@ class Controller {
       await this.saveWorkspaceRoots(false);
       await verifyScope();
       this.endpoint = endpoint;
-      for (const agent of this.agents) this.restoreDeviceGrants(agent);
+      for (const agent of this.agents) await this.restoreDeviceGrants(agent);
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
         if (
@@ -5211,7 +5229,7 @@ class Controller {
     await this.refreshOfflineProjects();
     this.render();
   }
-  private restoreDeviceGrants(agent: Agent) {
+  private async restoreDeviceGrants(agent: Agent) {
     const manager = this.automation;
     if (
       !manager ||
@@ -5220,17 +5238,26 @@ class Controller {
       !this.router?.all().some((r) => agent.workspaces?.[r.id]?.generation === r.generation)
     )
       return;
+    let changed = false;
     for (const engine of ['browser', 'computer'] as const) {
       const grant = agent.deviceGrants?.[engine];
-      if (!grant || !this.deviceFeature(engine)) continue;
+      if (!grant) continue;
+      if (!deviceGrantMatches(engine, grant)) {
+        delete agent.deviceGrants![engine];
+        changed = true;
+        continue;
+      }
+      if (!this.deviceFeature(engine) || agent.paused || manager.isEnabled(engine, agent.id))
+        continue;
       try {
         manager.restoreGrant(engine, agent.id, grant);
       } catch {
-        this.log.appendLine(
-          'Saved device grant not restored: invalid or conflicting authorization.',
-        );
+        delete agent.deviceGrants![engine];
+        changed = true;
+        this.log.appendLine('Saved device grant not restored: fresh authorization required.');
       }
     }
+    if (changed) await this.saveAgents();
   }
   private async persistDeviceGrant(
     agent: Agent,
@@ -5242,7 +5269,12 @@ class Controller {
     const grants = { ...previous };
     const rule = manager.permissionRule(engine, agent.id);
     if (rule === 'block') delete grants[engine];
-    else grants[engine] = { rule, overrides: manager.overrides(engine, agent.id) };
+    else
+      grants[engine] = {
+        rule,
+        overrides: manager.overrides(engine, agent.id),
+        ...(engine === 'computer' ? { provider: computerGrantProvider() } : {}),
+      };
     agent.deviceGrants = grants;
     try {
       await this.saveAgents();
@@ -5258,6 +5290,7 @@ class Controller {
   private deviceFeature(engine: 'browser' | 'computer') {
     return (
       !vscode.env.remoteName &&
+      (engine !== 'computer' || !cuaEnabled || cuaSupportedPlatform()) &&
       this.context.workspaceState.get<boolean>('deviceFeature.' + engine, false) === true
     );
   }
@@ -5305,7 +5338,8 @@ class Controller {
   ) {
     const automation = this.automation;
     const gateway = this.gateway;
-    const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+    const label =
+      engine === 'browser' ? 'BrowserUse' : cuaEnabled ? 'ComputerUse (Cua Driver)' : 'ComputerUse';
     const active = () =>
       !!automation &&
       !!gateway &&
@@ -5329,7 +5363,10 @@ class Controller {
         ? await this.sidebar.ask({
             title: label + ' · ' + agent.name,
             description:
-              'Device access is outside workspace permissions. Inherit follows Turbo (Allow), otherwise Ask. Explicit rules override Inherit. Deny disables the engine. Grants are saved for this credential; active sessions end when the gateway stops.',
+              'Device access is outside workspace permissions. Inherit follows Turbo (Allow), otherwise Ask. Explicit rules override Inherit. Deny disables the engine. ' +
+              (engine === 'computer' && cuaEnabled
+                ? 'Grants persist for this provider; foreground operations always require approval. A safety stop or unclean shutdown requires reauthorization.'
+                : 'Grants are saved for this credential; active sessions end when the gateway stops.'),
             fields: [
               {
                 key: 'policy',
@@ -5377,6 +5414,9 @@ class Controller {
         !(await this.sidebar.confirm(
           'Authorize ' + label + ' for ' + agent.name + '?',
           'DevBridge will reuse or install the pinned engine and its dependencies. Device access extends outside your workspace. ' +
+            (engine === 'computer' && cuaEnabled
+              ? 'Cua Driver: authorization persists across a clean reload; every foreground takeover requires local approval. Safety stops require reauthorization. Pause ends the runtime; Resume starts a fresh one. '
+              : '') +
             (policy === 'inherit'
               ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.'
               : policy === 'allow'

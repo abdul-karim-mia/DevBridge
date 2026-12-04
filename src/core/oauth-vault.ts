@@ -1,6 +1,7 @@
 /** Workspace-scoped encrypted OAuth storage. Never store raw access tokens or client secrets. */
 import { createHash } from 'node:crypto';
 import { parseOAuthState, type OAuthState } from './oauth';
+import { serializePersistedAgent } from '../policy';
 interface Secrets {
   get(key: string): Thenable<string | undefined>;
   store(key: string, value: string): Thenable<void>;
@@ -29,7 +30,14 @@ export class OAuthVault {
     const operation = this.tail.then(async () => {
       if (this.failed) throw Error('OAuth storage unavailable');
       try {
-        const data = JSON.stringify(parseOAuthState(snapshot));
+        const validated = parseOAuthState(snapshot);
+        const data = JSON.stringify({
+          ...validated,
+          sessions: validated.sessions.map((s) => ({
+            ...s,
+            agent: serializePersistedAgent(s.agent),
+          })),
+        });
         if (data.length > 2_000_000) throw Error('OAuth storage limit exceeded');
         await this.secrets.store(this.key, data);
       } catch {

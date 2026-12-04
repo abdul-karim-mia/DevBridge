@@ -8,7 +8,7 @@ import type { InstalledEngine } from './installer';
 const upstreamDigest = 'e52e54cbf04f29e8fc4a7f9e5bbf55504571786cfa615ce795d0d478022f8e1b';
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const bom = Buffer.from([0xef, 0xbb, 0xbf]);
-const layout = `<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+export const windowsCardLayout = `<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Width="366" Height="226" SizeToContent="Manual"
         WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True"
@@ -90,7 +90,7 @@ export function renderWindowsCard(original: Buffer): Buffer | undefined {
     const start = script.indexOf("[xml]$xaml = @'\n");
     const end = script.indexOf("\n'@\n$reader", start);
     if (start < 0 || end < 0) return;
-    script = script.slice(0, start) + "[xml]$xaml = @'\n" + layout + script.slice(end);
+    script = script.slice(0, start) + "[xml]$xaml = @'\n" + windowsCardLayout + script.slice(end);
     replace(
       "$recent = @('Recent0', 'Recent1', 'Recent2') | ForEach-Object { $window.FindName($_) }",
       "$recent = @('Recent0', 'Recent1', 'Recent2') | ForEach-Object { $window.FindName($_) }\n$agentName = $window.FindName('AgentName')\nif ($env:DEVBRIDGE_CARD_AGENT) { $agentName.Text = $env:DEVBRIDGE_CARD_AGENT }\n$shortcut = $window.FindName('Shortcut')",

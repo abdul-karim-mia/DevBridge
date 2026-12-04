@@ -67,6 +67,7 @@ export interface ScopedAgent extends Agent {
 export type DeviceGrant = {
   rule: 'inherit' | 'allow' | 'ask';
   overrides: Record<string, Decision>;
+  provider?: string;
 };
 export type DeviceGrants = Partial<Record<'browser' | 'computer', DeviceGrant>>;
 /** Persist only explicit local grants; malformed entries fail closed. */
@@ -74,9 +75,20 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
   const result: DeviceGrants = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
   for (const engine of ['browser', 'computer'] as const) {
-    const entry = (raw as Record<string, unknown>)[engine];
+    const entries = raw as Record<string, unknown>;
+    const separateCua = engine === 'computer' && entries.cuaComputer !== undefined;
+    if (separateCua && entries.computer !== undefined) continue;
+    const entry = separateCua ? entries.cuaComputer : entries[engine];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-    const { rule, overrides } = entry as Record<string, unknown>;
+    const { rule, overrides, provider } = entry as Record<string, unknown>;
+    if (separateCua && (typeof provider !== 'string' || !provider.startsWith('cua-'))) continue;
+    if (
+      provider !== undefined &&
+      (engine !== 'computer' ||
+        typeof provider !== 'string' ||
+        !/^(zavora|cua-\d+\.\d+\.\d+)$/.test(provider))
+    )
+      continue;
     if (rule !== 'inherit' && rule !== 'allow' && rule !== 'ask') continue;
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) continue;
     const pairs = Object.entries(overrides);
@@ -90,7 +102,11 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
       )
     )
       continue;
-    result[engine] = { rule, overrides: Object.fromEntries(pairs) as Record<string, Decision> };
+    result[engine] = {
+      rule,
+      overrides: Object.fromEntries(pairs) as Record<string, Decision>,
+      ...(typeof provider === 'string' ? { provider } : {}),
+    };
   }
   return result;
 }
@@ -111,6 +127,14 @@ export interface Agent {
   turboShell?: boolean;
   authSource?: 'manual' | 'direct' | 'oauth';
   deviceGrants?: DeviceGrants;
+}
+/** Older builds only understand browser/computer keys. Never serialize a Cua grant under computer. */
+export function serializePersistedAgent(agent: Agent) {
+  const saved = structuredClone(agent);
+  const computer = saved.deviceGrants?.computer;
+  if (!computer?.provider?.startsWith('cua-')) return saved;
+  const { computer: _, ...other } = saved.deviceGrants!;
+  return { ...saved, deviceGrants: { ...other, cuaComputer: computer } };
 }
 export const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 export function isPermanent(agent: Pick<Agent, 'expires'>): boolean {

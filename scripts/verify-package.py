@@ -42,9 +42,12 @@ with ZipFile(asset) as archive:
     assert archive.testzip() is None, "Corrupt archive"
     assert required.issubset(names), f"Missing package files: {required - set(names)}"
     assert set(names) <= allowed, f"Unexpected package files: {set(names) - allowed}"
+    bundle = archive.read("extension/dist/extension.cjs")
+    assert bundle.startswith(b"/* DevBridge universal build: compiled Cua guard included */"), "Universal package must include compiled Cua guard"
+    assert b"TVqQ" in bundle and b"cua-guard.exe" in bundle, "Missing embedded native guard"
     embedded = json.loads(archive.read("extension/package.json"))
     for field in ("version", "name", "publisher", "main", "engines"):
         assert embedded[field] == manifest[field], f"Packaged {field} differs"
 digest = hashlib.sha256(asset.read_bytes()).hexdigest()
-Path("SHA256SUMS.txt").write_text(f"{digest}  {filename}\n", encoding="ascii")
+Path("SHA256SUMS.txt").write_text(f"{digest}  {filename}\n", encoding="ascii", newline="\n")
 print(f"Verified {filename}: {len(names)} archive entries, SHA-256 {digest}")

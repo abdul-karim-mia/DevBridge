@@ -1,6 +1,6 @@
 # Release process
 
-Everyday CI runs one Linux / Node 22 verification job on pushes to main, pull requests and manual dispatch. Release tags run the same checks on Linux, Windows and macOS with Node 22, plus stable VS Code host tests on all three platforms, minimum supported VS Code and browser fixtures on Linux, and a verified VSIX package. Formatting, dependency audit, generated icons, tracked-file hygiene, workflow lint and website SEO checks run once on Linux. Additional Node 24, Intel macOS and ARM64 coverage is available through the manual Extended compatibility workflow; live provider smoke tests remain a separate opt-in workflow. No regression tests are removed.
+Everyday CI runs one Linux / Node 22 verification job on pushes to main, pull requests and manual dispatch. Release tags run the same checks on Linux, Windows and macOS with Node 22, plus stable VS Code host tests on all three platforms, minimum supported VS Code and browser fixtures on Linux, and a verified universal VSIX package built on Windows x64 to embed the compiled Cua guard. Formatting, dependency audit, generated icons, tracked-file hygiene, workflow lint and website SEO checks run once on Linux. Additional Node 24, Intel macOS and ARM64 coverage is available through the manual Extended compatibility workflow; live provider smoke tests remain a separate opt-in workflow. No regression tests are removed.
 
 ## Publish a GitHub release
 

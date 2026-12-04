@@ -1,10 +1,26 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile, rm } from 'node:fs/promises';
+import { lstatSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rememberedCallKey, parseDeviceGrants, type DeviceGrant } from '../../policy';
 import { EngineInstaller, prepareBrowser, type Engine, type InstalledEngine } from './installer';
 import { cardAgentLabel } from './windows-card';
+import {
+  cuaEnabled,
+  cuaSupportedPlatform,
+  cuaVersion,
+  cuaOperations,
+  cuaForeground,
+  isCuaOperation,
+  normalizeCuaArgs,
+  cuaEnvironment,
+  cuaPolicy,
+  cuaSchema,
+} from './cua-provider';
+import { CuaOperator } from './cua-operator';
+import { CuaRuntime } from './cua-runtime';
 
 const browserTools = new Set([
   'browser_navigate',
@@ -49,11 +65,55 @@ const computerTools = new Set([
   'policy_status',
   'wait',
 ]);
-export function automationOperations(engine: Engine): string[] {
-  return [...(engine === 'browser' ? browserTools : computerTools)];
+export function computerGrantProvider(trial = cuaEnabled) {
+  return trial ? 'cua-' + cuaVersion : 'zavora';
 }
-export function permittedUpstreamTool(engine: Engine, name: string): boolean {
-  return (engine === 'browser' ? browserTools : computerTools).has(name);
+export function deviceGrantMatches(
+  engine: Engine,
+  grant: DeviceGrant | undefined,
+  trial = cuaEnabled,
+) {
+  return (
+    !!grant &&
+    (engine === 'browser'
+      ? grant.provider === undefined
+      : (grant.provider || 'zavora') === computerGrantProvider(trial))
+  );
+}
+export function cuaGrantBlocked(storage: string, agent: string) {
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(agent)) return true;
+  const dir = join(storage, 'sessions', 'computer', agent);
+  const armed = join(dir, 'authorization-armed');
+  try {
+    const stat = lstatSync(armed);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 36) return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  try {
+    const id = readFileSync(armed, 'utf8');
+    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) return true;
+    const receipt = join(dir, 'authorization-clean');
+    const stat = lstatSync(receipt);
+    return (
+      !stat.isFile() ||
+      stat.isSymbolicLink() ||
+      stat.size !== 36 ||
+      readFileSync(receipt, 'utf8') !== id
+    );
+  } catch {
+    return true;
+  }
+}
+export function automationOperations(engine: Engine, trial = cuaEnabled): string[] {
+  return engine === 'computer' && trial
+    ? [...cuaOperations]
+    : [...(engine === 'browser' ? browserTools : computerTools)];
+}
+export function permittedUpstreamTool(engine: Engine, name: string, trial = cuaEnabled): boolean {
+  return engine === 'computer' && trial
+    ? isCuaOperation(name)
+    : (engine === 'browser' ? browserTools : computerTools).has(name);
 }
 /** Only deterministic, reviewable arguments qualify for remembered device calls. */
 export function rememberableDeviceCall(
@@ -128,6 +188,7 @@ export function sidecarEnvironment(): Record<string, string> {
 type Session = {
   client: Client;
   tools: Map<string, Awaited<ReturnType<Client['listTools']>>['tools'][number]>;
+  cua?: CuaRuntime;
 };
 /** Device-level host service. Callers must be locally authorized outside workspace grants. */
 export class AutomationManager {
@@ -139,13 +200,15 @@ export class AutomationManager {
   private approvalRevisions = new Map<string, number>();
   private sessions = new Map<string, Promise<Session>>();
   private generations = new Map<Engine, number>();
+  private cuaOperators = new Map<string, Promise<CuaOperator>>();
   constructor(
     private readonly storage: string,
     private readonly changed: () => void = () => {},
     private readonly turbo: (agent: string) => boolean = () => false,
     private readonly agentLabel: (agent: string) => string | undefined = () => undefined,
+    private readonly useCua = cuaEnabled,
   ) {
-    this.installer = new EngineInstaller(storage);
+    this.installer = new EngineInstaller(storage, undefined, undefined, useCua);
   }
   private key(engine: Engine, agent: string) {
     return engine + ':' + agent;
@@ -153,6 +216,8 @@ export class AutomationManager {
   /** Only local UI/host code may call this, never an exposed MCP operation. */
   private authorize(engine: Engine, agent: string) {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(agent)) throw Error('Invalid agent id');
+    if (engine === 'computer' && this.useCua && !cuaSupportedPlatform())
+      throw Error('Cua Driver requires Windows x64');
     if (engine === 'computer' && [...(this.enabled.get(engine) || [])].some((a) => a !== agent))
       throw Error('ComputerUse requires exclusive desktop ownership');
     const set = this.enabled.get(engine) || new Set<string>();
@@ -162,7 +227,15 @@ export class AutomationManager {
   /** Restore a validated local grant without starting or installing a sidecar. */
   restoreGrant(engine: Engine, agent: string, raw: DeviceGrant) {
     const grant = parseDeviceGrants({ [engine]: raw })[engine];
-    if (!grant || Object.keys(grant.overrides).some((name) => !permittedUpstreamTool(engine, name)))
+    if (
+      !deviceGrantMatches(engine, grant, this.useCua) ||
+      (engine === 'computer' && this.useCua && cuaGrantBlocked(this.storage, agent))
+    )
+      throw Error('ComputerUse requires fresh local authorization');
+    if (
+      !grant ||
+      Object.keys(grant.overrides).some((name) => !permittedUpstreamTool(engine, name, this.useCua))
+    )
       throw Error('Invalid saved device grant');
     this.authorize(engine, agent);
     this.setPermission(engine, agent, grant.rule);
@@ -171,6 +244,13 @@ export class AutomationManager {
   async enable(engine: Engine, agent: string) {
     this.authorize(engine, agent);
     try {
+      if (engine === 'computer' && this.useCua) {
+        if (this.cuaOperators.has(this.key(engine, agent)))
+          throw Error('Stop the existing guard before authorizing again');
+        await rm(join(this.storage, 'sessions', 'computer', agent, 'authorization-armed'), {
+          force: true,
+        });
+      }
       await this.session(engine, agent);
     } catch (error) {
       await this.revoke(engine, agent);
@@ -197,10 +277,14 @@ export class AutomationManager {
   overrides(engine: Engine, agent: string) {
     return { ...this.operationRules.get(this.key(engine, agent)) };
   }
-  operationPermission(engine: Engine, agent: string, name: string) {
+  operationPermission(engine: Engine, agent: string, name: string, args?: Record<string, unknown>) {
     const base = this.permission(engine, agent);
-    if (base === 'block' || !permittedUpstreamTool(engine, name)) return 'block';
-    return this.operationRules.get(this.key(engine, agent))?.[name] || base;
+    if (base === 'block' || !permittedUpstreamTool(engine, name, this.useCua)) return 'block';
+    const rule = this.operationRules.get(this.key(engine, agent))?.[name] || base;
+    // Foreground takeover always needs fresh local consent, even in Turbo or Allow.
+    if (rule !== 'block' && engine === 'computer' && this.useCua && cuaForeground(name, args))
+      return 'ask';
+    return rule;
   }
   setOperationPermission(
     engine: Engine,
@@ -209,7 +293,8 @@ export class AutomationManager {
     rule: 'allow' | 'ask' | 'block' | 'inherit',
   ) {
     this.check(engine, agent);
-    if (!permittedUpstreamTool(engine, name)) throw Error('Unknown automation operation');
+    if (!permittedUpstreamTool(engine, name, this.useCua))
+      throw Error('Unknown automation operation');
     const rules = this.overrides(engine, agent);
     if (rule === 'inherit') delete rules[name];
     else rules[name] = rule;
@@ -237,10 +322,93 @@ export class AutomationManager {
     if (!this.isEnabled(engine, agent))
       throw Error('Automation is not enabled for this agent locally');
   }
+  private async launchCua(
+    installation: InstalledEngine,
+    agent: string,
+    cwd: string,
+  ): Promise<Session> {
+    const key = this.key('computer', agent);
+    const home = join(cwd, 'cua-home');
+    await mkdir(home, { recursive: true });
+    const policy = join(cwd, 'cua-policy.yaml');
+    await writeFile(policy, cuaPolicy());
+    const env = sidecarEnvironment();
+    let pending = this.cuaOperators.get(key);
+    if (!pending) {
+      // The native guard writes a matching durable receipt on clean idle shutdown.
+      // This does not depend on the extension host surviving long enough to clean up.
+      pending = (async () => {
+        if (cuaGrantBlocked(this.storage, agent))
+          throw Error('ComputerUse requires fresh local authorization');
+        const armed = join(cwd, 'authorization-armed');
+        await rm(armed, { force: true });
+        const id = randomUUID();
+        await writeFile(armed, id, { flag: 'wx' });
+        return CuaOperator.start(
+          cwd,
+          installation.entry,
+          { ...env, DEVBRIDGE_CUA_AUTHORIZATION_ID: id },
+          cardAgentLabel(this.agentLabel(agent)),
+        );
+      })();
+      this.cuaOperators.set(key, pending);
+      void pending.catch(() => {
+        if (this.cuaOperators.get(key) === pending) this.cuaOperators.delete(key);
+      });
+    }
+    const operator = await pending;
+    this.check('computer', agent);
+    if (this.cuaOperators.get(key) !== pending) throw Error('Cua operator authorization changed');
+    const state = operator.running();
+    const client = new Client({ name: 'DevBridge', version: '1' });
+    const transport = new StdioClientTransport({
+      command: installation.entry,
+      args: ['mcp', '--direct'],
+      cwd,
+      env: cuaEnvironment(env, home, policy),
+      stderr: 'ignore',
+    });
+    try {
+      const startedAt = Date.now();
+      await client.connect(transport, { timeout: 30000 });
+      this.check('computer', agent);
+      if (!transport.pid) throw Error('Cua runtime process unavailable');
+      await operator.attach(transport.pid, startedAt, state.epoch);
+      const tools = new Map<string, Session['tools'] extends Map<string, infer T> ? T : never>();
+      let cursor: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: 15000 });
+        for (const tool of page.tools)
+          if (isCuaOperation(tool.name)) {
+            tools.set(tool.name, {
+              ...tool,
+              inputSchema: cuaSchema(tool.name) as typeof tool.inputSchema,
+              description:
+                (tool.name === 'get_window_state'
+                  ? 'Read exact pid and window_id. For input use a fresh snapshot token or window-local screenshot pixels. '
+                  : cuaForeground(tool.name, { delivery_mode: 'foreground' })
+                    ? 'Background by default. Foreground requires local approval. Re-read after each action; never retry uncertain input. '
+                    : '') + (tool.description || ''),
+            });
+          }
+        cursor = page.nextCursor;
+        if (!cursor) break;
+      }
+      if (cuaOperations.some((name) => !tools.has(name)))
+        throw Error('Cua runtime did not expose all reviewed operations');
+      return { client, tools, cua: new CuaRuntime(client, operator, transport.pid, state.epoch) };
+    } catch (error) {
+      await client.close().catch(() => {});
+      // If locally paused during startup, keep Resume available. Otherwise stop.
+      if (!operator.transitioned(state.epoch)) operator.stop();
+      throw error;
+    }
+  }
   private async launch(installation: InstalledEngine, agent: string): Promise<Session> {
     const engine = installation.engine;
     const cwd = join(this.storage, 'sessions', engine, agent);
     await mkdir(cwd, { recursive: true });
+    if (installation.provider === 'cua') return this.launchCua(installation, agent, cwd);
     const args = [installation.entry];
     if (engine === 'browser') {
       const browser = await prepareBrowser(installation, cwd);
@@ -277,7 +445,7 @@ export class AutomationManager {
       for (let i = 0; i < 10; i++) {
         const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: 15_000 });
         for (const tool of page.tools)
-          if (permittedUpstreamTool(engine, tool.name)) tools.set(tool.name, tool);
+          if (permittedUpstreamTool(engine, tool.name, this.useCua)) tools.set(tool.name, tool);
         cursor = page.nextCursor;
         if (!cursor) break;
       }
@@ -288,11 +456,26 @@ export class AutomationManager {
       throw error;
     }
   }
-  private session(engine: Engine, agent: string) {
+  private session(engine: Engine, agent: string): Promise<Session> {
     this.check(engine, agent);
     const key = this.key(engine, agent);
     const existing = this.sessions.get(key);
-    if (existing) return existing;
+    if (existing) {
+      if (engine !== 'computer' || !this.useCua) return existing;
+      return existing.then(async (session) => {
+        if (!session.cua) throw Error('Unexpected ComputerUse provider');
+        // The local operator may have killed the runtime before the SDK
+        // delivers onclose. Pause/Stop are terminal until local Resume or a
+        // new grant; only a running, changed operator epoch admits a new child.
+        if (session.cua.current()) return session;
+        if (this.sessions.get(key) === existing) {
+          this.sessions.delete(key);
+          await session.client.close().catch(() => {});
+        }
+        this.check(engine, agent);
+        return this.session(engine, agent);
+      });
+    }
     const generation = this.generations.get(engine) || 0;
     const promise = this.installer
       .ensure(engine)
@@ -340,17 +523,19 @@ export class AutomationManager {
   ) {
     this.check(engine, agent);
     if (
-      !permittedUpstreamTool(engine, name) ||
-      this.operationPermission(engine, agent, name) === 'block'
+      !permittedUpstreamTool(engine, name, this.useCua) ||
+      this.operationPermission(engine, agent, name, args) === 'block'
     )
       throw Error('Automation tool is not permitted');
     if (engine === 'browser') browserArgs(name, args);
     if (engine === 'computer' && args.force !== undefined && args.force !== false)
       throw Error('Upstream user-control safeguards cannot be overridden');
+    const cua = engine === 'computer' && this.useCua;
+    if (cua) normalizeCuaArgs(name, args);
     const initial = this.sessions.get(this.key(engine, agent));
     const key = this.key(engine, agent);
     const revision = this.approvalRevisions.get(key) || 0;
-    const eligible = rememberableDeviceCall(engine, name, args);
+    const eligible = !cua && rememberableDeviceCall(engine, name, args);
     const fingerprint = eligible ? rememberedCallKey(name, args) : undefined;
     const saved = !!fingerprint && this.rememberedCalls.get(key)?.has(fingerprint) === true;
     const decision = saved ? true : await approve();
@@ -366,13 +551,15 @@ export class AutomationManager {
     signal?.throwIfAborted();
     if ((this.approvalRevisions.get(key) || 0) !== revision)
       throw Error('Automation permission changed');
-    if (this.operationPermission(engine, agent, name) === 'block')
+    if (this.operationPermission(engine, agent, name, args) === 'block')
       throw Error('Automation action denied');
     if (!session.tools.has(name)) throw Error('Automation tool unavailable in installed engine');
-    const result = await session.client.callTool({ name, arguments: args }, undefined, {
-      timeout: 60_000,
-      signal,
-    });
+    const result = session.cua
+      ? await session.cua.call(name, args, signal)
+      : await session.client.callTool({ name, arguments: args }, undefined, {
+          timeout: 60_000,
+          signal,
+        });
     if (
       decision === 'always' &&
       fingerprint &&
@@ -395,7 +582,16 @@ export class AutomationManager {
     this.clearRemembered(engine, agent);
     const session = this.sessions.get(key);
     this.sessions.delete(key);
-    if (session) await session.then((s) => s.client.close()).catch(() => {});
+    const operator = this.cuaOperators.get(key);
+    try {
+      if (operator) {
+        const guard = await operator.catch(() => undefined);
+        if (guard) await guard.dispose(true);
+        if (this.cuaOperators.get(key) === operator) this.cuaOperators.delete(key);
+      }
+    } finally {
+      if (session) await session.then((s) => s.client.close()).catch(() => {});
+    }
   }
   async revoke(engine: Engine, agent: string) {
     this.enabled.get(engine)?.delete(agent);
