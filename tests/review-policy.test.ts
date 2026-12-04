@@ -29,7 +29,7 @@ const op = (id: string) => {
   assert.ok(found, id);
   return found;
 };
-test('explicit bulk and individual permissions respect old grants, hard denies and standalone review', () => {
+test('explicit bulk and individual permissions respect old grants and hard denies', () => {
   const grant = {
     rules: { ...presets.Developer },
     toolRules: {},
@@ -56,18 +56,6 @@ test('explicit bulk and individual permissions respect old grants, hard denies a
   const denied = applyPatch(all, bulkPatch(emptyPatch(), ops, 'block', true), ops);
   assert.equal(denied.reviewAllows.length, 0);
   assert.equal(effectiveRule(restore, 'allow', 'block', 'allow', 'allow', false, true), 'block');
-  assert.equal(
-    effectiveRule(
-      { ...restore, lockedReview: true },
-      'allow',
-      'allow',
-      'allow',
-      'allow',
-      false,
-      true,
-    ),
-    'ask',
-  );
   const ask = applyPatch(all, bulkPatch(emptyPatch(), ops, 'ask', true), ops);
   assert.ok(
     ops.every(
@@ -189,13 +177,6 @@ test('Developer preset permits normal edits and project tasks but not destructiv
     assert.equal(grantDecision(ops, grant, 'ask', id), 'allow', id);
   for (const id of ['file.delete', 'file.changeSet', 'command.run', 'command.shell', 'git.push'])
     assert.equal(grantDecision(ops, grant, 'ask', id), 'ask', id);
-  const locked = ops.map((o) => (o.id === 'file.write' ? { ...o, lockedReview: true } : o));
-  const lockedGrant = applyPatch(
-    original,
-    presetPatch('Developer', presets.Developer, locked),
-    locked,
-  );
-  assert.equal(grantDecision(locked, lockedGrant, 'ask', 'file.write'), 'ask');
   const denied = applyPatch(
     grant,
     { ...emptyPatch(), operations: { 'file.replaceMany': 'block' } },

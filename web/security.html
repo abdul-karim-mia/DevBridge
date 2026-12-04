@@ -84,11 +84,12 @@
           or <strong>Autonomous</strong> presets). Existing agents retain separate workspace grants.
           Per-agent <strong>Turbo Mode</strong> is an explicit, locally confirmed, reversible
           overlay that allows eligible operations in authorized workspaces without overriding the
-          global Shell rule, standalone-folder write reviews, or path protections. The
-          workspace-wide Shell rule is independent of presets; an Allow override cannot weaken its
-          Ask or Deny setting. Sensitive operations ask by default. Always allow remembers the exact
-          operation for the requesting agent and workspace. Compound operations follow the strictest
-          underlying permission. Broad unattended access requires a local confirmation.
+          effective Shell policy or path protections. All authorized workspace types use the same
+          permission rules. The workspace-wide Shell rule is independent of presets; an Allow
+          override cannot weaken its Ask or Deny setting. Sensitive operations ask by default.
+          Always allow remembers the exact operation for the requesting agent and workspace.
+          Compound operations follow the strictest underlying permission. Broad unattended access
+          requires a local confirmation.
         </p>
       </section>
       <section class="section wrap">

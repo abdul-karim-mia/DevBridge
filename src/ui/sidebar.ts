@@ -1,5 +1,6 @@
 /** Validates webview messages and serializes local actions. Form submissions are bound to a specific request ID. */
 import * as vscode from 'vscode';
+import { startupMarkup, startupStyles } from './startup';
 import type { AccessPatch } from '../core/access-model';
 import type { ApprovalFailure } from '../core/approvals';
 type FormFailure = ApprovalFailure | 'denied';
@@ -27,7 +28,12 @@ type Pending = {
   onFailure?: (reason: FormFailure) => void;
 };
 type PickItem = string | { label: string; description?: string; detail?: string };
-type PickOptions = { title?: string; placeHolder?: string; canPickMany?: boolean };
+type PickOptions = {
+  title?: string;
+  placeHolder?: string;
+  canPickMany?: boolean;
+  signal?: AbortSignal;
+};
 export class Sidebar implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView | vscode.WebviewPanel;
   private sidebarView?: vscode.WebviewView;
@@ -56,6 +62,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     ) => Promise<void> = async () => {
       throw Error('Access editor unavailable');
     },
+    private onIdle: () => void = () => {},
   ) {}
   get visible() {
     return !!this.view?.visible;
@@ -115,10 +122,16 @@ export class Sidebar implements vscode.WebviewViewProvider {
     const script = view.webview.asWebviewUri(vscode.Uri.joinPath(dist, 'sidebar.js'));
     const css = view.webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.css'));
     const nonce = randomBytes(18).toString('base64');
-    view.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}';"><link rel="stylesheet" href="${css}"><title>DevBridge</title></head><body><main id="app"></main><script nonce="${nonce}" src="${script}"></script></body></html>`;
+    view.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource} 'nonce-${nonce}'; img-src data:; script-src 'nonce-${nonce}';"><style nonce="${nonce}">${startupStyles}</style><link rel="stylesheet" href="${css}"><title>DevBridge</title></head><body><main id="app">${startupMarkup(String(this.context.extension.packageJSON.version || ''))}</main><script nonce="${nonce}" src="${script}"></script></body></html>`;
     this.viewDisposables.push(
       view.webview.onDidReceiveMessage((raw) => {
         if (this.view === view) void this.receive(raw);
+      }),
+      ('onDidChangeVisibility' in view
+        ? view.onDidChangeVisibility
+        : view.onDidChangeViewState
+      ).call(view, () => {
+        if (this.view === view && view.visible) this.update();
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
@@ -363,7 +376,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.activityTimer = setTimeout(() => {
       this.activityTimer = undefined;
       this.publishActivity();
-    }, 100);
+    }, 32);
   }
   private publishActivity() {
     if (!this.visible) return;
@@ -373,14 +386,18 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.lastPulse = fingerprint;
     void this.view?.webview.postMessage({ type: 'activity', state });
   }
-  async navigate(page: 'Home' | 'Access' | 'Agents' | 'Project' | 'Activity' | 'Settings') {
+  async navigate(
+    page: 'Home' | 'Access' | 'Agents' | 'Project' | 'Activity' | 'Settings',
+    accessTab?: 'workspaces',
+  ) {
     await this.focus();
-    void this.view?.webview.postMessage({ type: 'navigate', page });
+    void this.view?.webview.postMessage({ type: 'navigate', page, accessTab });
   }
   update() {
     const state = { ...this.snapshot(), uiBusy: this.running };
     this.lastPulse = JSON.stringify(state);
     void this.view?.webview.postMessage({ type: 'state', state, form: this.pending?.form ?? null });
+    if (this.readyForApproval) this.onIdle();
   }
   /** Resolve the pending form and release its timer and listeners. */
   private finish(value?: Values, reason: FormFailure = 'cancelled') {
@@ -467,28 +484,33 @@ export class Sidebar implements vscode.WebviewViewProvider {
     options: PickOptions = {},
   ): Promise<T | T[] | undefined> {
     if (!items.length) return;
-    const result = await this.ask({
-      title: options.title || 'Choose an option',
-      description: options.placeHolder,
-      fields: [
-        {
-          key: 'selection',
-          label: options.canPickMany ? 'Select items' : 'Options',
-          kind: options.canPickMany ? 'multi' : 'choice',
-          required: true,
-          options: items.map((item, i) => ({
-            value: String(i),
-            label: typeof item === 'string' ? item : item.label,
-            description:
-              typeof item === 'string'
-                ? undefined
-                : [item.description, item.detail].filter(Boolean).join(' · '),
-          })),
-        },
-      ],
-      initial: { selection: options.canPickMany ? [] : '0' },
-      submit: options.canPickMany ? 'Continue' : 'Select',
-    });
+    const result = await this.ask(
+      {
+        title: options.title || 'Choose an option',
+        description: options.placeHolder,
+        fields: [
+          {
+            key: 'selection',
+            label: options.canPickMany ? 'Select items' : 'Options',
+            kind: options.canPickMany ? 'multi' : 'choice',
+            required: true,
+            options: items.map((item, i) => ({
+              value: String(i),
+              label: typeof item === 'string' ? item : item.label,
+              description:
+                typeof item === 'string'
+                  ? undefined
+                  : [item.description, item.detail].filter(Boolean).join(' · '),
+            })),
+          },
+        ],
+        initial: { selection: options.canPickMany ? [] : '0' },
+        submit: options.canPickMany ? 'Continue' : 'Select',
+      },
+      120000,
+      undefined,
+      options.signal,
+    );
     if (!result) return;
     return options.canPickMany
       ? (result.selection as string[]).map((i) => items[Number(i)])
@@ -533,17 +555,28 @@ export class Sidebar implements vscode.WebviewViewProvider {
   dismissOAuthSetup() {
     if (this.pending?.form.kind === 'oauth-setup') this.finish();
   }
-  async confirm(title: string, detail: string, submit: string, security = false) {
+  async confirm(
+    title: string,
+    detail: string,
+    submit: string,
+    security = false,
+    signal?: AbortSignal,
+  ) {
     // All prompts are request-bound; a concurrent prompt fails closed instead of stacking native dialogs.
-    return !!(await this.ask({
-      kind: 'confirm',
-      title,
-      detail,
-      fields: [],
-      initial: {},
-      submit,
-      danger: security,
-      cancelLabel: 'Cancel',
-    }));
+    return !!(await this.ask(
+      {
+        kind: 'confirm',
+        title,
+        detail,
+        fields: [],
+        initial: {},
+        submit,
+        danger: security,
+        cancelLabel: 'Cancel',
+      },
+      120000,
+      undefined,
+      signal,
+    ));
   }
 }

@@ -20,6 +20,8 @@ import {
 } from './core/access-model';
 import { Workspace, type Mutation } from './workspace';
 import { Jobs } from './jobs';
+import { ProjectReminders } from './core/project-reminders';
+import { Advisor, combineHints } from './core/guidance';
 import { Locks } from './locks';
 import { Results } from './results';
 import { detectProject, runtimeInfo } from './core/developer';
@@ -53,7 +55,6 @@ export interface Host {
   diagnostics?: (filter: DiagnosticsFilter) => unknown;
   activeEditor?: () => Promise<unknown>;
   symbols?: (path: string) => Promise<unknown>;
-  forceWriteApproval?: boolean;
   intelligence?: (
     kind: 'definition' | 'references' | 'hover',
     path: string,
@@ -66,7 +67,7 @@ export interface Host {
   shellPreference?: () => string;
   memory?: ProjectMemory;
   projectGet?: () => unknown;
-  projectSet?: (notes: string) => Promise<void>;
+  projectSet?: (notes: string, agent: Agent, signal?: AbortSignal) => Promise<void>;
 }
 type Category = 'context' | 'read' | 'search' | 'edit' | 'run' | 'process' | 'inspect' | 'action';
 interface Operation {
@@ -79,6 +80,62 @@ interface Operation {
 }
 export class Registry {
   private operations = new Map<string, Operation>();
+  private projectReminders = new ProjectReminders();
+  private advisor = new Advisor();
+  /** Resolve exact effective permissions without generating JSON schemas. */
+  guidanceCapability(agent: Agent, id: string) {
+    const op = this.operations.get(id);
+    if (!op || !this.host.active(agent)) return;
+    const permission = this.decision(agent, id, op);
+    if (permission !== 'block') return { id, tool: op.category, permission };
+  }
+  agentGuidance(agent: Agent, operation: string, value: unknown, args?: unknown) {
+    if (!this.host.active(agent) || operation === 'result.read') return;
+    const preview = !!(
+      args &&
+      typeof args === 'object' &&
+      'preview' in args &&
+      args.preview === true
+    );
+    const data = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+    const failed =
+      data.ok === false ||
+      data.success === false ||
+      ['failed', 'cancelled', 'timeout'].includes(String(data.state)) ||
+      (typeof data.exitCode === 'number' && data.exitCode !== 0);
+    const project = preview ? undefined : this.projectReminder(agent, operation, value);
+    const hint = failed
+      ? undefined
+      : this.advisor.observe((agent as ScopedAgent).scope?.grant || agent, operation, (id) =>
+          this.guidanceCapability(agent, id),
+        );
+    return combineHints(project, hint);
+  }
+  /** Generate advisory text only after successful dispatch, using the exact live scoped grant. */
+  projectReminder(agent: Agent, operation: string, value: unknown) {
+    if (!this.host.memory || !this.host.active(agent)) return;
+    const allowed = (id: string) => {
+      const op = this.operations.get(id);
+      return !!op && this.decision(agent, id, op) === 'allow';
+    };
+    const read = allowed('project.brief')
+      ? 'project.brief'
+      : allowed('project.memory')
+        ? 'project.memory'
+        : undefined;
+    if (!read) return;
+    return this.projectReminders.observe(
+      (agent as ScopedAgent).scope?.grant || agent,
+      operation,
+      value,
+      {
+        read,
+        update: allowed('project.memory.update'),
+        task: allowed('project.task'),
+        handoff: allowed('project.handoff'),
+      },
+    );
+  }
   private results: Results;
   private checkpoints: Checkpoints;
   private authorizedServers = new AuthorizedServers();
@@ -224,11 +281,10 @@ export class Registry {
         'Replace local shared project notes; do not store secrets.',
         'edit',
         z.object({ notes: z.string().max(12000) }).strict(),
-        async (a) => {
-          await host.projectSet!(redact(a.notes));
+        async (a, agent, signal) => {
+          await host.projectSet!(redact(a.notes), agent, signal);
           return { updated: true };
         },
-        host.forceWriteApproval,
       );
     }
     if (host.memory) {
@@ -239,7 +295,30 @@ export class Registry {
         'Read structured project memory including its revision, tasks, decisions and handoff notes.',
         'read',
         empty,
-        () => memory.read(),
+        () => memory.publicState(),
+      );
+      add(
+        'project.brief',
+        'context',
+        'Read compact project context for onboarding: objective, summary, handoff, conventions, issues and task counts. Read full memory when needed.',
+        'read',
+        empty,
+        () => {
+          const s = memory.publicState();
+          return {
+            revision: s.revision,
+            summary: s.summary.slice(0, 1500),
+            objective: s.objective,
+            handoff: s.handoff.slice(0, 2000),
+            conventions: s.conventions.slice(0, 1200),
+            knownIssues: s.knownIssues.slice(0, 8).map((v) => v.slice(0, 200)),
+            taskCounts: {
+              pending: s.tasks.filter((t) => t.status === 'pending').length,
+              inProgress: s.tasks.filter((t) => t.status === 'in_progress').length,
+              done: s.tasks.filter((t) => t.status === 'done').length,
+            },
+          };
+        },
       );
       add(
         'project.history',
@@ -262,7 +341,6 @@ export class Registry {
             a.patch,
             () => host.active(agent) && !signal?.aborted,
           ),
-        host.forceWriteApproval,
       );
       add(
         'project.task',
@@ -272,12 +350,11 @@ export class Registry {
         z.object({ revision: revisionSchema, task: taskPatch }).strict(),
         (a, agent, signal) =>
           memory.task(a.revision, agent.name, a.task, () => host.active(agent) && !signal?.aborted),
-        host.forceWriteApproval,
       );
       add(
         'project.decision',
         'edit',
-        'Record an architecture or project decision at the expected revision.',
+        'Create or update an architecture or project decision at the expected revision; include an existing decision ID to edit.',
         'edit',
         z.object({ revision: revisionSchema, decision: decisionPatch }).strict(),
         (a, agent, signal) =>
@@ -287,7 +364,6 @@ export class Registry {
             a.decision,
             () => host.active(agent) && !signal?.aborted,
           ),
-        host.forceWriteApproval,
       );
       add(
         'project.archive',
@@ -311,7 +387,6 @@ export class Registry {
             a.restore,
             () => host.active(agent) && !signal?.aborted,
           ),
-        host.forceWriteApproval,
       );
       add(
         'project.handoff',
@@ -326,7 +401,6 @@ export class Registry {
             { handoff: a.summary },
             () => host.active(agent) && !signal?.aborted,
           ),
-        host.forceWriteApproval,
       );
     }
     add(
@@ -494,7 +568,6 @@ export class Registry {
         if (!host.active(agent)) throw Error('Session revoked');
         return w.replace(a.path, a.hash, a.oldText, a.newText, a.replaceAll);
       },
-      host.forceWriteApproval,
     );
     add(
       'file.replaceMany',
@@ -524,7 +597,6 @@ export class Registry {
         if (!host.active(agent)) throw Error('Session revoked');
         return w.replaceMany(a.path, a.hash, a.edits);
       },
-      host.forceWriteApproval,
     );
     const batchEditSchema = z
       .object({
@@ -598,7 +670,6 @@ export class Registry {
           );
         });
       },
-      host.forceWriteApproval,
     );
     const preparePatchSchema = z
       .object({
@@ -894,7 +965,6 @@ export class Registry {
           throw Error('Session or permissions changed; retry');
         return w.editLines(a.path, a.hash, a.start, a.count, a.newText);
       },
-      host.forceWriteApproval,
     );
     add(
       'file.create',
@@ -909,7 +979,6 @@ export class Registry {
         if (!host.active(agent)) throw Error('Session revoked');
         return w.create(a.path, a.content, a.parents);
       },
-      host.forceWriteApproval,
     );
     add(
       'file.append',
@@ -922,7 +991,6 @@ export class Registry {
         if (!host.active(agent)) throw Error('Session revoked');
         return w.append(a.path, a.hash, a.content);
       },
-      host.forceWriteApproval,
     );
     add(
       'directory.create',
@@ -931,7 +999,6 @@ export class Registry {
       'edit',
       z.object({ path }).strict(),
       (a) => w.mkdir(a.path),
-      host.forceWriteApproval,
     );
     add(
       'file.delete',
@@ -944,7 +1011,6 @@ export class Registry {
         if (!host.active(agent)) throw Error('Session revoked');
         return w.remove(a.path, a.hash);
       },
-      host.forceWriteApproval,
     );
     add(
       'environment.info',
@@ -1573,16 +1639,8 @@ export class Registry {
       tool: o.category,
       group: o.group,
       forceAsk: !!o.forceAsk,
-      lockedReview: this.lockedReview(o),
       description: o.description,
     }));
-  }
-  private lockedReview(op: Operation) {
-    return !!(
-      this.host.forceWriteApproval &&
-      op.forceAsk &&
-      (op.group === 'edit' || op.group === 'delete')
-    );
   }
   /** Apply hard group blocks first, then overrides and mandatory review. A separate shell policy cannot be weakened by an Allow override. */
   private decision(agent: Agent, id: string, op: Operation): Decision {
@@ -1594,7 +1652,6 @@ export class Registry {
           tool: op.category,
           group: op.group,
           forceAsk: !!op.forceAsk,
-          lockedReview: this.lockedReview(op),
           description: op.description,
         },
         agent.overrides?.[id] ?? 'inherit',
@@ -1627,8 +1684,19 @@ export class Registry {
       ...(operation ? { schema: z.toJSONSchema(o.schema) } : {}),
     }));
   }
+  /** Read only task metadata for the collaboration coordinator; the router checks permissions. */
+  collaborationTasks() {
+    return this.host.memory?.read().tasks || [];
+  }
   /** Validate arguments and permissions; recheck access after approval and inside the resource lock before side effects. */
-  async invoke(agent: Agent, category: Category, id: string, args: unknown, signal?: AbortSignal) {
+  async invoke(
+    agent: Agent,
+    category: Category,
+    id: string,
+    args: unknown,
+    signal?: AbortSignal,
+    collaborationGuard?: (parsed: unknown) => Promise<() => void>,
+  ) {
     const started = Date.now();
     let status = 'error';
     try {
@@ -1647,6 +1715,11 @@ export class Registry {
         )
       )
         throw Error('Use command.shell for shell interpreters');
+      // Reject known collaboration conflicts before requesting approval; retain the guard across review and execution.
+      const checkCollaboration = await collaborationGuard?.(parsed);
+      signal?.throwIfAborted();
+      if (!this.host.active(agent) || this.decision(agent, id, op) !== decision)
+        throw Error('Session or permissions changed; retry');
       const jobControl =
         id.startsWith('job.') &&
         !op.forceAsk &&
@@ -1657,7 +1730,6 @@ export class Registry {
       const canRemember =
         !!this.host.rememberApproval &&
         !!approvalKey &&
-        !this.lockedReview(op) &&
         (operationDependencies[id] || []).every(
           (dep) => this.decision(agent, dep, this.operations.get(dep)!) === 'allow',
         ) &&
@@ -1686,6 +1758,7 @@ export class Registry {
           throw Error('Session or permissions changed; retry');
         if (remembered && (!approvalKey || !grant?.rememberedCalls?.includes(approvalKey)))
           throw Error('Remembered approval revoked; retry');
+        checkCollaboration?.();
         return op.handler(parsed, agent, signal);
       };
       let value: unknown;
@@ -1811,6 +1884,11 @@ export class Registry {
 export function errorTag(e: unknown): string {
   if (e instanceof z.ZodError) return 'invalid-args';
   const msg = e instanceof Error ? e.message : '';
+  if (/^Work session required or expired|^Multiple work sessions/i.test(msg))
+    return 'work-session-required';
+  if (/^Collaboration conflict:/i.test(msg)) return 'collaboration-conflict';
+  if (/^Project memory changed; read current revision/i.test(msg)) return 'project-revision';
+  if (/^Unknown operation; use discover/i.test(msg)) return 'unknown-operation';
   if (/File changed; read it again/i.test(msg)) return 'stale-hash';
   if (/must match exactly once/i.test(msg)) return 'no-match';
   if (/Permission denied/i.test(msg)) return 'denied';

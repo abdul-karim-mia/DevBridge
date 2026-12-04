@@ -26,9 +26,10 @@ const historySchema = z
     change: text(100),
   })
   .strict();
-const stateSchema = z
+const currentSchema = z
   .object({
     revision: z.number().int().nonnegative(),
+    legacyNotes: text(12000).default(''),
     summary: text(6000),
     objective: text(2000),
     architecture: text(10000),
@@ -42,9 +43,35 @@ const stateSchema = z
     history: z.array(historySchema).max(100),
   })
   .strict();
+const contentSchema = currentSchema.omit({ revision: true, history: true });
+const snapshotSchema = z
+  .object({ revision: revisionSchemaInternal(), content: contentSchema })
+  .strict();
+function revisionSchemaInternal() {
+  return z
+    .number()
+    .int()
+    .nonnegative()
+    .max(Number.MAX_SAFE_INTEGER - 1);
+}
+const stateSchema = currentSchema.extend({ snapshots: z.array(snapshotSchema).max(5).default([]) });
 export type ProjectState = z.infer<typeof stateSchema>;
+export type ProjectContent = z.infer<typeof contentSchema>;
+function contentOf(state: ProjectState): ProjectContent {
+  const { revision, history, snapshots, ...content } = state;
+  return content;
+}
+export function migrateProject(value: unknown, legacyNotes: string): unknown {
+  if (value === undefined)
+    return { ...blankProject(), legacyNotes: diagnosticText(legacyNotes).slice(0, 12000) };
+  if (value && typeof value === 'object' && !Object.hasOwn(value, 'legacyNotes'))
+    return { ...value, legacyNotes: diagnosticText(legacyNotes).slice(0, 12000) };
+  return value;
+}
 export const blankProject = (): ProjectState => ({
   revision: 0,
+  legacyNotes: '',
+  snapshots: [],
   summary: '',
   objective: '',
   architecture: '',
@@ -59,6 +86,7 @@ export const blankProject = (): ProjectState => ({
 });
 export const memoryPatch = z
   .object({
+    legacyNotes: text(12000).optional(),
     summary: text(6000).optional(),
     objective: text(2000).optional(),
     architecture: text(10000).optional(),
@@ -72,7 +100,10 @@ export const taskPatch = taskSchema
   .omit({ id: true })
   .extend({ id: z.string().uuid().optional() })
   .strict();
-export const decisionPatch = decisionSchema.pick({ title: true, reason: true }).strict();
+export const decisionPatch = decisionSchema
+  .pick({ title: true, reason: true })
+  .extend({ id: z.string().uuid().optional() })
+  .strict();
 export const revisionSchema = z
   .number()
   .int()
@@ -83,7 +114,7 @@ function clean<T>(value: T): T {
     JSON.stringify(value, (_k, v) => (typeof v === 'string' ? diagnosticText(v) : v)),
   ) as T;
 }
-/** One serialized store per authorized root. Reject stale writes; history never stores prior text. */
+/** Serialized, revisioned project content with bounded local rollback snapshots. */
 export class ProjectMemory {
   private queue = Promise.resolve();
   constructor(
@@ -94,12 +125,67 @@ export class ProjectMemory {
     const value = this.load();
     return value === undefined ? blankProject() : stateSchema.parse(value);
   }
+  publicState() {
+    const { snapshots, ...state } = this.read();
+    return state;
+  }
+  exportBackup() {
+    return { version: 1, content: contentOf(this.read()) };
+  }
+  importBackup(revision: number, actor: string, input: unknown, active: () => boolean) {
+    const backup = z
+      .object({ version: z.literal(1), content: contentSchema })
+      .strict()
+      .parse(input);
+    const content = contentSchema.parse(clean(backup.content));
+    return this.mutate(revision, actor, 'backup imported', active, (s) => ({ ...s, ...content }));
+  }
+  rollback(revision: number, actor: string, previous: number, active: () => boolean) {
+    return this.mutate(revision, actor, 'restored revision ' + previous, active, (s) => {
+      const snapshot = s.snapshots.find((v) => v.revision === previous);
+      if (!snapshot) throw Error('Revision snapshot unavailable');
+      return { ...s, ...snapshot.content };
+    });
+  }
+  purge(
+    revision: number,
+    actor: string,
+    kind: 'task' | 'decision',
+    id: string,
+    active: () => boolean,
+  ) {
+    const strip = (content: ProjectContent): ProjectContent =>
+      kind === 'task'
+        ? {
+            ...content,
+            tasks: content.tasks.filter((x) => x.id !== id),
+            archivedTasks: content.archivedTasks.filter((x) => x.id !== id),
+          }
+        : {
+            ...content,
+            decisions: content.decisions.filter((x) => x.id !== id),
+            archivedDecisions: content.archivedDecisions.filter((x) => x.id !== id),
+          };
+    return this.mutate(
+      revision,
+      actor,
+      'deleted archived ' + kind,
+      active,
+      (s) => {
+        if (!(kind === 'task' ? s.archivedTasks : s.archivedDecisions).some((x) => x.id === id))
+          throw Error('Archived record unavailable');
+        return { ...s, ...strip(contentOf(s)) };
+      },
+      strip,
+    );
+  }
   private mutate(
     revision: number,
     actor: string,
     change: string,
     active: () => boolean,
     apply: (s: ProjectState) => ProjectState,
+    prune: (content: ProjectContent) => ProjectContent = (content) => content,
   ) {
     const work = this.queue.then(async () => {
       if (!active()) throw Error('Session revoked');
@@ -109,6 +195,12 @@ export class ProjectMemory {
       const next = stateSchema.parse({
         ...apply(current),
         revision: revision + 1,
+        snapshots: [
+          ...current.snapshots,
+          { revision: current.revision, content: contentOf(current) },
+        ]
+          .slice(-5)
+          .map((s) => ({ ...s, content: prune(s.content) })),
         history: [
           ...current.history,
           {
@@ -119,17 +211,23 @@ export class ProjectMemory {
           },
         ].slice(-100),
       });
-      if (Buffer.byteLength(JSON.stringify(next)) > 200000)
+      if (Buffer.byteLength(JSON.stringify(this.withoutSnapshots(next))) > 200000)
         throw Error('Project memory exceeds size limit');
+      while (next.snapshots.length && Buffer.byteLength(JSON.stringify(next)) > 400000)
+        next.snapshots.shift();
       if (!active()) throw Error('Session revoked');
       await this.save(next);
-      return next;
+      return this.withoutSnapshots(next);
     });
     this.queue = work.then(
       () => {},
       () => {},
     );
     return work;
+  }
+  private withoutSnapshots(state: ProjectState) {
+    const { snapshots, ...current } = state;
+    return current;
   }
   update(revision: number, actor: string, patch: unknown, active: () => boolean) {
     const p = clean(memoryPatch.parse(patch));
@@ -184,9 +282,22 @@ export class ProjectMemory {
   }
   decision(revision: number, actor: string, patch: unknown, active: () => boolean) {
     const p = clean(decisionPatch.parse(patch));
-    return this.mutate(revision, actor, 'decision recorded', active, (s) => ({
-      ...s,
-      decisions: [...s.decisions, { ...p, id: randomUUID(), time: Date.now() }],
-    }));
+    return this.mutate(
+      revision,
+      actor,
+      p.id ? 'decision updated' : 'decision recorded',
+      active,
+      (s) => {
+        const existing = p.id ? s.decisions.find((d) => d.id === p.id) : undefined;
+        if (p.id && !existing) throw Error('Unknown decision');
+        const next = { ...p, id: p.id || randomUUID(), time: existing?.time ?? Date.now() };
+        return {
+          ...s,
+          decisions: existing
+            ? s.decisions.map((d) => (d.id === next.id ? next : d))
+            : [...s.decisions, next],
+        };
+      },
+    );
   }
 }

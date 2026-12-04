@@ -28,6 +28,10 @@ export const setupLinks = {
     label: 'Gemini connected apps guide',
     url: 'https://support.google.com/gemini/answer/17209137',
   },
+  projectRepository: {
+    label: 'GitHub repository',
+    url: 'https://github.com/abdul-karim-mia/DevBridge',
+  },
   projectGuide: {
     label: 'DevBridge setup guide',
     url: 'https://devbridge-vscode.vercel.app/guide',
@@ -45,6 +49,7 @@ export const setupLinkKeys = [
   'claudeSetup',
   'geminiSetup',
   'projectGuide',
+  'projectRepository',
 ] as const;
 export type SetupLink = (typeof setupLinkKeys)[number];
 export type Client = 'chatgpt' | 'claude' | 'gemini' | 'token';

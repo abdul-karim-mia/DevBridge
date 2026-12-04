@@ -33,7 +33,35 @@ export function motionDisclosure<T extends HTMLElement>(node: T, open: boolean):
   return node;
 }
 export function motionValue<T extends HTMLElement>(node: T): T {
-  node.dataset.motionValue = node.textContent || '';
+  const value = node.textContent || '';
+  if (!/^\d+$/.test(value)) {
+    node.dataset.motionValue = value;
+    return node;
+  }
+  node.classList.add('rolling-counter');
+  node.setAttribute('aria-label', value);
+  const accessible = document.createElement('span');
+  accessible.className = 'counter-text';
+  accessible.textContent = value;
+  const digits = document.createElement('span');
+  digits.className = 'counter-digits';
+  digits.setAttribute('aria-hidden', 'true');
+  for (const [index, digit] of Array.from(value).entries()) {
+    const slot = document.createElement('span');
+    slot.className = 'counter-slot';
+    slot.dataset.key = 'digit-' + (value.length - index - 1);
+    const reel = document.createElement('span');
+    reel.className = 'counter-reel';
+    reel.dataset.value = digit;
+    for (let n = 0; n < 10; n++) {
+      const cell = document.createElement('span');
+      cell.dataset.digit = String(n);
+      reel.append(cell);
+    }
+    slot.append(reel);
+    digits.append(slot);
+  }
+  node.replaceChildren(accessible, digits);
   return node;
 }
 export function revealField(node: HTMLElement) {

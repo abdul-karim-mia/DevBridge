@@ -1,4 +1,5 @@
 import type { ActivityRecord } from '../core/activity';
+import type { Notice } from '../core/notifications';
 import type { ConnectionState } from '../core/connection-state';
 import { z } from 'zod';
 import type { Rules, Decision } from '../policy';
@@ -14,10 +15,6 @@ export const permissionSchema = z
     external: z.enum(['allow', 'ask', 'block']),
   })
   .strict();
-export const permissionStateSchema = z
-  .object({ rules: permissionSchema, shell: z.enum(['allow', 'ask', 'block']) })
-  .strict();
-export type PermissionState = { rules: Rules; shell: Decision };
 export type Value = string | string[] | number | boolean;
 export type Values = Record<string, Value>;
 export interface Option {
@@ -84,6 +81,9 @@ export interface FormRequest extends Form {
   expiresAt?: number;
 }
 export interface AgentCard {
+  workStatus?: 'Working' | 'Idle' | 'Available';
+  identity?: import('../core/agent-identity').AgentIdentity;
+  avatarData?: string;
   id: string;
   name: string;
   mode: string;
@@ -111,6 +111,8 @@ export interface JobCard {
   characters?: number;
 }
 export interface Summary {
+  version?: string;
+  automaticAvatars?: boolean;
   status: string;
   busy: boolean;
   connected: boolean;
@@ -135,6 +137,16 @@ export interface Summary {
     name: string;
     error?: string;
     revision?: number;
+    generation?: string;
+    selected?: boolean;
+    architecture?: string;
+    conventions?: string;
+    knownIssues?: string[];
+    legacyNotes?: string;
+    history?: { revision: number; time: number; actor: string; change: string }[];
+    rollbackRevisions?: number[];
+    archivedTasks?: { id: string; title: string; status: string; details: string }[];
+    archivedDecisions?: { id: string; title: string; reason: string; time: number }[];
     summary?: string;
     objective?: string;
     handoff?: string;
@@ -175,7 +187,8 @@ export interface Summary {
     executionEnvironment?: string;
   };
   activity: string[];
-  notice: string;
+  notice?: Notice;
+  pairing?: { profile: string; expiresAt: number };
   error: string;
   recovery?: 'ngrok-conflict' | 'ngrok-auth' | 'provider' | 'ngrok-install' | 'cloudflare-install';
 }
@@ -190,6 +203,8 @@ export const actions = [
   'claudeSetup',
   'geminiSetup',
   'projectGuide',
+  'projectRepository',
+  'toggleAvatars',
   'disconnect',
   'revokeAll',
   'copyEndpoint',
@@ -211,6 +226,8 @@ export const actions = [
   'setupWizard',
   'openEditor',
   'workspaces',
+  'workspaceAddOpen',
+  'workspaceAddFolder',
   'join',
   'share',
   'settings',
@@ -244,7 +261,23 @@ export const targetActions = [
   'agentShell',
   'agentRevoke',
   'agentRotate',
+  'agentIdentity',
   'jobStop',
+  'workspaceRemoveRoot',
+  'workspaceDisconnectRoot',
+  'projectSelect',
+  'projectEditMemory',
+  'projectEditTask',
+  'projectEditDecision',
+  'projectArchiveTask',
+  'projectArchiveDecision',
+  'projectRestoreTask',
+  'projectRestoreDecision',
+  'projectPurgeTask',
+  'projectPurgeDecision',
+  'projectRollback',
+  'projectExport',
+  'projectImport',
 ] as const;
 export type TargetAction = (typeof targetActions)[number];
 const value = z.union([
@@ -317,7 +350,7 @@ export const inbound = z.discriminatedUnion('type', [
       id: z
         .string()
         .regex(
-          /^(?:[a-f0-9]{16}|[a-f0-9-]{36}|[a-f0-9]{16}:(?:browser|computer):[a-z_]{1,64}:(?:allow|ask|block|inherit)|[a-f0-9]{16}:(?:Safe|Auto|Developer|Turbo|inherit|inheritTurbo|allow|ask|block))$/,
+          /^(?:[a-f0-9]{16}|[a-f0-9-]{36}|[a-f0-9]{24}:[a-f0-9]{64}|[a-f0-9]{24}:[0-9]{1,16}(?::(?:[a-f0-9-]{36}|[0-9]{1,16}))?|[a-f0-9]{16}:(?:browser|computer):[a-z_]{1,64}:(?:allow|ask|block|inherit)|[a-f0-9]{16}:(?:Safe|Auto|Developer|Turbo|inherit|inheritTurbo|allow|ask|block))$/,
         ),
     })
     .strict(),

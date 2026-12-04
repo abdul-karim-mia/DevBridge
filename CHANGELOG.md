@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.11.5 - Live workspace authorization
+
+- Detect newly added VS Code workspace folders and offer explicit, scoped agent grants without restarting the gateway.
+- Serialize consent, cancel stale pickers, reject overlapping roots and revoke removed folders using their original registration identity.
+- Add regression coverage for concurrent folder changes and live MCP workspace isolation.
+- Persist authorized workspace registrations across reload and restart, revalidate directory identity, and restore existing scoped grants.
+- Use custom DevBridge dialogs for workspace and agent consent.
+- Unify permissions for editor and standalone folders; Turbo no longer triggers folder-specific operation reviews.
+- Redesign Access around Agents, Workspaces and Defaults, with independent workspace profiles, a separate Turbo switch, compact controls and progressive advanced settings.
+- Consolidate the permission editor and remove obsolete UI components; verify workspace grants, revocation, bulk edits and responsive layouts.
+- Redesign Activity with compact timelines, dedicated call and process inspectors, stable filtering and pause snapshots.
+- Animate shared numerical counters with keyed rolling digits and reduced-motion support.
+- Redesign Project around selected workspace context, tasks, decisions, history and archive with animated counters and direct record actions.
+- Consolidate legacy notes into revisioned memory, add bounded rollback, validated content backups and local archive deletion, and preserve workspace-scoped MCP permissions.
+- Add compact project brief and agent continuity guidance; test migration, concurrent revisions, backup import, archive lifecycle and responsive project navigation.
+- Add permission-aware, throttled project memory reminders to successful MCP responses without changing the primary result or forcing tool calls.
+- Redesign the OAuth browser verification page with bundled client branding, accessible code cells, copy controls and responsive authorization states.
+- Unify sidebar notification styling, add dismissal and expiry, and display OAuth pairing using the server's active pairing deadline.
+- Separate agent labels from client identity, recover existing OAuth profiles, capture authenticated MCP client metadata and reuse a shared compact avatar component across agent views.
+- Bundle additional client logos and add a bounded local cache for safe public HTTPS PNG/ICO avatars, deterministic initials, local avatar imports, identity overrides and a machine-level privacy setting.
+- Add a branded webview startup state with a real host handshake, timeout recovery and no artificial delay; reorder navigation and add a dedicated Project icon.
+- Refine Home, group Settings and unify shared switches, empty states and spacing; expose the existing automatic avatar preference.
+- Fix notification bottom spacing and Activity avatar dimensions, preserving compact metadata rows and direct-child separators.
+- Add mandatory workspace work sessions, bounded local collaborator discovery and messaging, automatic file/task reservations, atomic overlapping-scope guards, managed-job protection and inactivity recovery. Keep nine grouped MCP tools and reuse existing agent status and Activity surfaces. Agents must start a work session before workspace operations and end it when finished.
+- Add event-driven collaboration.wait for bounded, cancellable peer replies without polling or occupying a normal scheduler slot.
+- Consolidate compact MCP instructions, permission-aware workflow guides, contextual suggestions and structured recovery into a local agent guidance engine. Keep the existing MCP tool count and UI.
+
 ## 0.11.4 - Streamlined CI and animated branding
 
 - Use the official DevBridge bridge mark in the control center with subtle activity-aware motion and reduced-motion support.

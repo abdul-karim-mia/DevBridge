@@ -6,12 +6,12 @@ export interface AccessOperation {
   tool: string;
   group: Group;
   forceAsk: boolean;
-  lockedReview?: boolean;
   description: string;
 }
 export interface AccessRoot {
   id: string;
   name: string;
+  kind?: 'editor' | 'folder' | 'peer';
   generation?: string;
   operations: AccessOperation[];
 }
@@ -64,7 +64,7 @@ export function presetPatch(name: string, rules: Rules, ops: AccessOperation[]):
     operations: Object.fromEntries(
       ops.map((op) => [
         op.id,
-        name === 'Developer' && !op.lockedReview && developerOperations.some((id) => id === op.id)
+        name === 'Developer' && developerOperations.some((id) => id === op.id)
           ? 'allow'
           : 'inherit',
       ]),
@@ -140,7 +140,6 @@ export function applyPatch(
     const explicit = overrides[op.id] ?? toolRules[op.tool];
     if (
       op.forceAsk &&
-      !op.lockedReview &&
       (changed === 'allow' || (changed === 'inherit' && patch.tools[op.tool] === 'allow')) &&
       explicit === 'allow' &&
       rules[op.group] !== 'block' &&
@@ -291,7 +290,6 @@ export function permissionReason(
 ): string {
   if (turbo) {
     if (op.id === 'command.shell' && shell !== 'allow') return 'Effective shell policy: ' + shell;
-    if (op.lockedReview) return 'Standalone-folder review required';
     const deps = (operationDependencies[op.id] || []).filter(
       (id) => grantDecision(ops, grant, shell, id, true) !== 'allow',
     );
@@ -301,7 +299,6 @@ export function permissionReason(
   if (grant.toolRules?.[op.tool] === 'block') return 'Tool group denies access';
   if (grant.overrides?.[op.id] === 'block') return 'Operation denied';
   if (op.id === 'command.shell' && shell !== 'allow') return 'Effective shell policy: ' + shell;
-  if (op.lockedReview) return 'Standalone-folder review required';
   const deps = (operationDependencies[op.id] || []).filter(
     (id) => grantDecision(ops, grant, shell, id) !== 'allow',
   );
@@ -340,8 +337,8 @@ export function effectiveRule(
   turbo = false,
 ): Decision {
   // Explicit local Turbo opt-in overlays saved rules without changing them.
-  // The resolved agent shell policy and mandatory standalone reviews are never overridden.
-  if (turbo) return op.id === 'command.shell' ? shell : op.lockedReview ? 'ask' : 'allow';
+  // Turbo applies identically to every authorized workspace; shell has its own policy.
+  if (turbo) return op.id === 'command.shell' ? shell : 'allow';
   if (base === 'block' || toolRule === 'block' || rule === 'block') return 'block';
   const explicit = rule !== 'inherit' ? rule : toolRule;
   if (op.id === 'command.shell') {
@@ -349,12 +346,11 @@ export function effectiveRule(
     return shell !== 'allow' || explicit === 'ask' ? 'ask' : 'allow';
   }
   if (
-    op.lockedReview ||
-    (op.forceAsk &&
-      !(
-        explicit === 'allow' &&
-        (reviewAllowed || (op.id === 'git.push' && rememberedPush && rule === 'allow'))
-      ))
+    op.forceAsk &&
+    !(
+      explicit === 'allow' &&
+      (reviewAllowed || (op.id === 'git.push' && rememberedPush && rule === 'allow'))
+    )
   )
     return 'ask';
   if (op.id.startsWith('job.') && explicit === 'inherit') return 'allow';

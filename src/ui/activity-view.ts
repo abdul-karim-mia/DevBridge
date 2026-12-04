@@ -13,6 +13,7 @@ import {
   keyed,
   segments,
   glyph,
+  agentAvatar,
   type Send,
   type Target,
 } from './components';
@@ -42,6 +43,7 @@ export interface ActivityViewState {
   detailTab: 'request' | 'response' | 'info';
   setDetailTab: (value: 'request' | 'response' | 'info') => void;
   paused: boolean;
+  now: number;
   togglePause: () => void;
   copy: (kind: 'request' | 'response' | 'job', id: string | number) => void;
   wrap: boolean;
@@ -73,6 +75,7 @@ function activityStatus(status: string) {
           : 'activityFailed',
   );
   icon.classList.add('trace-status');
+  icon.dataset.status = status;
   icon.setAttribute('aria-hidden', 'false');
   icon.setAttribute('role', 'img');
   icon.setAttribute('aria-label', statusName(status));
@@ -204,8 +207,20 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
   );
   const meta = el('span', 'trace-meta');
   meta.append(
+    el('span', 'trace-state', statusName(r.status)),
+    el('span', '', r.workspace),
+    (() => {
+      const n = el('span', 'trace-agent');
+      n.append(
+        agentAvatar(
+          c.state.agentCards?.find((v) => v.id === r.agentId) || { id: r.agentId, name: r.agent },
+          true,
+        ),
+        el('span', '', r.agent),
+      );
+      return n;
+    })(),
     el('span', '', time(r.time)),
-    el('span', '', r.agent),
     el(
       'span',
       '',
@@ -214,17 +229,12 @@ function callCard(r: ActivityRecord, c: ActivityContext) {
         : r.status === 'queued'
           ? 'Queued'
           : r.status === 'running'
-            ? duration(Math.max(0, Date.now() - r.time))
+            ? duration(Math.max(0, a.now - r.time))
             : duration(r.duration),
     ),
   );
   head.append(top, meta);
-  if (
-    !open &&
-    !['browser', 'computer'].includes(r.tool || '') &&
-    (r.requestPreview || r.responsePreview)
-  )
-    head.append(el('span', 'trace-preview', r.requestPreview || r.responsePreview));
+  if (r.label && r.label !== r.operation) head.append(el('span', 'trace-operation', r.operation));
   item.append(head);
   if (open) {
     const detail = el('div', 'trace-detail');
@@ -339,10 +349,21 @@ function jobCard(j: JobCard, c: ActivityContext) {
   );
   const meta = el('span', 'trace-meta');
   meta.append(
-    el('span', '', j.owner),
+    el('span', 'trace-state', statusName(j.state)),
+    (() => {
+      const n = el('span', 'trace-agent');
+      n.append(
+        agentAvatar(
+          c.state.agentCards?.find((v) => v.id === j.ownerId) || { id: j.ownerId, name: j.owner },
+          true,
+        ),
+        el('span', '', j.owner),
+      );
+      return n;
+    })(),
     el('span', '', time(j.started)),
     ...(j.state === 'running' || j.state === 'stopping'
-      ? [el('span', '', duration(Math.max(0, Date.now() - j.started)))]
+      ? [el('span', '', duration(Math.max(0, a.now - j.started)))]
       : []),
     el(
       'span',
@@ -351,7 +372,7 @@ function jobCard(j: JobCard, c: ActivityContext) {
     ),
   );
   header.append(top, meta);
-  if (j.taskLabel && j.label) header.append(el('span', 'trace-preview', j.label));
+  if (open && j.taskLabel && j.label) header.append(el('span', 'trace-preview', j.label));
   item.append(header);
   if (open) {
     const details = el('div', 'trace-detail');
@@ -430,17 +451,50 @@ export function activityView(c: ActivityContext) {
   const calls = s.records || [],
     jobs = s.jobCards || [],
     running = calls.filter((r) => isActive(r.status)).length;
-  root.append(
-    row(
-      heading('Activity'),
-      button(a.paused ? 'Resume feed' : 'Pause feed', a.togglePause, 'small', false, 'pause-feed'),
+  const iconAction = (label: string, icon: string, click: () => void, key: string) => {
+    const control = button('', click, 'small activity-icon-action', false, key);
+    control.title = label;
+    control.setAttribute('aria-label', label);
+    control.append(glyph(icon));
+    return control;
+  };
+  const header = el('div', 'activity-header');
+  const selectedCall =
+    a.selected?.kind === 'trace' ? calls.find((r) => r.id === a.selected?.id) : undefined;
+  const selectedJob =
+    a.selected?.kind === 'job' ? jobs.find((j) => j.id === a.selected?.id) : undefined;
+  if (selectedCall || selectedJob) {
+    header.append(
+      iconAction('Back to activity', 'back', a.close, 'activity-back'),
+      heading(selectedCall ? 'Call details' : 'Process details'),
+    );
+  } else header.append(heading('Activity'));
+  const actions = el('div', 'activity-header-actions');
+  actions.append(
+    iconAction(
+      a.paused ? 'Resume feed' : 'Pause feed',
+      a.paused ? 'resume' : 'pause',
+      a.togglePause,
+      'pause-feed',
     ),
+    iconAction('Output log', 'terminal', () => c.send('output'), 'activity-output'),
   );
+  if (!selectedCall && !selectedJob)
+    actions.append(
+      iconAction('Clear history', 'delete', () => c.send('clearActivity'), 'clear-history'),
+    );
+  header.append(actions);
+  root.append(header);
+  if (selectedCall || selectedJob) {
+    root.classList.add('activity-inspector');
+    root.append(selectedCall ? callCard(selectedCall, c) : jobCard(selectedJob!, c));
+    return root;
+  }
   const totals = el('div', 'activity-totals');
   for (const [v, l] of [
     [s.totalCalls ?? calls.length, 'Calls'],
     [running, 'Active'],
-    [jobs.filter((j) => j.state === 'running').length, 'Processes'],
+    [jobs.filter((j) => j.state === 'running' || j.state === 'stopping').length, 'Processes'],
   ]) {
     const n = keyed(el('div', 'activity-total'), 'total-' + l);
     n.append(motionValue(el('strong', '', String(v))), el('span', 'muted', String(l)));
@@ -465,7 +519,9 @@ export function activityView(c: ActivityContext) {
   search.dataset.focus = 'activity-search';
   search.value = c.query;
   search.oninput = (e) => c.filter((e.currentTarget as HTMLInputElement).value);
-  root.append(search);
+  const searchRow = el('div', 'activity-search-row');
+  searchRow.append(search);
+  root.append(searchRow);
   if (a.mode === 'calls') {
     const filter = el('select', 'activity-filter');
     filter.setAttribute('aria-label', 'Call status');
@@ -484,7 +540,10 @@ export function activityView(c: ActivityContext) {
     filter.value = a.status;
     filter.onchange = (e) => a.setStatus((e.currentTarget as HTMLSelectElement).value);
     const filterRow = el('div', 'activity-filter-row');
-    const count = Object.values(a.filters).filter(Boolean).length + Number(a.showDiscovery);
+    const count =
+      Object.values(a.filters).filter(Boolean).length +
+      Number(a.showDiscovery) +
+      Number(a.status !== 'all');
     const filterToggle = button(
       'Filters' + (count ? ' (' + count + ')' : ''),
       a.toggleFilters,
@@ -493,12 +552,21 @@ export function activityView(c: ActivityContext) {
       'activity-filters-toggle',
     );
     filterToggle.setAttribute('aria-expanded', String(a.filtersOpen));
-    filterRow.append(filter, filterToggle);
-    root.append(filterRow);
+    searchRow.append(filterToggle);
+    filterRow.append(filter);
+    if (a.filtersOpen || a.status !== 'all') root.append(filterRow);
     const filters = el('div', 'activity-dimensions');
+    const agents = new Map(calls.map((r) => [r.agentId, r.agent]));
+    const workspaces = new Map(calls.map((r) => [r.workspaceId || r.workspace, r.workspace]));
+    const identityLabel = (names: Map<string, string>, id: string) => {
+      const name = names.get(id) || id;
+      return [...names].some(([other, label]) => other !== id && name === label)
+        ? name + ' · ' + id.slice(-4)
+        : name;
+    };
     for (const [key, values] of [
-      ['agent', calls.map((r) => r.agent)],
-      ['workspace', calls.map((r) => r.workspace)],
+      ['agent', [...agents.keys()]],
+      ['workspace', [...workspaces.keys()]],
       ['tool', calls.map((r) => r.tool || 'tool')],
     ] as const) {
       const select = el('select', 'activity-filter');
@@ -508,7 +576,13 @@ export function activityView(c: ActivityContext) {
         const option = el(
           'option',
           '',
-          value ? (key === 'tool' ? toolName(value) : value) : 'All ' + key + 's',
+          value
+            ? key === 'tool'
+              ? toolName(value)
+              : key === 'agent'
+                ? identityLabel(agents, value)
+                : identityLabel(workspaces, value)
+            : 'All ' + key + 's',
         );
         option.value = value;
         select.append(option);
@@ -535,16 +609,26 @@ export function activityView(c: ActivityContext) {
       (r) =>
         (a.showDiscovery ||
           !isDiscovery(r) ||
-          (r.status !== 'ok' && !isActive(r.status)) ||
-          !!c.query) &&
+          r.status !== 'ok' ||
+          !!c.query ||
+          a.filters.tool === 'discover') &&
         matches(r, c.query, a.status) &&
-        (!a.filters.agent || r.agent === a.filters.agent) &&
-        (!a.filters.workspace || r.workspace === a.filters.workspace) &&
+        (!a.filters.agent || r.agentId === a.filters.agent) &&
+        (!a.filters.workspace || (r.workspaceId || r.workspace) === a.filters.workspace) &&
         (!a.filters.tool || (r.tool || 'tool') === a.filters.tool),
     );
     const toolbar = el('div', 'item-title');
     toolbar.append(
-      el('span', 'muted', filtered.length + ' shown · ' + calls.length + ' retained'),
+      el(
+        'span',
+        'muted',
+        (a.paused ? 'Paused' : 'Live') +
+          ' · ' +
+          filtered.length +
+          ' / ' +
+          calls.length +
+          ' retained',
+      ),
       button(
         s.captureDetails === false ? 'Enable details' : 'Disable details',
         () => c.send('toggleCapture'),
@@ -561,19 +645,7 @@ export function activityView(c: ActivityContext) {
     const list = el('div', 'event-list');
     for (const r of filtered) list.append(callCard(r, c));
     if (!filtered.length) list.append(empty('No matching tool calls.'));
-    root.append(
-      list,
-      row(
-        button(
-          'Clear history',
-          () => c.send('clearActivity'),
-          'small destructive',
-          false,
-          'clear-history',
-        ),
-        button('Output log', () => c.send('output'), 'small'),
-      ),
-    );
+    root.append(list);
   } else {
     const filtered = jobs
       .slice()
@@ -591,7 +663,14 @@ export function activityView(c: ActivityContext) {
           ),
       );
     root.append(
-      el('p', 'muted', filtered.length + ' tracked processes · stdout and stderr combined'),
+      el(
+        'p',
+        'muted',
+        (a.paused ? 'Paused' : 'Live') +
+          ' · ' +
+          filtered.length +
+          ' tracked processes · combined output',
+      ),
     );
     for (const j of filtered) root.append(jobCard(j, c));
     if (!filtered.length) root.append(empty('No tracked command processes.'));

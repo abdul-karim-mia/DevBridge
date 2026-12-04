@@ -217,7 +217,7 @@ test('bulk allow covers every actual workspace operation and does not erase opt-
   assert.equal(grantDecision(ops, changed, 'allow', 'project.test'), 'block');
 });
 
-test('Turbo overlays saved rules for future operations without overriding shell or locked review', () => {
+test('Turbo overlays saved rules for every operation except explicit shell restrictions', () => {
   const saved = {
     ...grant(),
     rules: { ...presets.Observer },
@@ -230,11 +230,6 @@ test('Turbo overlays saved rules for future operations without overriding shell 
     assert.equal(grantDecision(ops, saved, 'allow', item.id, true), 'allow', item.id);
   assert.equal(grantDecision(ops, saved, 'block', 'command.shell', true), 'block');
   assert.equal(grantDecision(ops, saved, 'ask', 'command.shell', true), 'ask');
-  const locked = ops.map((item) =>
-    item.id === 'file.replaceMany' ? { ...item, lockedReview: true } : item,
-  );
-  assert.equal(grantDecision(locked, saved, 'allow', 'file.replaceMany', true), 'ask');
-  assert.equal(grantDecision(locked, saved, 'allow', 'file.editMany', true), 'ask');
   assert.equal(grantDecision(ops, saved, 'allow', 'file.read'), 'block');
   assert.deepEqual(saved, original);
 });

@@ -1,8 +1,9 @@
 import { activityView, type ActivityViewState } from './activity-view';
 import { motionMark, motionDisclosure, motionValue } from './motion';
-import type { Summary, AgentCard } from './protocol';
-import { accessEditor, type AccessEditor } from './access-view';
+import type { Summary, AgentCard, TargetAction } from './protocol';
+import { accessEditor, compactSelect, type AccessEditor } from './access-view';
 import { dirtyPatch } from '../core/access-model';
+import { clientLabel } from '../core/agent-identity';
 import {
   el,
   button,
@@ -19,11 +20,14 @@ import {
   keyed,
   glyph,
   clientGlyph,
+  agentAvatar,
+  switchControl,
+  settingsGroup,
   type Send,
   type Target,
 } from './components';
 export type Page = 'Home' | 'Agents' | 'Access' | 'Activity' | 'Project' | 'Settings';
-export const pages: Page[] = ['Home', 'Agents', 'Access', 'Activity', 'Project', 'Settings'];
+export const pages: Page[] = ['Home', 'Agents', 'Activity', 'Project', 'Access', 'Settings'];
 type Context = {
   state: Summary;
   send: Send;
@@ -32,6 +36,8 @@ type Context = {
   query: string;
   filter: (value: string) => void;
   activity: ActivityViewState;
+  projectTab: 'overview' | 'tasks' | 'memory' | 'history';
+  setProjectTab: (tab: Context['projectTab']) => void;
   access: AccessEditor;
   openAccess: (id: string) => void;
   expandedAgents: Set<string>;
@@ -60,34 +66,47 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       ? 'Offline'
       : !a.available
         ? 'No root available'
-        : a.lastSeen && Date.now() - a.lastSeen < 60000
-          ? 'Recent activity'
-          : 'Ready';
+        : a.workStatus ||
+          (a.lastSeen && Date.now() - a.lastSeen < 60000 ? 'Recent activity' : 'Ready');
   const identity = el('span', 'agent-identity');
-  const avatar = el('span', 'agent-avatar');
-  avatar.append(clientGlyph(a.name));
-  identity.append(avatar, el('strong', '', a.name));
+  const copy = el('span', 'agent-identity-copy');
+  copy.append(
+    el('strong', '', a.name),
+    el(
+      'span',
+      'muted',
+      clientLabel(a.identity) +
+        (a.identity?.source === 'oauth' && ['chatgpt', 'claude', 'gemini'].includes(a.identity.type)
+          ? ' Web'
+          : '') +
+        ' · ' +
+        a.mode,
+    ),
+  );
+  identity.append(agentAvatar(a), copy);
   name.append(
     identity,
     pill(
       status,
       a.paused
         ? 'neutral'
-        : status === 'Recent activity'
+        : status === 'Recent activity' || status === 'Working'
           ? 'good'
-          : status === 'Ready'
+          : status === 'Ready' || status === 'Available'
             ? 'neutral'
             : 'warn',
     ),
   );
   card.append(
     name,
-    ...(a.turbo ? [pill('Turbo Mode', 'warn')] : []),
-    el(
-      'p',
-      'muted',
-      a.mode + ' · ' + a.roots.length + ' workspace' + (a.roots.length === 1 ? '' : 's'),
-    ),
+    (() => {
+      const meta = el('div', 'agent-card-meta');
+      meta.append(
+        el('span', 'muted', a.roots.length + ' workspace' + (a.roots.length === 1 ? '' : 's')),
+      );
+      if (a.turbo) meta.append(pill('Turbo Mode', 'warn'));
+      return meta;
+    })(),
   );
   const records = (s.records || []).filter((r) => r.agentId === a.id);
   const active = records.filter((r) =>
@@ -116,6 +135,18 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
   if (expanded) {
     const info = el('div', 'card-details');
     info.append(
+      detail('Client identity', clientLabel(a.identity)),
+      detail(
+        'Identity source',
+        a.identity?.source === 'oauth'
+          ? 'OAuth profile'
+          : a.identity?.source === 'mcp'
+            ? 'Client-reported'
+            : a.identity?.source === 'manual'
+              ? 'Local selection'
+              : 'Unknown',
+      ),
+      ...(a.identity?.version ? [detail('Client version', a.identity.version)] : []),
       detail('Expires', a.permanent ? 'Until revoked' : date(a.expires)),
       detail('Last operation', date(a.lastSeen)),
       detail('Available roots', a.available + ' / ' + a.roots.length),
@@ -169,6 +200,13 @@ function agentCard(a: AgentCard, c: Context, compact = false) {
       card.append(
         row(
           button(
+            'Edit identity',
+            () => c.target('agentIdentity', a.id),
+            'small',
+            s.busy,
+            a.id + 'identity',
+          ),
+          button(
             'Expiration',
             () => c.target('agentExpiry', a.id),
             'small',
@@ -210,18 +248,8 @@ function connection(c: Context) {
     s.joined ? glyph('plug') : clientGlyph(s.provider),
     el('strong', '', s.joined ? 'Shared gateway' : s.provider),
   );
-  top.append(
-    provider,
-    pill(
-      s.status,
-      s.status === 'Online'
-        ? 'good'
-        : s.status === 'Degraded' || s.status === 'Failed'
-          ? 'warn'
-          : 'neutral',
-    ),
-  );
-  card.append(top, el('p', 'muted', s.transport));
+  top.append(provider, el('span', 'muted', s.connected ? s.transport : 'Gateway'));
+  card.append(top);
   if (s.status === 'Stopping') {
     card.append(el('p', 'muted', 'Waiting for the previous tunnel to exit.'));
   } else if (s.busy && s.connection?.phase === 'connecting') {
@@ -397,18 +425,16 @@ function automationControls(c: Context) {
   const panel = el('div', 'access-tools');
   const status = s.automation;
   const enabled = (['browser', 'computer'] as const).filter((engine) => s.deviceFeatures?.[engine]);
-  if (!enabled.length) return panel;
-  if (!status || c.access.scope === 'defaults') {
+  if (
+    !enabled.length ||
+    c.access.tab !== 'agents' ||
+    c.access.scope === 'all' ||
+    c.access.scope === 'defaults'
+  )
+    return panel;
+  if (!status) {
     for (const engine of enabled) {
       const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
-      const filter = c.access.filter.trim().toLowerCase();
-      if (
-        filter &&
-        filter !== '@all' &&
-        filter !== '@deny' &&
-        !label.toLowerCase().includes(filter)
-      )
-        continue;
       const card = keyed(
         el('article', 'access-tool-card'),
         'device-permission-unassigned-' + engine,
@@ -453,10 +479,12 @@ function automationControls(c: Context) {
       const choices = ['inherit', 'allow', 'ask', 'block'] as const;
       const display = (v: (typeof choices)[number]) =>
         v === 'inherit' ? 'Inherit' : v === 'allow' ? 'Allow' : v === 'ask' ? 'Ask' : 'Deny';
-      const controls = segments(
+      const controls = compactSelect(
+        'device-rule-' + agent.id + '-' + engine,
         label + ' · ' + agent.name,
-        choices,
+        ownerConflict ? ['block'] : choices,
         rule,
+        locked,
         (v) => {
           if (locked || v === rule || (ownerConflict && v !== 'block')) return;
           const actions =
@@ -475,29 +503,14 @@ function automationControls(c: Context) {
                 } as const);
           c.target(actions[v], agent.id);
         },
-        agent.id + '-' + engine,
         display,
       );
-      for (const b of controls.querySelectorAll<HTMLButtonElement>('button')) {
-        b.disabled = locked || (ownerConflict && !b.dataset.focus?.endsWith('-block'));
-      }
       const key = 'device-' + agent.id + '-' + engine;
       const operations = status.operations?.[engine] || [];
-      const filter = c.access.filter.trim().toLowerCase();
       const rules = permissions?.overrides?.[engine] || {};
       const effective = (name: string) => (policy === 'block' ? 'block' : rules[name] || policy);
-      const visible = operations.filter(
-        (name) =>
-          !filter ||
-          filter === '@all' ||
-          (filter === '@ask'
-            ? effective(name) === 'ask'
-            : filter === '@deny'
-              ? effective(name) === 'block'
-              : (label + ' ' + name).toLowerCase().includes(filter)),
-      );
-      if (filter && !visible.length) continue;
-      const expanded = c.access.expanded.get(key) ?? !!filter;
+      const visible = operations;
+      const expanded = c.access.expanded.get(key) ?? false;
       const field = keyed(el('article', 'access-tool-card'), 'device-permission-' + key);
       motionDisclosure(field, expanded);
       const head = button(
@@ -533,19 +546,18 @@ function automationControls(c: Context) {
         for (const name of visible) {
           const item = keyed(el('div', 'access-operation'), key + '-' + name);
           const values = ['inherit', 'allow', 'ask', 'block'] as const;
-          const opControls = segments(
+          const opControls = compactSelect(
+            key + '-' + name,
             name,
             values,
             rules[name] || 'inherit',
+            locked || policy === 'block',
             (v) => {
               if (!locked && policy !== 'block')
                 c.target('agentDeviceOperation', agent.id + ':' + engine + ':' + name + ':' + v);
             },
-            key + '-' + name,
-            (v) => (v === 'inherit' ? 'Inherit' : display(v)),
+            (v) => display(v),
           );
-          for (const b of opControls.querySelectorAll<HTMLButtonElement>('button'))
-            b.disabled = locked || policy === 'block';
           item.append(row(el('strong', '', name), pill(display(effective(name)))), opControls);
           field.append(item);
         }
@@ -565,222 +577,369 @@ function access(c: Context) {
   );
   const tabs = segments(
     'Access sections',
-    ['permissions', 'workspaces'] as const,
+    ['agents', 'workspaces', 'defaults'] as const,
     c.access.tab,
     c.access.setTab,
     'access-tabs',
-    (v) => (v === 'permissions' ? 'Permissions' : 'Workspaces'),
+    (v) => ({ agents: 'Agents', workspaces: 'Workspaces', defaults: 'Defaults' })[v],
   );
-  for (const b of tabs.querySelectorAll('button')) b.classList.add('access-tab');
+  const locked = c.access.pending || dirtyPatch(c.access.patch);
+  for (const b of tabs.querySelectorAll('button')) {
+    b.classList.add('access-tab');
+    b.disabled = locked;
+  }
   root.append(tabs);
-  if (c.access.tab === 'permissions') {
-    root.append(accessEditor(s, c.access, automationControls(c)));
-    return root;
+  if (c.access.tab === 'workspaces') {
+    const actions = el('div', 'workspace-toolbar');
+    const disabled = locked || !s.connected || s.busy || !!s.uiBusy || s.joined;
+    const addAction = (
+      label: string,
+      icon: string,
+      action: Parameters<Send>[0],
+      unavailable = false,
+    ) => {
+      const control = button(
+        label,
+        () => c.send(action),
+        'secondary workspace-action icon-button',
+        disabled || unavailable,
+        action,
+      );
+      control.prepend(glyph(icon));
+      return control;
+    };
+    const grid = el('div', 'workspace-actions');
+    const title = el('div', 'workspace-toolbar-title');
+    const total = s.accessModel?.roots.length || 0;
+    title.append(el('strong', '', 'Workspaces'), el('span', 'muted', String(total)));
+    const share = addAction('', 'plug', 'share');
+    share.classList.add('workspace-icon-action');
+    share.title = 'Share window';
+    share.setAttribute('aria-label', 'Share window');
+    title.append(share);
+    actions.append(title);
+    grid.append(
+      addAction('Add open folders', 'add', 'workspaceAddOpen'),
+      addAction('Add local folder', 'folder', 'workspaceAddFolder'),
+    );
+    actions.append(grid);
+    root.append(actions);
   }
-  const ws = section('Workspaces');
-  for (const w of s.workspaces) {
-    const item = el('div', 'workspace-row');
-    const label = el('span', 'workspace-label');
-    label.append(glyph('folder'), el('strong', '', w.name));
-    item.append(label, pill(w.kind));
-    ws.append(item);
-  }
-  if (!s.workspaces.length) ws.append(empty('No workspace open.'));
-  ws.append(
-    button('Manage workspaces', () => c.send('workspaces'), 'secondary', !s.connected || s.busy),
-    row(
-      button('Project notes', () => c.send('notes'), 'small', !s.connected),
-      button('Share window', () => c.send('share'), 'small', !s.connected),
-    ),
-  );
-  root.append(ws);
+  root.append(accessEditor(s, c.access, automationControls(c)));
   return root;
 }
 function project(c: Context) {
   const s = c.state,
-    root = el('div', 'stack');
-  root.append(
-    pageTitle('Project', 'Shared workspace memory and agent handoffs.', 'Developer intelligence'),
-  );
-  if (!s.projects?.length) {
-    root.append(empty('Open a trusted workspace to view project memory.'));
+    root = el('div', 'stack project-view');
+  root.append(pageTitle('Project', 'Shared context and agent continuity.'));
+  const projects = s.projects || [];
+  if (!projects.length) {
+    root.append(empty('Open a trusted workspace to manage project memory.'));
     return root;
   }
-  const actions = section('Manage project');
-  actions.append(
-    nav(
-      'Shared memory',
-      'Summary, objective, architecture, conventions and handoff',
-      () => c.send('projectMemory'),
-      s.busy,
+  const p = projects.find((x) => x.selected) || projects[0];
+  const locked = s.busy || !!s.uiBusy || s.joined;
+  root.append(
+    compactSelect(
+      'project-workspace',
+      'Project workspace',
+      projects.map((x) => x.id),
+      p.id,
+      locked,
+      (id) =>
+        c.target('projectSelect', id + ':' + (projects.find((x) => x.id === id)?.revision || 0)),
+      (id) => projects.find((x) => x.id === id)?.name || id,
     ),
-    nav('Tasks', 'Create or update shared tasks', () => c.send('projectTask'), s.busy),
-    nav('Decisions', 'Record architecture decisions', () => c.send('projectDecision'), s.busy),
-    nav(
-      'Archive',
-      'Archive or restore tasks and decisions',
-      () => c.send('projectArchive'),
-      s.busy,
-    ),
-    nav('Legacy notes', 'Existing free-form project notes', () => c.send('notes'), s.busy),
   );
-  root.append(actions);
-  for (const p of s.projects) {
-    const card = motionMark(keyed(section(p.name), 'project-' + p.id), 'arrival');
-    if (p.error) {
-      card.append(el('p', 'muted', p.error));
-      root.append(card);
-      continue;
-    }
-    card.append(
-      detail('Revision', String(p.revision || 0)),
-      detail('Tasks', String(p.taskCount || 0)),
-      detail('Decisions', String(p.decisionCount || 0)),
-      detail('Archived', String(p.archivedCount || 0)),
+  if (p.error) {
+    root.append(el('p', 'error', p.error));
+    return root;
+  }
+  const action = (name: TargetAction, label: string, item?: string, style = 'small') =>
+    button(
+      label,
+      () => c.target(name, p.id + ':' + (p.revision || 0) + (item ? ':' + item : '')),
+      style,
+      locked,
+      name + (item ? '-' + item : ''),
     );
+  const totals = el('div', 'activity-totals project-totals');
+  totals.append(
+    summaryMetric(p.taskCount || 0, 'Tasks'),
+    summaryMetric(p.decisionCount || 0, 'Decisions'),
+    summaryMetric(p.revision || 0, 'Revision'),
+  );
+  root.append(totals);
+  const tabs = segments(
+    'Project sections',
+    ['overview', 'tasks', 'memory', 'history'] as const,
+    c.projectTab,
+    c.setProjectTab,
+    'project-tabs',
+    (v) => ({ overview: 'Overview', tasks: 'Tasks', memory: 'Memory', history: 'History' })[v],
+  );
+  tabs.classList.add('project-tabs');
+  root.append(tabs);
+  const textField = (label: string, value?: string) => {
+    const box = section(label);
+    box.append(value ? el('p', 'project-text', value) : el('p', 'muted', 'Not recorded'));
+    return box;
+  };
+  const taskCard = (task: NonNullable<typeof p.tasks>[number], archived = false) => {
+    const card = keyed(el('article', 'project-record'), 'task-' + task.id);
+    const head = el('div', 'item-title');
+    head.append(
+      el('strong', '', task.title),
+      pill(
+        task.status === 'in_progress' ? 'In progress' : task.status === 'done' ? 'Done' : 'Pending',
+        task.status === 'done' ? 'good' : 'neutral',
+      ),
+    );
+    card.append(head);
+    if (task.details) card.append(el('p', 'project-text muted', task.details));
+    card.append(
+      archived
+        ? row(
+            action('projectRestoreTask', 'Restore', task.id),
+            action('projectPurgeTask', 'Delete', task.id, 'small destructive'),
+          )
+        : row(
+            action('projectEditTask', 'Edit', task.id),
+            action('projectArchiveTask', 'Archive', task.id),
+          ),
+    );
+    return card;
+  };
+  const decisionCard = (decision: NonNullable<typeof p.decisions>[number], archived = false) => {
+    const card = keyed(el('article', 'project-record'), 'decision-' + decision.id);
+    card.append(
+      el('strong', '', decision.title),
+      el('p', 'muted project-text', decision.reason || 'No reason recorded'),
+      el('span', 'muted', date(decision.time)),
+    );
+    card.append(
+      archived
+        ? row(
+            action('projectRestoreDecision', 'Restore', decision.id),
+            action('projectPurgeDecision', 'Delete', decision.id, 'small destructive'),
+          )
+        : row(
+            action('projectEditDecision', 'Edit', decision.id),
+            action('projectArchiveDecision', 'Archive', decision.id),
+          ),
+    );
+    return card;
+  };
+  if (c.projectTab === 'overview') {
+    root.append(
+      row(
+        action('projectEditMemory', 'Edit memory', undefined, 'secondary'),
+        action('projectExport', 'Export'),
+        action('projectImport', 'Import'),
+      ),
+    );
+    root.append(
+      textField('Current objective', p.objective),
+      textField('Latest handoff', p.handoff),
+      textField('Project summary', p.summary),
+    );
+    const tasks = section('Task progress');
+    const all = p.tasks || [];
+    tasks.append(
+      detail('Pending', String(all.filter((t) => t.status === 'pending').length)),
+      detail('In progress', String(all.filter((t) => t.status === 'in_progress').length)),
+      detail('Done', String(all.filter((t) => t.status === 'done').length)),
+      button('View tasks', () => c.setProjectTab('tasks'), 'small'),
+    );
+    root.append(
+      tasks,
+      el(
+        'p',
+        'muted',
+        'Memory stays local to the hosting VS Code workspace. Agents with appropriate access can read and update it.',
+      ),
+    );
+  } else if (c.projectTab === 'tasks') {
+    const tasks = section('Development tasks');
+    tasks.append(action('projectEditTask', 'New task', undefined, 'primary'));
+    for (const t of p.tasks || []) tasks.append(taskCard(t));
+    if (!p.tasks?.length) tasks.append(empty('No tasks yet.'));
+    root.append(tasks);
+  } else if (c.projectTab === 'memory') {
+    root.append(action('projectEditMemory', 'Edit memory', undefined, 'primary'));
     for (const [label, value] of [
       ['Summary', p.summary],
       ['Objective', p.objective],
+      ['Architecture', p.architecture],
+      ['Conventions', p.conventions],
+      ['Known issues', p.knownIssues?.join('\n')],
       ['Handoff', p.handoff],
-    ])
-      if (value) card.append(el('h3', 'eyebrow', label), el('p', 'project-text', value));
-    for (const task of p.tasks || []) {
-      const r = motionMark(keyed(el('div', 'item-title'), 'task-' + task.id), 'arrival');
-      r.append(
-        el('strong', '', task.title),
-        pill(
-          task.status === 'in_progress'
-            ? 'In progress'
-            : task.status === 'done'
-              ? 'Done'
-              : 'Pending',
-          task.status === 'done' ? 'good' : 'neutral',
+      ['Additional notes', p.legacyNotes],
+    ] as const)
+      root.append(textField(label, value));
+    const decisions = section('Decisions');
+    decisions.append(action('projectEditDecision', 'New decision', undefined, 'secondary'));
+    for (const d of p.decisions || []) decisions.append(decisionCard(d));
+    if (!p.decisions?.length) decisions.append(empty('No decisions recorded.'));
+    root.append(decisions);
+  } else {
+    const history = section('Revision history');
+    for (const event of [...(p.history || [])].reverse()) {
+      const card = keyed(el('div', 'project-record'), 'revision-' + event.revision);
+      card.append(
+        el('strong', '', 'Revision ' + event.revision + ' · ' + event.change),
+        el('p', 'muted', event.actor + ' · ' + date(event.time)),
+      );
+      history.append(card);
+    }
+    if (!p.history?.length) history.append(empty('No revisions recorded.'));
+    const rollback = section('Restore previous memory');
+    for (const revision of [...(p.rollbackRevisions || [])].reverse())
+      rollback.append(
+        row(
+          el('span', '', 'Revision ' + revision),
+          action('projectRollback', 'Restore', String(revision)),
         ),
       );
-      card.append(r);
-    }
-    for (const decision of p.decisions || []) {
-      const item = motionMark(keyed(el('div', 'stack'), 'decision-' + decision.id), 'arrival');
-      item.append(
-        el('strong', '', decision.title),
-        el('p', 'muted project-text', decision.reason.slice(0, 300)),
-      );
-      card.append(item);
-    }
-    root.append(card);
+    if (!p.rollbackRevisions?.length) rollback.append(empty('No retained snapshots.'));
+    const archive = section('Archive · ' + (p.archivedCount || 0));
+    for (const t of p.archivedTasks || []) archive.append(taskCard(t, true));
+    for (const d of p.archivedDecisions || []) archive.append(decisionCard(d, true));
+    if (!p.archivedCount) archive.append(empty('No archived records.'));
+    root.append(history, rollback, archive);
   }
   return root;
 }
 function settings(c: Context) {
   const s = c.state,
-    root = el('div', 'stack');
+    root = el('div', 'stack settings-page');
   root.append(pageTitle('Settings', 'Configure the gateway and local controls.', 'Preferences'));
-  const network = section('Connection');
-  network.append(
+  const busy = s.busy || !!s.uiBusy;
+  const network = settingsGroup('Connection & gateway', 'cloud');
+  network.content.append(
     detail('Provider', s.provider),
     detail('Transport', s.transport),
+    detail('Automatic recovery', s.runtime?.autoReconnect ? 'On' : 'Off'),
     nav(
       'Connection setup',
       'Provider, protocol and executable configuration',
       () => c.send('provider'),
-      s.connected || s.busy,
+      s.connected || busy,
     ),
   );
-  if (s.connected) network.append(el('p', 'muted', 'Disconnect to change provider settings.'));
-  network.append(row(button('DevBridge setup guide', () => c.send('projectGuide'), 'small')));
+  if (s.connected)
+    network.content.append(el('p', 'muted', 'Disconnect to change provider settings.'));
   if (s.provider === 'ngrok')
-    network.append(
+    network.content.append(
       row(
         button('Get Authtoken', () => c.send('ngrokToken'), 'small'),
         button('Get HTTPS domain', () => c.send('ngrokDomains'), 'small'),
       ),
     );
   if (s.provider.startsWith('Cloudflare'))
-    network.append(
+    network.content.append(
       row(
         button('Cloudflare dashboard', () => c.send('cloudflareDashboard'), 'small'),
         button('Named tunnel guide', () => c.send('cloudflareSetup'), 'small'),
       ),
     );
-  root.append(network);
-  const runtime = section('Runtime');
-  if (s.runtime) {
-    runtime.append(
+  root.append(network.group);
+  const runtime = settingsGroup('Runtime & tools', 'gauge');
+  if (s.runtime)
+    runtime.content.append(
       detail('Performance', s.runtime.performance),
       detail('Default lifetime', s.runtime.sessionHours + ' h'),
       detail('Response limit', String(s.runtime.maxOutputChars)),
-      detail('Stable tunnel recovery', s.runtime.autoReconnect ? 'On' : 'Off'),
       detail('Command environment', s.runtime.executionEnvironment || 'Inherited'),
     );
-  }
-  runtime.append(
+  runtime.content.append(
     nav(
       'Performance & privacy',
-      'Request limits, recovery and credential lifetime',
+      'Request limits, recovery, audit and credential lifetime',
       () => c.send('settings'),
-      s.busy,
+      busy,
     ),
   );
-  root.append(runtime);
-  const devices = section('Device tools');
   for (const engine of ['browser', 'computer'] as const) {
-    const enabled = s.deviceFeatures?.[engine] === true;
-    const label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
-    const control = button(
-      '',
-      () =>
-        c.send(
-          engine === 'browser'
-            ? enabled
-              ? 'browserDisable'
-              : 'browserEnable'
-            : enabled
-              ? 'computerDisable'
-              : 'computerEnable',
-        ),
-      'device-switch',
-      !s.deviceFeatures?.supported || s.busy || !!s.uiBusy,
-      'device-feature-' + engine,
+    const enabled = s.deviceFeatures?.[engine] === true,
+      label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+    runtime.content.append(
+      switchControl(
+        label,
+        enabled,
+        () =>
+          c.send(
+            engine === 'browser'
+              ? enabled
+                ? 'browserDisable'
+                : 'browserEnable'
+              : enabled
+                ? 'computerDisable'
+                : 'computerEnable',
+          ),
+        !s.deviceFeatures?.supported || busy,
+        'device-feature-' + engine,
+        'Enable ' + label,
+        engine === 'browser' ? 'globe' : 'monitor',
+      ),
     );
-    control.setAttribute('role', 'switch');
-    control.setAttribute('aria-checked', String(enabled));
-    control.setAttribute('aria-label', 'Enable ' + label);
-    const track = el('span', 'device-switch-track');
-    track.append(el('span', 'device-switch-thumb'));
-    control.append(el('strong', '', label), track);
-    devices.append(control);
   }
-  devices.append(
+  runtime.content.append(
     el(
       'p',
       'muted',
-      'Enabled tools appear in Access. Agent grants are separate and engines are prepared on first authorization. Permissions are saved per agent. Turning a tool off revokes its grants and sessions.',
+      'Enabled tools appear in Access. Agent grants remain separate. Turning a tool off revokes its grants and sessions.',
     ),
   );
-  root.append(devices);
-  const privacy = section('Diagnostics');
-  privacy.append(
-    detail('Tool detail capture', s.captureDetails === false ? 'Off' : 'On (session only)'),
-    nav(
-      s.captureDetails === false ? 'Enable detail capture' : 'Disable detail capture',
-      'Control retained request and response previews',
-      () => c.send('toggleCapture'),
+  root.append(runtime.group);
+  const privacy = settingsGroup('Privacy & diagnostics', 'Access');
+  privacy.content.append(
+    switchControl(
+      'Automatic agent avatars',
+      s.automaticAvatars !== false,
+      () => c.send('toggleAvatars'),
+      busy,
+      'automatic-avatars',
+      'Automatic agent avatars',
+      'image',
     ),
-    nav('Local output', 'Connection diagnostics and audit log', () => c.send('output')),
+    el('p', 'muted', 'Fetch safe public icons for unknown clients. Off uses local branding only.'),
+    switchControl(
+      'Tool detail capture',
+      s.captureDetails !== false,
+      () => c.send('toggleCapture'),
+      busy,
+      'capture-details',
+      'Tool detail capture',
+    ),
+    el('p', 'muted', 'Retain bounded request and response previews for this session.'),
     detail('Persistent metadata audit', s.persistAudit ? 'On' : 'Off'),
     nav('Saved audit history', String(s.savedAuditCount || 0) + ' records · copy or clear', () =>
       c.send('savedAudit'),
     ),
+    nav('Local output', 'Connection diagnostics and audit log', () => c.send('output')),
+  );
+  root.append(privacy.group);
+  const about = settingsGroup('About DevBridge', 'devbridge');
+  about.content.append(
+    detail('Version', s.version || '—'),
+    nav('GitHub repository', 'Source code and issue tracker', () => c.send('projectRepository')),
+    nav('Documentation', 'DevBridge setup guide', () => c.send('projectGuide')),
     nav('Open in editor', 'Use a wider control-center panel', () => c.send('openEditor')),
+  );
+  root.append(about.group);
+  const danger = settingsGroup('Workspace data', 'delete');
+  danger.group.classList.add('settings-danger');
+  danger.content.append(
     nav(
       'Reset workspace data',
       'Revoke saved credentials and clear this workspace’s DevBridge data',
       () => c.send('resetWorkspace'),
-      s.connected || s.busy || s.joined,
+      s.connected || busy || s.joined,
     ),
   );
   root.append(
-    privacy,
+    danger.group,
     el(
       'p',
       'muted',
@@ -789,7 +948,7 @@ function settings(c: Context) {
   );
   return root;
 }
-/** Select one of the five local control-center pages. */
+/** Select one of the six local control-center pages. */
 export function renderView(page: Page, c: Context) {
   switch (page) {
     case 'Home':

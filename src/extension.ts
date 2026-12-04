@@ -36,6 +36,13 @@ import {
   redact,
 } from './policy';
 import { Workspace } from './workspace';
+import { WorkspaceAdditions } from './core/workspace-additions';
+import {
+  describeWorkspaceRoot,
+  parseWorkspaceRoots,
+  reopenWorkspaceRoot,
+  type SavedWorkspaceRoot,
+} from './core/workspace-roots';
 import { Jobs } from './jobs';
 import { Registry, Host } from './registry';
 import {
@@ -64,7 +71,17 @@ import { Sidebar } from './ui/sidebar';
 import { Action, TargetAction, Field, Summary } from './ui/protocol';
 import { ConnectionState, gatewayStatus } from './core/connection-state';
 import { ActivityManager } from './core/activity';
-import { ProjectMemory } from './core/project-memory';
+import { AvatarCache, pngData } from './core/avatar-cache';
+import {
+  clientKinds,
+  clientNames,
+  manualIdentity,
+  oauthIdentity,
+  mergeClientInfo,
+  parseIdentity,
+} from './core/agent-identity';
+import { createNotice, visibleNotice, type Notice, type NoticeTone } from './core/notifications';
+import { ProjectMemory, migrateProject } from './core/project-memory';
 import { executionEnvironment, type EnvironmentMode } from './core/environment';
 import { SavedAudit } from './core/saved-audit';
 import { ApprovalManager, formatApprovalDetail, type ApprovalDecision } from './core/approvals';
@@ -123,9 +140,101 @@ const labels: Record<Group, string> = {
 
 class Controller {
   readonly sidebar: Sidebar;
-  private notice = '';
+  private notification?: Notice;
+  private set notice(message: string) {
+    this.notification = message ? createNotice('success', message, undefined, 6500) : undefined;
+  }
+  private notify(tone: NoticeTone, title: string, message?: string, durationMs?: number) {
+    this.notification = createNotice(tone, title, message, durationMs);
+  }
   private error = '';
   private recovery: Summary['recovery'];
+  private customAvatar(id: string) {
+    const raw = this.context.workspaceState.get<Record<string, string>>('customAgentAvatars', {});
+    const data = raw?.[id];
+    return typeof data === 'string' &&
+      data.length <= 44022 &&
+      data.startsWith('data:image/png;base64,') &&
+      pngData(Buffer.from(data.slice(22), 'base64')) === data
+      ? data
+      : undefined;
+  }
+  private async importAgentAvatar(agent: Agent) {
+    const files = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      filters: { 'PNG avatar': ['png'] },
+    });
+    const uri = files?.[0];
+    if (
+      !uri ||
+      uri.scheme !== 'file' ||
+      !this.agents.includes(agent) ||
+      agent.expires <= Date.now() ||
+      !vscode.workspace.isTrusted
+    )
+      return false;
+    const handle = await fs.open(uri.fsPath, 'r');
+    let data: string | undefined;
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > 32768)
+        throw Error('Choose a PNG image of at most 32 KB and 512×512 pixels.');
+      const buf = Buffer.alloc(32769);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+      data = pngData(buf.subarray(0, bytesRead));
+    } finally {
+      await handle.close();
+    }
+    if (!data) throw Error('Unsupported PNG image. Choose a small PNG without embedded metadata.');
+    if (!this.agents.includes(agent) || agent.expires <= Date.now() || !vscode.workspace.isTrusted)
+      return false;
+    const raw = this.context.workspaceState.get<Record<string, string>>('customAgentAvatars', {});
+    const avatars = Object.fromEntries(
+      this.agents
+        .filter((a) => a.id !== agent.id)
+        .map((a) => [a.id, raw?.[a.id]])
+        .filter(([, v]) => typeof v === 'string'),
+    );
+    await this.context.workspaceState.update('customAgentAvatars', {
+      ...avatars,
+      [agent.id]: data,
+    });
+    return true;
+  }
+  private avatarCache?: AvatarCache;
+  private avatarAttempts = new WeakMap<Agent, number>();
+  private avatarsEnabled() {
+    return (
+      vscode.workspace.isTrusted &&
+      !vscode.env.remoteName &&
+      vscode.workspace.getConfiguration('devbridge').inspect<boolean>('automaticAgentAvatars')
+        ?.globalValue !== false
+    );
+  }
+  private getAvatarCache() {
+    return (this.avatarCache ||= new AvatarCache(
+      this.context.globalState.get('agentAvatarCache'),
+      (entries) => this.context.globalState.update('agentAvatarCache', entries),
+    ));
+  }
+  private resolveAgentAvatar(agent: Agent) {
+    const active = () =>
+      this.avatarsEnabled() &&
+      this.agents.includes(agent) &&
+      !agent.paused &&
+      agent.expires > Date.now();
+    if (!active()) return;
+    const last = this.avatarAttempts.get(agent);
+    if (last !== undefined && Date.now() - last < 600000) return;
+    this.avatarAttempts.set(agent, Date.now());
+    const before = JSON.stringify(agent.identity);
+    void this.getAvatarCache()
+      .resolve(agent.identity, () => active() && before === JSON.stringify(agent.identity))
+      .then((data) => {
+        if (data && active() && before === JSON.stringify(agent.identity)) this.render();
+      })
+      .catch(() => {});
+  }
   private gateway?: Gateway;
   private automation?: AutomationManager;
   private automationSetup?: { engine: 'browser' | 'computer'; agentId: string };
@@ -134,6 +243,14 @@ class Controller {
   private oauthVault?: OAuthVault;
   private oauthStorageFailed = false;
   private router?: WorkspaceRouter;
+  private editorFolderRoots = new Map<string, string>();
+  private localRoots = new Map<string, SavedWorkspaceRoot>();
+  private rootSaveTail: Promise<void> = Promise.resolve();
+  private workspaceConsent?: AbortController;
+  private workspacePromptScheduled = false;
+  private workspaceAdditions = new WorkspaceAdditions<vscode.WorkspaceFolder>((folder) =>
+    folder.uri.toString(),
+  );
   private approvalLock = new Locks();
   private connection = new ConnectionState();
   private activityManager = new ActivityManager(() => {
@@ -165,6 +282,7 @@ class Controller {
       );
     },
     (job) => {
+      this.router?.collaborationSettled();
       this.sidebar?.activity();
       this.updateStatusBar();
       if (
@@ -209,9 +327,24 @@ class Controller {
     if (!store) {
       const key = 'projectMemory:' + id;
       store = new ProjectMemory(
-        () => this.context.workspaceState.get(key),
+        () =>
+          migrateProject(
+            this.context.workspaceState.get(key),
+            this.context.workspaceState.get<string>('projectNotes:' + id, ''),
+          ),
         async (value) => {
           await this.context.workspaceState.update(key, value);
+          const legacyKey = 'projectNotes:' + id;
+          if (this.context.workspaceState.get(legacyKey) !== undefined) {
+            try {
+              await this.context.workspaceState.update(legacyKey, undefined);
+            } catch {
+              this.log.appendLine(
+                'Legacy project notes migration cleanup failed; structured memory remains authoritative.',
+              );
+            }
+          }
+          this.sidebar?.activity();
         },
       );
       this.projectStores.set(id, store);
@@ -300,6 +433,9 @@ class Controller {
       (kind, id) =>
         kind === 'trace' ? this.activityManager.detail(Number(id)) : this.jobs.localLog(String(id)),
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
+      () => {
+        if (this.router) this.promptPendingWorkspaces(this.router);
+      },
     );
     this.quickActionsBar.name = 'DevBridge Quick Actions';
     this.quickActionsBar.text = '$(ellipsis)';
@@ -450,6 +586,85 @@ class Controller {
     delete map[id];
     void this.context.workspaceState.update('rootGenerations', map);
   }
+  private openEditorPaths() {
+    return (vscode.workspace.workspaceFolders || [])
+      .filter((f) => f.uri.scheme === 'file')
+      .map((f) => f.uri.fsPath);
+  }
+  /** Persist local registrations separately from credentials; peer windows must rejoin explicitly. */
+  private saveWorkspaceRoots(updateConsent: boolean) {
+    const roots = [...this.localRoots.values()];
+    const open = this.openEditorPaths();
+    const config = this.remoteConsentConfiguration();
+    const work = this.rootSaveTail.then(async () => {
+      const state = this.context.workspaceState;
+      const previous = parseWorkspaceRoots(state.get('savedWorkspaceRoots'));
+      const oldKey = previous?.length
+        ? remoteConsentKey(
+            config,
+            previous.map((r) => r.id),
+          )
+        : undefined;
+      const newKey = roots.length
+        ? remoteConsentKey(
+            config,
+            roots.map((r) => r.id),
+          )
+        : undefined;
+      const remembered =
+        updateConsent && oldKey && hasRemoteConsent(state.get('remoteAccessConsent'), oldKey);
+      const startup =
+        updateConsent && oldKey && hasRemoteConsent(state.get('startupConsent'), oldKey);
+      await state.update('savedWorkspaceRoots', { version: 1, roots });
+      const sameConfig = () =>
+        JSON.stringify(config) === JSON.stringify(this.remoteConsentConfiguration());
+      if (remembered && sameConfig() && hasRemoteConsent(state.get('remoteAccessConsent'), oldKey!))
+        await state.update('remoteAccessConsent', newKey);
+      if (
+        startup &&
+        sameConfig() &&
+        hasRemoteConsent(state.get('startupConsent'), oldKey!) &&
+        (this.provider === 'Localhost' ||
+          (remembered && !!newKey && hasRemoteConsent(state.get('remoteAccessConsent'), newKey)))
+      ) {
+        await state.update(
+          'startupFolders',
+          roots.filter((r) => r.kind === 'editor').map((r) => r.path),
+        );
+        await state.update('startupOpenFolders', open);
+        await state.update('startupConsent', newKey);
+      }
+    });
+    this.rootSaveTail = work.catch(async () => {
+      await Promise.resolve(this.context.workspaceState.update('startupConsent', undefined)).catch(
+        () => {},
+      );
+      await Promise.resolve(
+        this.context.workspaceState.update('remoteAccessConsent', undefined),
+      ).catch(() => {});
+    });
+    return work;
+  }
+  private forgetSavedRoot(id: string) {
+    for (const agent of this.agents) {
+      if (!Object.hasOwn(agent.workspaces || {}, id)) continue;
+      delete agent.workspaces![id];
+      agent.deviceGrants = {};
+    }
+    this.rotateRootGeneration(id);
+  }
+  private refreshRecoveryRoots(router: WorkspaceRouter) {
+    if (!this.recoveryPlan) return;
+    if (router.all().some((r) => r.kind === 'peer')) {
+      this.recoveryPlan = undefined;
+      return;
+    }
+    this.recoveryPlan = {
+      ...this.recoveryPlan,
+      folders: [...this.localRoots.values()].filter((r) => r.kind === 'editor').map((r) => r.path),
+      roots: router.all().map((r) => r.id),
+    };
+  }
   /** Build a local sidebar summary without transmitting raw credentials. */
   private snapshot(): Summary {
     const roots = this.router?.all() || [];
@@ -468,6 +683,13 @@ class Controller {
       .map((a) => ({
         id: a.id,
         name: a.name,
+        identity: a.identity,
+        avatarData:
+          a.identity?.avatar === 'local'
+            ? this.customAvatar(a.id)
+            : this.avatarsEnabled()
+              ? this.getAvatarCache().get(a.identity)
+              : undefined,
         mode:
           a.authSource === 'direct' ? 'Direct URL' : a.authSource === 'oauth' ? 'OAuth' : 'Bearer',
         expires: a.expires,
@@ -477,34 +699,59 @@ class Controller {
         shellPermission: a.shellPermission,
         turboShell: a.turboShell === true,
         lastSeen: this.activityManager.lastSeen(a.id),
+        workStatus: this.router?.workStatus(a),
         roots: Object.keys(a.workspaces || {}).map(
           (id) => roots.find((r) => r.id === id)?.name || 'Saved workspace',
         ),
         available: roots.filter((r) => a.workspaces?.[r.id]?.generation === r.generation).length,
       }));
     return {
+      version: String(this.context.extension.packageJSON.version || ''),
+      automaticAvatars: config.inspect<boolean>('automaticAgentAvatars')?.globalValue !== false,
       presets: permissionPresets,
       setupComplete: this.context.workspaceState.get('setupComplete', false),
       savedAuditCount: this.savedAudit.list().length,
       persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
-      projects: (roots.length ? roots : this.offlineProjects).map((r) => {
+      projects: (vscode.workspace.isTrusted && !this.joined
+        ? this.router
+          ? roots
+          : this.offlineProjects
+        : []
+      ).map((r, index, all) => {
+        const selected = all.some((x) => x.id === this.projectViewRoot)
+          ? r.id === this.projectViewRoot
+          : index === 0;
         try {
           const s = this.projectMemory(r.id).read();
           return {
             id: r.id,
             name: r.name,
+            generation: r.generation,
+            selected,
             revision: s.revision,
-            summary: s.summary.slice(0, 1000),
-            objective: s.objective.slice(0, 1000),
-            handoff: s.handoff.slice(0, 1000),
-            tasks: s.tasks.slice(-20),
-            decisions: s.decisions.slice(-10),
+            ...(selected
+              ? {
+                  summary: s.summary,
+                  objective: s.objective,
+                  handoff: s.handoff,
+                  architecture: s.architecture,
+                  conventions: s.conventions,
+                  knownIssues: s.knownIssues,
+                  legacyNotes: s.legacyNotes,
+                  tasks: s.tasks,
+                  decisions: s.decisions,
+                  archivedTasks: s.archivedTasks,
+                  archivedDecisions: s.archivedDecisions,
+                  history: s.history,
+                  rollbackRevisions: s.snapshots.map((v) => v.revision),
+                }
+              : {}),
             taskCount: s.tasks.length,
             decisionCount: s.decisions.length,
             archivedCount: s.archivedTasks.length + s.archivedDecisions.length,
           };
         } catch {
-          return { id: r.id, name: r.name, error: 'Project memory unavailable' };
+          return { id: r.id, name: r.name, selected, error: 'Project memory unavailable' };
         }
       }),
       runtime: {
@@ -626,7 +873,8 @@ class Controller {
       })),
       rules: { ...this.rules },
       activity: this.activity,
-      notice: this.notice,
+      notice: visibleNotice(this.notification) ? this.notification : undefined,
+      pairing: this.oauth?.pairingStatus,
       error: this.error,
       recovery: this.recovery,
     };
@@ -876,6 +1124,8 @@ class Controller {
       setupWizard: () => this.setupWizard(),
       openEditor: () => this.sidebar.openEditor(),
       workspaces: () => this.manageWorkspaces(),
+      workspaceAddOpen: () => this.manageWorkspace('addOpen'),
+      workspaceAddFolder: () => this.manageWorkspace('addFolder'),
       join: () => this.joinGateway(),
       share: () => this.shareGateway(),
       settings: () => this.settings(),
@@ -900,6 +1150,18 @@ class Controller {
         this.render();
       },
       output: () => this.log.show(),
+      toggleAvatars: async () => {
+        const config = vscode.workspace.getConfiguration('devbridge');
+        const enabled = config.inspect<boolean>('automaticAgentAvatars')?.globalValue === false;
+        await config.update('automaticAgentAvatars', enabled, vscode.ConfigurationTarget.Global);
+        if (enabled)
+          for (const agent of this.agents) {
+            this.avatarAttempts.delete(agent);
+            this.resolveAgentAvatar(agent);
+          }
+        this.notice = enabled ? 'Automatic avatars enabled.' : 'Automatic remote avatars disabled.';
+        this.render();
+      },
       toggleCapture: async () => {
         const enable = !this.activityManager.capturing;
         if (
@@ -1009,9 +1271,10 @@ class Controller {
         turboShell: a.turboShell === true,
         grants: structuredClone(a.workspaces || {}),
       }));
-    const roots = live.map((r) => ({
+    const roots: AccessModel['roots'] = live.map((r) => ({
       id: r.id,
       name: r.name,
+      kind: r.kind || 'editor',
       generation: r.generation,
       operations: r.registry.catalog(),
     }));
@@ -1165,7 +1428,7 @@ class Controller {
       grants[id].toolRules = { ...this.defaultToolRules };
       grants[id].reviewAllows = router
         .catalog(id)
-        .filter((o) => !o.lockedReview && this.defaultReviewAllows.includes(o.id))
+        .filter((o) => this.defaultReviewAllows.includes(o.id))
         .map((o) => o.id);
     }
     return grants;
@@ -1201,6 +1464,46 @@ class Controller {
   }
 
   private async dispatchTarget(action: TargetAction, id: string) {
+    if (action.startsWith('project')) return this.projectTarget(action, id);
+    if (action === 'workspaceRemoveRoot' || action === 'workspaceDisconnectRoot') {
+      const [rootId, revision] = id.split(':');
+      const router = this.router;
+      if (
+        !router ||
+        !this.workspaceAdditionActive(router) ||
+        this.accessModel().revision !== revision
+      )
+        throw Error('Workspace changed; refresh and try again.');
+      const root = router.all().find((r) => r.id === rootId);
+      if (!root) throw Error('Workspace unavailable');
+      const peer = action === 'workspaceDisconnectRoot' ? root.peerId : undefined;
+      if (action === 'workspaceDisconnectRoot' && !peer) throw Error('Joined window unavailable');
+      const affected = peer ? router.all().filter((r) => r.peerId === peer) : [root];
+      const names = affected.map((r) => r.name).join(', ');
+      if (
+        !(await this.sidebar.confirm(
+          peer ? 'Disconnect joined window?' : 'Remove workspace?',
+          names +
+            '\nAgent grants for these workspaces will be revoked. Local files will not be deleted.',
+          peer ? 'Disconnect window' : 'Remove workspace',
+          true,
+        ))
+      )
+        return;
+      if (
+        !this.workspaceAdditionActive(router) ||
+        this.accessModel().revision !== revision ||
+        affected.some((r) => !router.all().includes(r))
+      )
+        throw Error('Workspace changed; try again.');
+      if (peer) this.coordinator?.closePeer(peer);
+      else {
+        this.removeRoot(root.id);
+        if (root.peerId && !router.all().some((r) => r.peerId === root.peerId))
+          this.coordinator?.closePeer(root.peerId);
+      }
+      return;
+    }
     if (action === 'agentDeviceOperation') {
       const [agentId, engine, name, rule] = id.split(':');
       if (
@@ -1279,6 +1582,73 @@ class Controller {
     }
     const agent = this.agents.find((a) => a.id === id && a.expires > Date.now());
     if (!agent) throw Error('Credential unavailable');
+    if (action === 'agentIdentity') {
+      const before = agent.identity;
+      const result = await this.sidebar.ask({
+        title: 'Edit agent identity',
+        description: 'Display preferences only. Client metadata does not grant permissions.',
+        fields: [
+          { key: 'name', label: 'Display name', kind: 'text', required: true },
+          {
+            key: 'type',
+            label: 'Brand override',
+            kind: 'select',
+            options: [
+              { value: 'auto', label: 'Automatic' },
+              ...clientKinds.map((value) => ({ value, label: clientNames[value] })),
+            ],
+          },
+          {
+            key: 'avatar',
+            label: 'Avatar',
+            kind: 'select',
+            options: ['auto', 'initials', 'bot', 'terminal', 'code', 'local'].map((value) => ({
+              value,
+              label:
+                value === 'local'
+                  ? 'Import local PNG'
+                  : value.charAt(0).toUpperCase() + value.slice(1),
+            })),
+          },
+        ],
+        initial: {
+          name: agent.name,
+          type: before?.overrideType || 'auto',
+          avatar: before?.avatar || 'auto',
+        },
+        submit: 'Save identity',
+      });
+      if (
+        !result ||
+        !this.agents.includes(agent) ||
+        agent.expires <= Date.now() ||
+        !vscode.workspace.isTrusted
+      )
+        return;
+      const name = String(result.name).trim();
+      if (!name || name.length > 200 || /[\\x00-\\x1f\\x7f]/.test(name))
+        throw Error('Invalid agent label');
+      const next = parseIdentity({
+        ...(agent.identity || { type: 'unknown', source: 'unknown' }),
+        overrideType: result.type === 'auto' ? undefined : result.type,
+        avatar: result.avatar,
+      });
+      if (!next) throw Error('Invalid identity');
+      if (next.avatar === 'local' && !(await this.importAgentAvatar(agent))) return;
+      if (
+        !this.agents.includes(agent) ||
+        agent.expires <= Date.now() ||
+        !vscode.workspace.isTrusted
+      )
+        return;
+      agent.name = name;
+      agent.identity = next;
+      await this.saveAgents();
+      this.avatarAttempts.delete(agent);
+      this.resolveAgentAvatar(agent);
+      this.render();
+      return;
+    }
     if (action === 'agentExpiry') {
       await this.changeExpiration(agent);
       return;
@@ -1350,7 +1720,7 @@ class Controller {
         : await this.sidebar.ask({
             title: 'Shell execution · ' + agent.name,
             description:
-              'Applies only to this credential in its authorized workspaces. Shell commands run with your OS privileges, outside filesystem restrictions. Global Deny always blocks shell; mandatory standalone-folder reviews still apply.',
+              'Applies only to this credential in its authorized workspaces. Shell commands run with your OS privileges, outside filesystem restrictions. Global Deny always blocks shell.',
             fields: [
               {
                 key: 'policy',
@@ -1574,7 +1944,7 @@ class Controller {
       enabled &&
       !(await this.sidebar.confirm(
         'Enable Turbo Mode for ' + agent.name + '?',
-        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global Deny and mandatory standalone reviews still apply. Previously authorized device tools set to Inherit also follow Turbo; explicit device permissions remain unchanged. Commands run with your OS privileges.',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global shell Deny and workspace authorization still apply. Previously authorized device tools set to Inherit also follow Turbo; explicit device permissions remain unchanged. Commands run with your OS privileges.',
         'Enable Turbo Mode',
         true,
       ))
@@ -2106,68 +2476,112 @@ class Controller {
     this.render();
   }
   private offlineProjects: { id: string; name: string; generation?: string }[] = [];
+  private projectViewRoot = '';
+  private projectScan = 0;
   async initializeLocalProjects() {
     await this.refreshOfflineProjects();
     this.render();
   }
   private async refreshOfflineProjects() {
-    const folders = vscode.workspace.workspaceFolders || [];
-    const roots = await Promise.all(
-      folders
-        .filter((f) => f.uri.scheme === 'file')
-        .map(async (f) => {
-          try {
-            return { id: rootId((await Workspace.open(f.uri.fsPath)).root), name: f.name };
-          } catch {
-            return undefined;
-          }
-        }),
+    const scan = ++this.projectScan;
+    if (!vscode.workspace.isTrusted || this.joined) {
+      this.offlineProjects = [];
+      return;
+    }
+    const folders = (vscode.workspace.workspaceFolders || []).filter(
+      (f) => f.uri.scheme === 'file',
     );
-    this.offlineProjects = roots.filter((r): r is { id: string; name: string } => !!r);
+    const roots = new Map<string, { id: string; name: string; generation?: string }>();
+    for (const f of folders) {
+      try {
+        const id = rootId((await Workspace.open(f.uri.fsPath)).root);
+        roots.set(id, { id, name: f.name });
+      } catch {
+        /* unavailable folder */
+      }
+    }
+    try {
+      await this.rootSaveTail;
+      const saved =
+        parseWorkspaceRoots(this.context.workspaceState.get('savedWorkspaceRoots')) || [];
+      const generations = this.context.workspaceState.get<Record<string, string>>(
+        'rootGenerations',
+        {},
+      );
+      for (const entry of saved) {
+        if (entry.kind !== 'folder' || generations[entry.id] !== entry.generation) continue;
+        try {
+          await reopenWorkspaceRoot(
+            entry,
+            folders.map((f) => f.uri.fsPath),
+          );
+          roots.set(entry.id, { id: entry.id, name: entry.name, generation: entry.generation });
+        } catch {
+          /* never restore an invalid registration */
+        }
+      }
+    } catch {
+      /* corrupted registrations must not grant access */
+    }
+    if (scan === this.projectScan)
+      this.offlineProjects = vscode.workspace.isTrusted && !this.joined ? [...roots.values()] : [];
   }
-  private async editProject(kind: 'memory' | 'task' | 'decision' | 'archive') {
+  private async projectScope(id?: string) {
     if (!vscode.workspace.isTrusted || this.joined) throw Error('Project memory unavailable');
     await this.refreshOfflineProjects();
-    const router = this.router,
-      roots = router?.all() || this.offlineProjects;
-    if (!roots.length) throw Error('Open a trusted workspace to manage project memory');
-    const root =
-      roots.length === 1
-        ? roots[0]
-        : (
-            await this.sidebar.pick(
-              roots.map((r) => ({ label: r.name, root: r })),
-              { title: 'Select project workspace' },
-            )
-          )?.root;
-    if (!root || this.router !== router) return;
-    const store = this.projectMemory(root.id),
-      state = store.read(),
-      active = () =>
-        this.router === router &&
-        vscode.workspace.isTrusted &&
-        (router
-          ? router.all().some((r) => r.id === root.id && r.generation === root.generation)
-          : this.offlineProjects.some((r) => r.id === root.id));
+    if (!vscode.workspace.isTrusted || this.joined) throw Error('Project memory unavailable');
+    const router = this.router;
+    const roots = router?.all() || this.offlineProjects;
+    const root = id
+      ? roots.find((r) => r.id === id)
+      : roots.find((r) => r.id === this.projectViewRoot) || roots[0];
+    if (!root) throw Error('Project workspace unavailable');
+    const active = () =>
+      this.router === router &&
+      vscode.workspace.isTrusted &&
+      !this.joined &&
+      (router
+        ? router.all().some((r) => r.id === root.id && r.generation === root.generation)
+        : this.offlineProjects.some((r) => r.id === root.id && r.generation === root.generation));
+    return { root, store: this.projectMemory(root.id), active };
+  }
+  private async editProject(
+    kind: 'memory' | 'task' | 'decision' | 'archive',
+    rootId?: string,
+    expected?: number,
+    itemId?: string,
+  ) {
+    const { root, store, active } = await this.projectScope(rootId);
+    const state = store.read();
+    if (expected !== undefined && state.revision !== expected)
+      throw Error('Project memory changed; refresh and try again.');
+    this.projectViewRoot = root.id;
     if (kind === 'memory') {
-      const fields = ['summary', 'objective', 'architecture', 'conventions', 'handoff'] as const;
+      const fields = [
+        'summary',
+        'objective',
+        'architecture',
+        'conventions',
+        'handoff',
+        'legacyNotes',
+      ] as const;
       const result = await this.sidebar.ask({
         title: 'Project memory · ' + root.name,
-        description: 'Shared local memory, revision ' + state.revision + '. Do not store secrets.',
+        description:
+          'Revision ' + state.revision + ' · Local shared context. Do not store secrets.',
         fields: [
           ...fields.map((key) => ({
             key,
-            label: key.charAt(0).toUpperCase() + key.slice(1),
+            label:
+              key === 'legacyNotes'
+                ? 'Additional notes'
+                : key.charAt(0).toUpperCase() + key.slice(1),
             kind: 'textarea' as const,
           })),
           { key: 'knownIssues', label: 'Known issues (one per line)', kind: 'textarea' },
         ],
         initial: {
-          summary: state.summary,
-          objective: state.objective,
-          architecture: state.architecture,
-          conventions: state.conventions,
-          handoff: state.handoff,
+          ...Object.fromEntries(fields.map((k) => [k, state[k]])),
           knownIssues: state.knownIssues.join('\n'),
         },
         submit: 'Save memory',
@@ -2186,18 +2600,10 @@ class Controller {
           active,
         );
     } else if (kind === 'task') {
-      const choice = await this.sidebar.pick(
-        [
-          { label: 'New task', task: undefined },
-          ...state.tasks.map((task) => ({ label: task.title, description: task.status, task })),
-        ],
-        { title: 'Project tasks · ' + root.name },
-      );
-      if (!choice) return;
-      const task = choice.task;
+      const task = itemId ? state.tasks.find((t) => t.id === itemId) : undefined;
+      if (itemId && !task) throw Error('Task unavailable');
       const result = await this.sidebar.ask({
-        title: task ? 'Edit task' : 'New task',
-        description: 'Project revision ' + state.revision,
+        title: (task ? 'Edit task' : 'New task') + ' · ' + root.name,
         fields: [
           { key: 'title', label: 'Title', kind: 'text', required: true },
           {
@@ -2223,15 +2629,29 @@ class Controller {
         await store.task(
           state.revision,
           'Local user',
-          {
-            ...(task ? { id: task.id } : {}),
-            title: result.title,
-            status: result.status,
-            details: result.details,
-          },
+          { ...result, ...(task ? { id: task.id } : {}) },
           active,
         );
-    } else if (kind === 'archive') {
+    } else if (kind === 'decision') {
+      const decision = itemId ? state.decisions.find((d) => d.id === itemId) : undefined;
+      if (itemId && !decision) throw Error('Decision unavailable');
+      const result = await this.sidebar.ask({
+        title: (decision ? 'Edit decision' : 'New decision') + ' · ' + root.name,
+        fields: [
+          { key: 'title', label: 'Decision', kind: 'text', required: true },
+          { key: 'reason', label: 'Reason', kind: 'textarea' },
+        ],
+        initial: { title: decision?.title || '', reason: decision?.reason || '' },
+        submit: 'Save decision',
+      });
+      if (result)
+        await store.decision(
+          state.revision,
+          'Local user',
+          { ...result, ...(decision ? { id: decision.id } : {}) },
+          active,
+        );
+    } else {
       const options = [
         ...state.tasks.map((x) => ({
           label: 'Archive task: ' + x.title,
@@ -2258,6 +2678,7 @@ class Controller {
           restore: true,
         })),
       ];
+      if (!options.length) return;
       const choice = await this.sidebar.pick(options, {
         title: 'Archive or restore project records',
       });
@@ -2270,53 +2691,132 @@ class Controller {
           choice.restore,
           active,
         );
-    } else {
-      const result = await this.sidebar.ask({
-        title: 'Record project decision',
-        description: 'Project revision ' + state.revision,
-        fields: [
-          { key: 'title', label: 'Decision', kind: 'text', required: true },
-          { key: 'reason', label: 'Reason', kind: 'textarea' },
-        ],
-        initial: { title: '', reason: '' },
-        submit: 'Record decision',
-      });
-      if (result) await store.decision(state.revision, 'Local user', result, active);
     }
     this.render();
   }
-
-  async editNotes() {
-    if (!vscode.workspace.isTrusted || this.joined) throw Error('Project notes unavailable');
-    await this.refreshOfflineProjects();
-    const roots = this.router?.all() || this.offlineProjects;
-    if (!roots.length) {
-      this.notice = 'Open a trusted workspace to edit project notes.';
+  private async projectTarget(action: TargetAction, id: string) {
+    const [rootId, rawRevision, item] = id.split(':');
+    const revision = Number(rawRevision);
+    if (!/^[a-f0-9]{24}$/.test(rootId) || !Number.isSafeInteger(revision) || revision < 0)
+      throw Error('Invalid project target');
+    const { root, store, active } = await this.projectScope(rootId);
+    if (action === 'projectSelect') {
+      this.projectViewRoot = root.id;
       this.render();
       return;
     }
-    const root =
-      roots.length === 1
-        ? roots[0]
-        : (
-            await this.sidebar.pick(
-              roots.map((r) => ({ label: r.name, root: r })),
-              { title: 'Workspace notes' },
-            )
-          )?.root;
-    if (!root) return;
-    const key = 'projectNotes:' + root.id;
-    const current = this.context.workspaceState.get<string>(key, '');
-    const notes = await this.sidebar.input(
-      {
-        title: 'Shared project notes · ' + root.name,
-        value: current,
-        prompt: 'Local notes shared with authorized agents. Leave blank to clear.',
-      },
-      true,
-    );
-    if (notes !== undefined)
-      await this.context.workspaceState.update(key, redact(notes).slice(0, 12000));
+    const state = store.read();
+    if (state.revision !== revision) throw Error('Project memory changed; refresh and try again.');
+    this.projectViewRoot = root.id;
+    if (
+      action === 'projectEditMemory' ||
+      action === 'projectEditTask' ||
+      action === 'projectEditDecision'
+    ) {
+      await this.editProject(
+        action === 'projectEditMemory'
+          ? 'memory'
+          : action === 'projectEditTask'
+            ? 'task'
+            : 'decision',
+        root.id,
+        revision,
+        item,
+      );
+      return;
+    }
+    if (
+      action === 'projectArchiveTask' ||
+      action === 'projectArchiveDecision' ||
+      action === 'projectRestoreTask' ||
+      action === 'projectRestoreDecision'
+    ) {
+      if (!item) throw Error('Missing project record');
+      const kind = action.endsWith('Task') ? 'task' : 'decision';
+      const restore = action.startsWith('projectRestore');
+      await store.archive(revision, 'Local user', kind, item, restore, active);
+    } else if (action === 'projectPurgeTask' || action === 'projectPurgeDecision') {
+      const kind = action.endsWith('Task') ? 'task' : 'decision';
+      const record = (kind === 'task' ? state.archivedTasks : state.archivedDecisions).find(
+        (r) => r.id === item,
+      );
+      if (!record) throw Error('Archived record unavailable');
+      if (
+        await this.sidebar.confirm(
+          'Delete archived record?',
+          record.title +
+            ' will be removed from memory and local rollback snapshots. Existing exported backups are not affected.',
+          'Delete record',
+          true,
+        )
+      )
+        await store.purge(revision, 'Local user', kind, record.id, active);
+    } else if (action === 'projectRollback') {
+      const previous = Number(item);
+      if (
+        !item ||
+        !Number.isSafeInteger(previous) ||
+        !state.snapshots.some((s) => s.revision === previous)
+      )
+        throw Error('Revision unavailable');
+      if (
+        await this.sidebar.confirm(
+          'Restore project revision?',
+          'Restore revision ' +
+            previous +
+            ' in ' +
+            root.name +
+            '. This creates a new revision. Project files are not changed.',
+          'Restore revision',
+          true,
+        )
+      )
+        await store.rollback(revision, 'Local user', previous, active);
+    } else if (action === 'projectExport') {
+      const uri = await vscode.window.showSaveDialog({
+        filters: { 'Project backup': ['json'] },
+        defaultUri: vscode.Uri.file(
+          p.join(
+            vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ||
+              this.context.globalStorageUri.fsPath,
+            'devbridge-project-backup.json',
+          ),
+        ),
+      });
+      if (uri && uri.scheme === 'file' && active()) {
+        if (store.read().revision !== revision)
+          throw Error('Project memory changed; refresh and try again.');
+        await fs.writeFile(uri.fsPath, JSON.stringify(store.exportBackup(), null, 2), {
+          flag: 'wx',
+        });
+        this.notice = 'Project memory backup exported.';
+      }
+    } else if (action === 'projectImport') {
+      const uris = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        filters: { 'Project backup': ['json'] },
+      });
+      const uri = uris?.[0];
+      if (!uri || uri.scheme !== 'file' || !active()) return;
+      const info = await fs.stat(uri.fsPath);
+      if (!info.isFile() || info.size > 1000000) throw Error('Invalid or oversized project backup');
+      const data = JSON.parse(await fs.readFile(uri.fsPath, 'utf8'));
+      if (
+        await this.sidebar.confirm(
+          'Import project memory?',
+          'Replace current memory in ' +
+            root.name +
+            ' with the selected backup. A rollback snapshot is retained when space permits.',
+          'Import backup',
+          true,
+        )
+      )
+        await store.importBackup(revision, 'Local user', data, active);
+    } else throw Error('Unknown project action');
+    this.render();
+  }
+  async editNotes() {
+    await this.editProject('memory');
   }
   private connectionPreference<T>(key: string, fallback: T): T {
     return this.context.workspaceState.get<T>(
@@ -2545,19 +3045,69 @@ class Controller {
       if (!vscode.workspace.isTrusted) throw Error('Workspace is not trusted');
       const folders =
         vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') || [];
-      if (!folders.length) throw Error('Open a local folder first');
+      await this.rootSaveTail;
+      check();
+      const saved = parseWorkspaceRoots(this.context.workspaceState.get('savedWorkspaceRoots'));
+      if (!folders.length && !saved?.length) throw Error('Open a local folder first');
+      const open = folders.map((f) => f.uri.fsPath);
       const approvedFolders = startup
         ? approvedStartupFolders(
-            folders.map((f) => f.uri.fsPath),
+            open,
             this.context.workspaceState.get('startupOpenFolders'),
             this.context.workspaceState.get('startupFolders'),
           )
         : [];
-      const selected = recovery
-        ? folders.filter((f) => recovery.folders.includes(f.uri.fsPath))
-        : startup
-          ? folders.filter((f) => approvedFolders.includes(f.uri.fsPath))
-          : folders.length === 1
+      const savedOpen = this.context.workspaceState.get<unknown>('startupOpenFolders');
+      if (startup && (!Array.isArray(savedOpen) || !sameSet(open, savedOpen))) return;
+      const prepared: {
+        workspace: Workspace;
+        saved: SavedWorkspaceRoot;
+        folder?: vscode.WorkspaceFolder;
+      }[] = [];
+      if (saved !== undefined) {
+        const invalid: string[] = [];
+        for (const entry of saved) {
+          try {
+            const workspace = await reopenWorkspaceRoot(entry, open);
+            if (
+              this.context.workspaceState.get<Record<string, string>>('rootGenerations', {})[
+                entry.id
+              ] !== entry.generation
+            )
+              throw Error('Workspace grant generation changed');
+            prepared.push({
+              workspace,
+              saved: entry,
+              folder:
+                entry.kind === 'editor'
+                  ? folders.find((f) => f.uri.fsPath === entry.path)
+                  : undefined,
+            });
+          } catch {
+            invalid.push(entry.id);
+          }
+        }
+        check();
+        if (invalid.length) {
+          for (const id of invalid) this.forgetSavedRoot(id);
+          await this.context.workspaceState.update('savedWorkspaceRoots', {
+            version: 1,
+            roots: saved.filter((r) => !invalid.includes(r.id)),
+          });
+          await this.context.workspaceState.update('startupConsent', undefined);
+          await this.context.workspaceState.update('remoteAccessConsent', undefined);
+          await this.saveAgents();
+          this.notify(
+            'warning',
+            'Workspace access revoked',
+            'Unavailable or changed registrations were removed. Authorize them again if needed.',
+          );
+          if (startup || recovery) return;
+        }
+      }
+      if (!prepared.length && !startup && !recovery) {
+        const selected =
+          folders.length === 1 && saved === undefined
             ? folders
             : (
                 await this.sidebar.pick(
@@ -2573,12 +3123,50 @@ class Controller {
                   },
                 )
               )?.map((item) => item.folder);
+        for (const folder of selected || []) {
+          const workspace = await Workspace.open(folder.uri.fsPath);
+          check();
+          const entry = await describeWorkspaceRoot(
+            workspace,
+            folder.uri.fsPath,
+            folder.name,
+            'editor',
+            this.getRootGeneration(rootId(workspace.root)),
+          );
+          prepared.push({ workspace, saved: entry, folder });
+        }
+      } else if (saved === undefined && (startup || recovery)) {
+        const selected = folders.filter((f) =>
+          (recovery ? recovery.folders : approvedFolders).includes(f.uri.fsPath),
+        );
+        for (const folder of selected) {
+          const workspace = await Workspace.open(folder.uri.fsPath);
+          check();
+          prepared.push({
+            workspace,
+            saved: await describeWorkspaceRoot(
+              workspace,
+              folder.uri.fsPath,
+              folder.name,
+              'editor',
+              this.getRootGeneration(rootId(workspace.root)),
+            ),
+            folder,
+          });
+        }
+      }
+      const selected = prepared.flatMap((item) => (item.folder ? [item.folder] : []));
       if (
-        !selected?.length ||
-        (recovery &&
+        !prepared.length ||
+        (startup &&
           !sameSet(
             selected.map((f) => f.uri.fsPath),
-            recovery.folders,
+            approvedFolders,
+          )) ||
+        (recovery &&
+          !sameSet(
+            prepared.map((item) => item.saved.id),
+            recovery.roots,
           ))
       )
         return;
@@ -2603,13 +3191,6 @@ class Controller {
         if (!/^[\w.-]+$/.test(named)) throw Error('Invalid tunnel name');
         validateHttps(domain);
       }
-      // Resolve the exact roots before consent; reuse these Workspace instances for registration.
-      const prepared: { folder: vscode.WorkspaceFolder; workspace: Workspace }[] = [];
-      for (const folder of selected) {
-        const workspace = await Workspace.open(folder.uri.fsPath);
-        check();
-        prepared.push({ folder, workspace });
-      }
       const consentKey = () =>
         remoteConsentKey(
           this.remoteConsentConfiguration(),
@@ -2618,11 +3199,17 @@ class Controller {
       if (exposureConfiguration !== JSON.stringify(this.remoteConsentConfiguration()))
         throw Error('Connection configuration changed; retry');
       const key = consentKey();
-      const verifyScope = () => {
+      const verifyScope = async () => {
+        check();
+        for (const item of prepared) await reopenWorkspaceRoot(item.saved, this.openEditorPaths());
         check();
         if (
           startup &&
           (this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
+            !sameSet(
+              this.openEditorPaths(),
+              this.context.workspaceState.get<string[]>('startupOpenFolders', []),
+            ) ||
             !sameSet(
               approvedStartupFolders(
                 (vscode.workspace.workspaceFolders || [])
@@ -2699,13 +3286,13 @@ class Controller {
           attempt.signal,
         );
         if (!answer) return;
-        verifyScope();
+        await verifyScope();
         await this.context.workspaceState.update(
           'remoteAccessConsent',
           answer.remember === true ? key : undefined,
         );
       }
-      verifyScope();
+      await verifyScope();
       const config = vscode.workspace.getConfiguration('devbridge');
       const limits =
         profiles[config.get<keyof typeof profiles>('performance', 'Balanced')] || profiles.Balanced;
@@ -2726,11 +3313,22 @@ class Controller {
           vscode.workspace.isTrusted &&
           this.router === router &&
           !!this.gateway,
+        true,
       );
       this.router = router;
-      for (const { folder, workspace } of prepared) {
+      for (const { folder, workspace, saved: entry } of prepared) {
         check();
-        this.registerRoot(router, workspace, folder.name, 'editor');
+        this.registerRoot(
+          router,
+          workspace,
+          folder?.name || entry.name,
+          entry.kind,
+          undefined,
+          undefined,
+          entry.generation,
+        );
+        this.localRoots.set(entry.id, entry);
+        if (folder) this.editorFolderRoots.set(folder.uri.toString(), entry.id);
       }
       if (
         recovery &&
@@ -2763,11 +3361,23 @@ class Controller {
             operation,
             args,
             task,
+            workspace || (roots.length === 1 ? roots[0].id : undefined),
           );
         },
         this.provider === 'Localhost',
       );
       const gateway = this.gateway;
+      gateway.setIdentityObserver((agent, info) => {
+        if (this.gateway !== gateway || !vscode.workspace.isTrusted || !this.agents.includes(agent))
+          return;
+        const next = mergeClientInfo(agent.identity, info);
+        if (JSON.stringify(next) !== JSON.stringify(agent.identity)) {
+          agent.identity = next;
+          void this.saveAgents().catch(() => {});
+          this.render();
+        }
+        this.resolveAgentAvatar(agent);
+      });
       if (!vscode.env.remoteName) {
         const automation = new AutomationManager(
           p.join(this.context.globalStorageUri.fsPath, 'automation'),
@@ -2849,7 +3459,7 @@ class Controller {
             true,
           );
           if (!consent) throw Error('Cloudflare setup cancelled');
-          this.notice = 'Installing verified cloudflared…';
+          this.notify('info', 'Installing verified cloudflared…');
           this.render();
           cloudflared = await installCloudflared(directory, attempt.signal);
         }
@@ -2877,7 +3487,7 @@ class Controller {
             )
               throw providerFailure('ngrok', '', 'spawn');
             check();
-            this.notice = 'Installing official ngrok agent…';
+            this.notify('info', 'Installing official ngrok agent…');
             this.render();
             ngrok = windows
               ? await installNgrokWindows(attempt.signal)
@@ -2903,7 +3513,7 @@ class Controller {
       const sdkRoots = ngrokSdkPath
         ? await Promise.all(folders.map(async (f) => (await Workspace.open(f.uri.fsPath)).root))
         : undefined;
-      verifyScope();
+      await verifyScope();
       const endpoint = await this.tunnel.start(
         this.provider,
         port,
@@ -3050,7 +3660,9 @@ class Controller {
         );
         await this.context.workspaceState.update('startupConsent', key);
       }
-      verifyScope();
+      await verifyScope();
+      await this.saveWorkspaceRoots(false);
+      await verifyScope();
       this.endpoint = endpoint;
       for (const agent of this.agents) this.restoreDeviceGrants(agent);
       if (!recovery) {
@@ -3108,8 +3720,11 @@ class Controller {
           (savedCount === 1 ? ' is' : 's are') +
           ' active.'
         : 'Gateway ready. Connect an agent to create a credential.';
-      this.notice = fallbackNotice ? fallbackNotice + ' ' + ready : ready;
+      if (fallbackNotice)
+        this.notify('warning', 'Gateway ready with fallback', fallbackNotice + ' ' + ready);
+      else this.notice = ready;
       this.render();
+      if (this.router) this.promptPendingWorkspaces(this.router);
     }
     return this.endpoint;
   }
@@ -3182,8 +3797,11 @@ class Controller {
     if (this.gateway !== gateway) return;
     if (superseded) {
       await this.disconnect();
-      this.notice =
-        'This tunnel was replaced by another explicit DevBridge connection. Automatic recovery is disabled for the superseded gateway.';
+      this.notify(
+        'warning',
+        'Tunnel replaced',
+        'Another DevBridge connection replaced this tunnel. Automatic recovery is disabled.',
+      );
       this.render();
       return;
     }
@@ -3222,12 +3840,12 @@ class Controller {
         this.matchesRecovery(plan) &&
         (await this.recoveryBudget.next(controller.signal, (n, ms) => {
           this.connection.health(false, 'Recovery attempt ' + n + ' in ' + ms / 1000 + ' s', 0);
-          this.notice = this.connection.detail;
+          this.notify('info', 'Reconnecting gateway', this.connection.detail);
           this.render();
         }))
       ) {
         if (!this.matchesRecovery(plan)) break;
-        this.notice = 'Restoring verified endpoint';
+        this.notify('info', 'Restoring verified endpoint');
         this.error = '';
         this.recovery = undefined;
         try {
@@ -3314,10 +3932,11 @@ class Controller {
       'beforeWrite' | 'diagnostics' | 'intelligence' | 'symbols' | 'activeEditor'
     >,
     peerId?: string,
+    generation?: string,
   ) {
     if (this.router !== router) throw Error('Connection changed');
-    const id = rootId(workspace.root),
-      noteKey = 'projectNotes:' + id;
+    const id = rootId(workspace.root);
+    const memory = this.projectMemory(id);
     const editor =
       services ??
       (kind === 'editor'
@@ -3327,11 +3946,16 @@ class Controller {
       workspace,
       jobs: this.jobs,
       ...editor,
-      forceWriteApproval: kind === 'folder',
-      memory: this.projectMemory(id),
-      projectGet: () => ({ notes: this.context.workspaceState.get<string>(noteKey, '') }),
-      projectSet: async (notes) => {
-        await this.context.workspaceState.update(noteKey, notes);
+      memory,
+      projectGet: () => ({ notes: memory.read().legacyNotes }),
+      projectSet: async (notes, agent, signal) => {
+        const revision = memory.read().revision;
+        await memory.update(
+          revision,
+          agent.name,
+          { legacyNotes: notes },
+          () => router.isActive(agent) && !signal?.aborted,
+        );
       },
       outputLimit: () =>
         vscode.workspace.getConfiguration('devbridge').get('maxOutputChars', 12000),
@@ -3472,7 +4096,10 @@ class Controller {
         this.sidebar.activity();
       },
     });
-    router.add({ id, name, workspace, registry, kind, peerId }, this.getRootGeneration(id));
+    router.add(
+      { id, name, workspace, registry, kind, peerId },
+      generation || this.getRootGeneration(id),
+    );
     return id;
   }
   /** Remove a registered root and invalidate associated owner-scoped state. */
@@ -3485,76 +4112,242 @@ class Controller {
       agent.deviceGrants = {};
       this.gateway?.cancelOwner(agent.id);
     }
+    for (const [uri, root] of this.editorFolderRoots) {
+      if (root === id) this.editorFolderRoots.delete(uri);
+    }
     this.rotateRootGeneration(id);
+    const local = this.localRoots.delete(id);
     this.router.remove(id);
+    this.refreshRecoveryRoots(this.router);
+    if (local)
+      void this.saveWorkspaceRoots(true).catch(() => {
+        this.error = 'Could not save workspace removal; reconnect authorization was cleared.';
+        this.render();
+      });
     void this.saveAgents();
     this.render();
   }
-  async manageWorkspaces() {
-    const router = this.router;
-    if (!router || !this.endpoint) return;
-    const choice = await this.sidebar.pick(
-      [
-        'Add open workspace folders',
-        'Authorize another local folder',
-        'Remove authorized folder',
-        'Disconnect joined window',
-      ],
-      { title: 'DevBridge workspaces' },
+  private workspaceAdditionActive(router: WorkspaceRouter) {
+    return (
+      this.router === router &&
+      !!this.endpoint &&
+      !this.busy &&
+      !this.shutdown &&
+      !this.reconnectAbort &&
+      !this.joined &&
+      vscode.workspace.isTrusted
     );
-    if (!choice || router !== this.router) return;
-    if (choice === 'Disconnect joined window') {
-      const peers = [
-        ...new Set(
-          router
-            .all()
-            .map((r) => r.peerId)
-            .filter((id): id is string => !!id),
-        ),
-      ];
-      if (!peers.length) {
-        this.notice = 'No joined windows.';
-        this.render();
-        return;
-      }
-      const selected = await this.sidebar.pick(
-        peers.map((id) => ({
-          label: router
-            .all()
-            .filter((r) => r.peerId === id)
-            .map((r) => r.name)
-            .join(', '),
-          id,
-        })),
-        { title: 'Disconnect joined window' },
-      );
-      if (selected && router === this.router) this.coordinator?.closePeer(selected.id);
-      return;
+  }
+  private async withWorkspaceConsent<T>(prompt: (signal: AbortSignal) => Promise<T>) {
+    const request = new AbortController();
+    this.workspaceConsent = request;
+    try {
+      return await prompt(request.signal);
+    } finally {
+      if (this.workspaceConsent === request) this.workspaceConsent = undefined;
     }
-    if (choice === 'Remove authorized folder') {
-      const item = await this.sidebar.pick(
-        router.all().map((root) => ({ label: root.name, description: root.workspace.root, root })),
-        { title: 'Remove workspace and revoke its agent grants' },
-      );
-      if (item && router === this.router) {
-        this.removeRoot(item.root.id);
-        if (item.root.peerId && !router.all().some((r) => r.peerId === item.root.peerId))
-          this.coordinator?.closePeer(item.root.peerId);
-      }
-      return;
+  }
+  private pickWorkspaceConsent<T extends { label: string; description?: string }>(
+    items: readonly T[],
+    options: { title: string; placeHolder: string },
+  ) {
+    return this.withWorkspaceConsent((signal) =>
+      this.sidebar.pick(items, { ...options, canPickMany: true, signal }),
+    );
+  }
+  private async addAuthorizedWorkspace(
+    router: WorkspaceRouter,
+    workspace: Workspace,
+    name: string,
+    kind: 'editor' | 'folder',
+    stillCurrent: () => boolean,
+    editorFolderUri?: string,
+    editorFolderPath?: string,
+  ) {
+    const active = () => this.workspaceAdditionActive(router) && stillCurrent();
+    if (!active()) throw Error('Workspace or connection changed; authorize again.');
+    const id = rootId(workspace.root);
+    if (router.all().some((r) => r.id === id)) return;
+    if (router.all().some((r) => overlaps(r.workspace.root, workspace.root)))
+      throw Error('Overlapping workspace roots are not supported.');
+    if (router.all().length >= 32) throw Error('Maximum 32 authorized roots');
+    // A newly authorized registration must not resurrect previously saved agent grants.
+    const generation = randomUUID();
+    const entry = await describeWorkspaceRoot(
+      workspace,
+      editorFolderPath || workspace.root,
+      name,
+      kind,
+      generation,
+    );
+    if (!active()) throw Error('Workspace or connection changed; authorize again.');
+    await reopenWorkspaceRoot(entry, this.openEditorPaths());
+    if (!active()) throw Error('Workspace or connection changed; authorize again.');
+    this.registerRoot(router, workspace, name, kind, undefined, undefined, generation);
+    this.localRoots.set(id, entry);
+    if (editorFolderUri) this.editorFolderRoots.set(editorFolderUri, id);
+    const registered = () =>
+      this.router === router &&
+      router.all().some((r) => r.id === id && r.generation === generation);
+    try {
+      await this.context.workspaceState.update('rootGenerations', {
+        ...this.context.workspaceState.get<Record<string, string>>('rootGenerations', {}),
+        [id]: generation,
+      });
+      if (!registered()) return;
+      await this.saveWorkspaceRoots(true);
+      if (registered()) this.refreshRecoveryRoots(router);
+    } catch {
+      if (registered()) this.removeRoot(id);
+      throw Error('Could not persist workspace registration; access was not granted.');
     }
-    if (choice === 'Add open workspace folders') {
-      const folders =
-        vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') || [];
-      const items = await this.sidebar.pick(
-        folders.map((folder) => ({ label: folder.name, description: folder.uri.fsPath, folder })),
-        { canPickMany: true, title: 'Authorize additional open folders' },
-      );
-      for (const item of items || []) {
-        if (router !== this.router) return;
+    if (!registered()) return;
+    this.notify(
+      'info',
+      'Workspace registered',
+      name + ' has no agent access until explicitly granted.',
+      10000,
+    );
+    this.render();
+    const current = () => active() && registered();
+    if (!current()) return;
+    const eligible = this.agents.filter((a) => a.expires > Date.now() && !a.paused);
+    if (!eligible.length) return;
+    const revision = this.accessModel().revision;
+    const chosen = await this.pickWorkspaceConsent(
+      eligible.map((agent) => ({
+        label: agent.name,
+        description: `${agent.turbo ? 'Turbo enabled' : 'Current default permissions'} · ${agent.id.slice(0, 8)}`,
+        agent,
+      })),
+      {
+        title: `Grant agent access to ${name}`,
+        placeHolder: 'Select trusted agents, or cancel to leave the workspace unshared',
+      },
+    );
+    if (!chosen?.length) return;
+    if (!current() || this.accessModel().revision !== revision)
+      throw Error('Workspaces or permissions changed; use Access to grant again.');
+    const approved = await this.withWorkspaceConsent((signal) =>
+      this.sidebar.confirm(
+        `Grant ${chosen.length} agent(s) access to ${name}?`,
+        `${workspace.root}\nNew grants use current default permissions. Turbo agents have unattended access in every authorized workspace, subject to shell policy. Other agents will not receive access.`,
+        'Grant access',
+        true,
+        signal,
+      ),
+    );
+    if (!approved) return;
+    if (
+      !current() ||
+      this.accessModel().revision !== revision ||
+      chosen.some(
+        ({ agent }) => !this.agents.includes(agent) || agent.paused || agent.expires <= Date.now(),
+      )
+    )
+      throw Error('Workspaces or permissions changed; use Access to grant again.');
+    const created = chosen.map(({ agent }) => ({
+      agent,
+      grant: this.grantsWithDefaults(router, [id], this.rules)[id],
+      previous: agent.workspaces?.[id],
+    }));
+    for (const { agent, grant } of created) {
+      agent.workspaces ??= {};
+      agent.workspaces[id] = grant;
+    }
+    try {
+      await this.saveAgents();
+    } catch {
+      for (const { agent, grant, previous } of created) {
+        if (agent.workspaces?.[id] !== grant) continue;
+        router.clearOwner(agent, id);
+        if (previous) agent.workspaces[id] = previous;
+        else delete agent.workspaces[id];
+        this.approvals.cancelAgent(agent.id);
+        this.gateway?.cancelOwner(agent.id);
+      }
+      await this.saveAgents().catch(() => {});
+      throw Error('Could not persist workspace grants; new access was revoked.');
+    }
+    if (current()) this.notice = `Granted ${name} to ${chosen.length} agent(s).`;
+    this.render();
+  }
+  private async authorizeOpenFolders(
+    router: WorkspaceRouter,
+    folders: readonly vscode.WorkspaceFolder[],
+    revision: number,
+    automatic = false,
+  ) {
+    const active = () =>
+      this.workspaceAdditionActive(router) && this.workspaceAdditions.current(revision);
+    if (!active()) return;
+    const candidates: {
+      label: string;
+      description: string;
+      folder: vscode.WorkspaceFolder;
+      workspace: Workspace;
+    }[] = [];
+    const seen = new Set<string>();
+    for (const folder of folders) {
+      if (folder.uri.scheme !== 'file') continue;
+      try {
+        const workspace = await Workspace.open(folder.uri.fsPath);
+        if (!active()) return;
+        const id = rootId(workspace.root);
+        if (seen.has(id) || router.all().some((r) => overlaps(r.workspace.root, workspace.root)))
+          continue;
+        seen.add(id);
+        candidates.push({ label: folder.name, description: workspace.root, folder, workspace });
+      } catch {
+        /* Invalid or removed folders cannot be authorized. */
+      }
+    }
+    if (!active() || !candidates.length) return;
+    // An existing sidebar form owns the UI; retry the pending additions when it becomes idle.
+    if (automatic && !this.sidebar.readyForApproval) return false;
+    const selected = await this.pickWorkspaceConsent(candidates, {
+      title: 'Authorize open workspace folders',
+      placeHolder: 'Select folders to register, or cancel to keep them private',
+    });
+    if (!selected?.length || !active()) return;
+    for (const item of selected) {
+      if (!active()) return;
+      const stillCurrent = () =>
+        active() &&
+        !!vscode.workspace.workspaceFolders?.some(
+          (f) => f.uri.toString() === item.folder.uri.toString(),
+        );
+      try {
+        if (!stillCurrent()) continue;
         const workspace = await Workspace.open(item.folder.uri.fsPath);
-        this.registerRoot(router, workspace, item.folder.name, 'editor');
+        if (workspace.root !== item.workspace.root || !stillCurrent()) continue;
+        await this.addAuthorizedWorkspace(
+          router,
+          workspace,
+          item.folder.name,
+          'editor',
+          stillCurrent,
+          item.folder.uri.toString(),
+          item.folder.uri.fsPath,
+        );
+      } catch (error) {
+        this.error = error instanceof Error ? error.message : 'Could not authorize workspace';
+        this.render();
       }
+    }
+  }
+  async manageWorkspaces() {
+    await this.sidebar.navigate('Access', 'workspaces');
+  }
+  private async manageWorkspace(choice: 'addOpen' | 'addFolder') {
+    const router = this.router;
+    if (!router || !this.workspaceAdditionActive(router)) return;
+    if (choice === 'addOpen') {
+      await this.workspaceAdditions.enqueue(async () => {
+        const { revision } = this.workspaceAdditions.snapshot();
+        await this.authorizeOpenFolders(router, vscode.workspace.workspaceFolders || [], revision);
+        this.workspaceAdditions.finish(revision);
+      });
     } else {
       const selection = await vscode.window.showOpenDialog({
         canSelectFiles: false,
@@ -3562,17 +4355,34 @@ class Controller {
         canSelectMany: false,
         openLabel: 'Choose project folder',
       });
-      if (!selection?.length || router !== this.router || selection[0].scheme !== 'file') return;
+      if (
+        !selection?.length ||
+        !this.workspaceAdditionActive(router) ||
+        selection[0].scheme !== 'file'
+      )
+        return;
       const workspace = await Workspace.open(selection[0].fsPath);
       const confirm = await this.sidebar.confirm(
         'Authorize this additional project folder?',
         workspace.root +
-          '\nNative file, Git and approved command tools are available. Editor intelligence is unavailable; unsaved buffers in other windows cannot be detected. Native file mutations always ask for approval. Existing agents receive no access until granted.',
+          '\nNative file, Git and approved command tools are available. Editor intelligence is unavailable; unsaved buffers in other windows cannot be detected. All workspaces use the same permission rules. Existing agents receive no access until granted.',
         'Authorize folder',
         true,
       );
-      if (confirm && router === this.router)
-        this.registerRoot(router, workspace, p.basename(workspace.root), 'folder');
+      if (confirm) {
+        await this.workspaceAdditions.enqueue(async () => {
+          if (!this.workspaceAdditionActive(router)) return;
+          const current = await Workspace.open(selection[0].fsPath);
+          if (current.root !== workspace.root) throw Error('Folder changed; authorize again.');
+          await this.addAuthorizedWorkspace(
+            router,
+            current,
+            p.basename(current.root),
+            'folder',
+            () => true,
+          );
+        });
+      }
     }
     this.render();
   }
@@ -3602,8 +4412,12 @@ class Controller {
       }
     }
     await vscode.env.clipboard.writeText(this.coordinator.issuePairing());
-    this.notice =
-      'Window pairing code copied. In another VS Code window, choose Join existing gateway and paste within 3 minutes.';
+    this.notify(
+      'info',
+      'Window pairing code copied',
+      'In another VS Code window, choose Join existing gateway and paste within 3 minutes.',
+      180000,
+    );
     this.render();
   }
   /** Validate peer root identity and overlap; obtain local consent before registration. */
@@ -3661,6 +4475,7 @@ class Controller {
         for (const id of added) this.removeRoot(id);
         throw e;
       }
+      this.refreshRecoveryRoots(router);
       this.render();
       return true;
     });
@@ -4063,6 +4878,7 @@ class Controller {
           )
             return;
           const { agent } = issueAgent(name, snapshot, hours, grants, 'oauth');
+          agent.identity = oauthIdentity(profile);
           this.registerAgent(agent);
           return agent;
         },
@@ -4071,8 +4887,7 @@ class Controller {
       );
       await vscode.env.clipboard.writeText(endpoint);
       void this.context.workspaceState.update('lastAgentClient', profile);
-      this.notice =
-        'OAuth pairing open for 15 minutes. MCP URL copied. ' + webClients[profile].instructions;
+      this.notice = 'MCP URL copied.';
       this.render();
       await this.sidebar.ask(
         {
@@ -4148,6 +4963,18 @@ class Controller {
       hours,
       this.grantsWithDefaults(router, ids, rules),
       direct ? 'direct' : 'manual',
+    );
+    agent.identity = manualIdentity(
+      profile === 'token'
+        ? (
+            {
+              geminiCli: 'gemini',
+              vscode: 'vscode',
+              cursor: 'cursor',
+              claudeCode: 'claude',
+            } as Record<string, string>
+          )[format] || 'unknown'
+        : profile,
     );
     this.registerAgent(agent);
     try {
@@ -4234,7 +5061,7 @@ class Controller {
   }
   async revokeAllAgents() {
     if (!this.agents.length) {
-      this.notice = 'No saved credentials to revoke.';
+      this.notify('info', 'No saved credentials to revoke.', undefined, 6500);
       this.render();
       return;
     }
@@ -4254,28 +5081,57 @@ class Controller {
   async manageAgents() {
     await this.sidebar.navigate('Agents');
   }
+  private promptPendingWorkspaces(router: WorkspaceRouter) {
+    if (
+      this.workspacePromptScheduled ||
+      !this.workspaceAdditionActive(router) ||
+      !this.sidebar.readyForApproval ||
+      !this.workspaceAdditions.snapshot().folders.length
+    )
+      return;
+    this.workspacePromptScheduled = true;
+    void this.workspaceAdditions
+      .enqueue(async () => {
+        if (!this.workspaceAdditionActive(router) || !this.sidebar.readyForApproval) return;
+        const { folders, revision } = this.workspaceAdditions.snapshot();
+        try {
+          const result = await this.authorizeOpenFolders(router, folders, revision, true);
+          if (result !== false) this.workspaceAdditions.finish(revision);
+        } catch (error) {
+          this.workspaceAdditions.finish(revision);
+          this.error = error instanceof Error ? error.message : 'Workspace authorization failed';
+          this.render();
+        }
+      })
+      .finally(() => {
+        this.workspacePromptScheduled = false;
+        if (this.router) this.promptPendingWorkspaces(this.router);
+      });
+  }
   async foldersChanged(event: vscode.WorkspaceFoldersChangeEvent) {
+    this.workspaceConsent?.abort();
+    this.workspaceAdditions.change(
+      event.added.filter((folder) => folder.uri.scheme === 'file'),
+      event.removed.filter((folder) => folder.uri.scheme === 'file'),
+    );
     if (this.busy || this.joined) {
       if (event.removed.length) await this.disconnect();
       return;
     }
     const router = this.router;
     if (!router) return;
-    const removed = new Set<string>();
-    for (const folder of event.removed.filter((f) => f.uri.scheme === 'file')) {
-      removed.add(rootId(folder.uri.fsPath));
-      try {
-        removed.add(rootId((await Workspace.open(folder.uri.fsPath)).root));
-      } catch {
-        if (this.router === router) await this.disconnect();
-        return;
-      }
+    // Revoke synchronously using the registration's original URI, not a fresh realpath.
+    // A removed folder may no longer exist or its symlink may have been retargeted.
+    for (const folder of event.removed) {
+      const id = this.editorFolderRoots.get(folder.uri.toString());
+      if (id) this.removeRoot(id);
     }
     if (this.router !== router) return;
-    for (const root of router.all())
-      if (root.kind === 'editor' && removed.has(root.id)) this.removeRoot(root.id);
     if (!router.all().length) await this.disconnect();
-    else this.render();
+    else {
+      this.render();
+      this.promptPendingWorkspaces(router);
+    }
   }
   async disconnect(preserveRecovery = false) {
     if (!preserveRecovery) {
@@ -4296,6 +5152,10 @@ class Controller {
   }
   /** Cancel work and await tunnel, HTTP, peer and job cleanup. Saved digests survive disconnect. */
   private async closeGateway(preserveRecovery = false) {
+    this.workspaceConsent?.abort();
+    this.workspaceAdditions.clear();
+    this.editorFolderRoots.clear();
+    this.localRoots.clear();
     if (!preserveRecovery) {
       this.reconnectAbort?.abort();
       this.reconnectAbort = undefined;
@@ -4339,6 +5199,7 @@ class Controller {
       coordinator?.close(),
       stoppingJobs,
       persisted,
+      this.rootSaveTail,
     ]);
     await this.oauthVault?.flush();
     await this.savedAudit
@@ -4346,6 +5207,7 @@ class Controller {
       .catch(() => this.log.appendLine('Persistent audit flush failed.'));
     if (this.jobs.running)
       throw Error('Previous jobs are still stopping; reconnect only after they exit.');
+    await this.refreshOfflineProjects();
     this.render();
   }
   private restoreDeviceGrants(agent: Agent) {
@@ -4505,7 +5367,7 @@ class Controller {
       gateway.cancelOwner(agent.id, false);
       await closing;
       await this.persistDeviceGrant(agent, engine, automation);
-      this.notice = label + ' denied.';
+      this.notify('warning', label + ' denied.', undefined, 10000);
       this.render();
       return;
     }
@@ -4534,7 +5396,7 @@ class Controller {
     }
     if (before === 'block') {
       this.automationSetup = { engine, agentId: agent.id };
-      this.notice = 'Preparing ' + label + '…';
+      this.notify('info', 'Preparing ' + label + '…');
       this.render();
       try {
         await automation.enable(engine, agent.id);
@@ -4548,7 +5410,7 @@ class Controller {
         }
         automation.setPermission(engine, agent.id, policy);
         await this.persistDeviceGrant(agent, engine, automation);
-        this.notice = label + ' ready. Refresh the MCP tool list in your agent.';
+        this.notify('success', label + ' ready', 'Refresh the MCP tool list in your agent.', 15000);
       } catch (error) {
         this.notice = '';
         this.error =

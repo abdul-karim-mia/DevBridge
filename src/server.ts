@@ -18,6 +18,8 @@ import {
   type RequestTask,
 } from './core/request-task';
 import { WorkspaceRouter } from './router';
+import { collaborationOperations } from './core/collaboration';
+import { coreInstructions, recovery, type Capability } from './core/guidance';
 import { Media, isMedia } from './media';
 import { Limits, profiles, Scheduler } from './scheduler';
 import type { OAuthServer } from './core/oauth';
@@ -56,6 +58,25 @@ export class Gateway {
   setOAuth(oauth: OAuthServer) {
     this.oauth?.close();
     this.oauth = oauth;
+  }
+  private identityObserver?: (agent: Agent, info: unknown) => void;
+  setIdentityObserver(observer: (agent: Agent, info: unknown) => void) {
+    this.identityObserver = observer;
+  }
+  private observeIdentity(agent: Agent, info: unknown) {
+    if (
+      !info ||
+      this.stopped ||
+      !this.agents().includes(agent) ||
+      agent.paused ||
+      agent.expires <= Date.now()
+    )
+      return;
+    try {
+      this.identityObserver?.(agent, info);
+    } catch {
+      /* presentation must not disrupt MCP */
+    }
   }
   private pending = 0;
   private mediaInFlight = new Map<string, number>();
@@ -303,6 +324,7 @@ export class Gateway {
       if (body === undefined) return;
       await mcp.connect(transport);
       await transport.handleRequest(req, res, body);
+      this.observeIdentity(agent, mcp.server.getClientVersion());
     } finally {
       if (keepAlive) clearInterval(keepAlive);
       this.pending--;
@@ -317,10 +339,21 @@ export class Gateway {
     streaming: boolean,
     retainMedia?: (release: () => void) => void,
   ) {
+    const collaboration =
+      this.registry instanceof WorkspaceRouter && this.registry.collaborationEnabled;
     const mcp = new McpServer(brand, {
-      instructions:
-        'DevBridge is a locally controlled development gateway. Discover operations and authorized workspaces before acting; respect local approval and permission decisions.',
+      instructions: coreInstructions(this.registry instanceof WorkspaceRouter, collaboration),
     });
+    const deviceCapabilities = (): Capability[] =>
+      retainMedia && this.automation && this.approveAutomation
+        ? (['browser', 'computer'] as const)
+            .filter((engine) => this.automation!.isEnabled(engine, agent.id))
+            .map((engine) => ({
+              id: 'list',
+              tool: engine,
+              permission: this.automation!.permission(engine, agent.id),
+            }))
+        : [];
     const stillActive = () =>
       !controller.signal.aborted &&
       !this.stopped &&
@@ -334,8 +367,18 @@ export class Gateway {
           ? this.oauth?.security
           : undefined;
     const text = (value: string) => ({ content: [{ type: 'text' as const, text: value }] });
-    const error = (e: unknown) => {
+    const error = (e: unknown, workspaceId?: string) => {
       const tag = errorTag(e);
+      let guidance: ReturnType<typeof recovery> = {};
+      try {
+        const lookup =
+          this.registry instanceof WorkspaceRouter
+            ? this.registry.guidanceLookup(agent, workspaceId).lookup
+            : (id: string) => (this.registry as Registry).guidanceCapability(agent, id);
+        guidance = recovery(tag, lookup);
+      } catch {
+        guidance = recovery(tag, () => undefined);
+      }
       return {
         ...text(
           bounded(
@@ -343,8 +386,15 @@ export class Gateway {
               ok: false,
               error: e instanceof Error ? e.message : 'Operation failed',
               code: tag.toUpperCase().replace(/-/g, '_'),
-              retryable: ['stale-hash', 'timeout', 'no-match'].includes(tag),
-              ...(tag === 'stale-hash' ? { suggestedOperation: 'file.read' } : {}),
+              retryable: [
+                'stale-hash',
+                'timeout',
+                'no-match',
+                'work-session-required',
+                'collaboration-conflict',
+                'project-revision',
+              ].includes(tag),
+              ...guidance,
             },
             this.maxOutput(),
           ),
@@ -387,6 +437,9 @@ export class Gateway {
       {
         description:
           'Find allowed operations; specify workspace when needed. Exact ID returns schema; operations returns up to six schemas. ' +
+          (this.registry instanceof WorkspaceRouter
+            ? 'For workflow help use context/guide.get. '
+            : '') +
           taskLabelDescription,
         inputSchema: {
           label: taskLabelSchema,
@@ -435,6 +488,9 @@ export class Gateway {
         {
           description:
             description +
+            (collaboration
+              ? ' Start a work session with context/session.start before workspace calls; end with context/session.end. '
+              : '') +
             ' Use discover for arguments; workspace.list for IDs. ' +
             taskLabelDescription,
           inputSchema: {
@@ -452,8 +508,40 @@ export class Gateway {
         },
         async (a, extra) => {
           const task = createTask(category, a.operation, a.label);
-          const trace = observe(category, a.operation, a.workspace, a.args ?? {}, task);
+          const coordinationCall =
+            collaboration && Object.hasOwn(collaborationOperations, a.operation);
+          const trace = observe(
+            category,
+            a.operation,
+            a.workspace,
+            coordinationCall ? {} : (a.args ?? {}),
+            task,
+          );
           try {
+            // A suspended inbox request has its own strict capacity limits. Do not hold a scheduler slot needed by the replying agent.
+            if (
+              category === 'context' &&
+              a.operation === 'collaboration.wait' &&
+              this.registry instanceof WorkspaceRouter &&
+              collaboration
+            ) {
+              started(trace);
+              const signal = AbortSignal.any([controller.signal, extra.signal]);
+              if (!stillActive() || signal.aborted) throw Error('Request cancelled');
+              const result = await this.registry.call(
+                agent,
+                category,
+                a.operation,
+                a.args ?? {},
+                this.maxOutput(),
+                a.workspace,
+                signal,
+              );
+              if (!stillActive() || signal.aborted) throw Error('Request cancelled');
+              if (typeof result !== 'string') throw Error('Unexpected collaboration result');
+              finish(trace, 'ok', { operation: a.operation });
+              return text(result);
+            }
             const response = await schedule(() =>
               withTask(task, async () => {
                 started(trace);
@@ -490,7 +578,21 @@ export class Gateway {
                 }
                 try {
                   let result: string | Media;
-                  if (this.registry instanceof WorkspaceRouter)
+                  let reminder: string | undefined;
+                  if (
+                    this.registry instanceof WorkspaceRouter &&
+                    category === 'context' &&
+                    a.operation === 'guide.get'
+                  )
+                    result = this.registry.getGuide(
+                      agent,
+                      a.args ?? {},
+                      this.maxOutput(),
+                      a.workspace,
+                      deviceCapabilities(),
+                      !!retainMedia,
+                    );
+                  else if (this.registry instanceof WorkspaceRouter)
                     result = await this.registry.call(
                       agent,
                       category,
@@ -499,6 +601,9 @@ export class Gateway {
                       this.maxOutput(),
                       a.workspace,
                       signal,
+                      (hint) => {
+                        reminder = hint;
+                      },
                     );
                   else {
                     const value = await this.registry.invoke(
@@ -511,6 +616,18 @@ export class Gateway {
                     result = isMedia(value)
                       ? value
                       : this.registry.format(agent, a.operation, value, this.maxOutput());
+                    if (!isMedia(value) && !signal.aborted && stillActive()) {
+                      try {
+                        reminder = this.registry.agentGuidance(
+                          agent,
+                          a.operation,
+                          value,
+                          a.args ?? {},
+                        );
+                      } catch {
+                        /* advisory only */
+                      }
+                    }
                   }
                   if (!stillActive() || signal.aborted) throw Error('Request cancelled');
                   if (streaming && progress !== undefined)
@@ -525,7 +642,12 @@ export class Gateway {
                         },
                       })
                       .catch(() => {});
-                  if (typeof result === 'string') return text(result);
+                  if (typeof result === 'string') {
+                    const response = text(result);
+                    // Preserve the primary JSON/text payload exactly; guidance is a separate content block.
+                    if (reminder) response.content.push({ type: 'text', text: reminder });
+                    return response;
+                  }
                   const content = mediaContent(result);
                   if (release && retainMedia) {
                     retainMedia(release);
@@ -537,11 +659,15 @@ export class Gateway {
                 }
               }),
             );
-            finish(trace, 'ok', response);
+            finish(trace, 'ok', coordinationCall ? { operation: a.operation } : response);
             return response;
           } catch (e) {
-            const response = error(e);
-            finish(trace, errorTag(e), response);
+            const response = error(e, a.workspace);
+            finish(
+              trace,
+              errorTag(e),
+              coordinationCall ? { operation: a.operation, code: errorTag(e) } : response,
+            );
             return response;
           }
         },
@@ -776,6 +902,7 @@ export class Gateway {
         return;
       }
       await session.transport.handlePostMessage(req, res, parsed.data);
+      this.observeIdentity(agent, session.mcp.server.getClientVersion());
     } finally {
       this.pending--;
       const next = (this.legacyPending.get(agent.id) || 1) - 1;

@@ -84,6 +84,10 @@ export class Jobs {
   get running() {
     return [...this.jobs.values()].filter((j) => !j.settled).length;
   }
+  /** Collaboration guards must survive cancellation until the managed process actually settles. */
+  hasActiveOwner(owner: string) {
+    return [...this.jobs.values()].some((j) => j.owner === owner && !j.settled);
+  }
   hasResource(resource: string) {
     return [...this.jobs.values()].some((j) => !j.settled && j.resource === resource);
   }

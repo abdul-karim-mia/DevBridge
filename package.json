@@ -7,7 +7,7 @@
     "url": "https://github.com/abdul-karim-mia"
   },
   "icon": "media/logo.png",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "publisher": "akmia51",
   "license": "MIT",
   "repository": {
@@ -217,6 +217,12 @@
           "default": false,
           "scope": "machine",
           "description": "Include sanitized agent task labels in VS Code output logs, which may persist to disk."
+        },
+        "devbridge.automaticAgentAvatars": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Fetch bounded public HTTPS PNG avatars from authenticated client metadata. Disable to use bundled logos and local initials only. No third-party favicon service."
         },
         "devbridge.persistAudit": {
           "type": "boolean",

@@ -1,5 +1,6 @@
 /** Shared modal shell for every local prompt. Rendering never grants authorization. */
-import { button, clientGlyph, el, glyph, pill } from './components';
+import { button, agentAvatar, el, glyph, pill } from './components';
+import { oauthIdentity, recognizeClient } from '../core/agent-identity';
 import type { FormRequest, FormCopyKey, OAuthReview } from './protocol';
 
 export function reviewContent(review: OAuthReview) {
@@ -10,7 +11,10 @@ export function reviewContent(review: OAuthReview) {
     el('strong', '', review.agent),
     el('span', 'muted', 'OAuth authorization · ' + review.client),
   );
-  identity.append(clientGlyph(review.client), copy);
+  identity.append(
+    agentAvatar({ name: review.agent, identity: oauthIdentity(recognizeClient(review.client)) }),
+    copy,
+  );
   root.append(identity);
   const code = el('div', 'verification-code');
   code.append(
@@ -74,7 +78,9 @@ export function createPopup(
   const head = el('header', 'popup-header');
   const kicker = el('div', 'popup-kicker');
   kicker.append(
-    glyph(f.kind === 'oauth-approval' || f.kind === 'operation' || f.danger ? 'Access' : 'plug'),
+    glyph(
+      f.kind === 'oauth-approval' || f.kind === 'operation' || f.danger ? 'Access' : 'devbridge',
+    ),
     el(
       'span',
       '',

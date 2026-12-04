@@ -3,6 +3,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { parsePersistedAgents, type Agent } from '../policy';
 import { z } from 'zod';
+import { sendOAuthPage } from './oauth-page';
+import { oauthIdentity, publicUrl } from './agent-identity';
 
 export type ClientProfile = 'chatgpt' | 'claude' | 'gemini' | 'token';
 export type Registration = 'cimd' | 'dcr' | 'manual';
@@ -36,6 +38,8 @@ type Client = {
   redirects: string[];
   method: Method;
   secret?: string;
+  website?: string;
+  iconUrl?: string;
 };
 type Approval = {
   clientId: string;
@@ -150,46 +154,6 @@ function json(res: ServerResponse, status: number, value: unknown) {
     })
     .end(JSON.stringify(value));
 }
-const escape = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!,
-  );
-/** The public page is deliberately scriptless; only the local popup can grant access. */
-function page(
-  res: ServerResponse,
-  title: string,
-  detail: string,
-  poll?: string,
-  comparison?: string,
-) {
-  res.writeHead(200, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Referrer-Policy': 'no-referrer',
-    'X-Frame-Options': 'DENY',
-    'Content-Security-Policy':
-      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-  });
-  res.end(
-    '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
-      (poll ? '<meta http-equiv="refresh" content="2;url=' + escape(poll) + '">' : '') +
-      '<title>DevBridge authorization</title><style>:root{color-scheme:light dark;--bg:#f4f5f7;--surface:#fff;--fg:#20252c;--muted:#56616d;--border:#cdd3db;--accent:#1769aa}@media(prefers-color-scheme:dark){:root{--bg:#181818;--surface:#232323;--fg:#eee;--muted:#b6b6b6;--border:#484848;--accent:#81b9e6}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;font:14px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--fg)}main{width:min(100%,420px);border:1px solid var(--border);border-radius:14px;background:var(--surface);box-shadow:0 12px 38px #0002;padding:24px}header{display:flex;align-items:center;gap:8px;color:var(--muted);font-weight:600;font-size:12px;letter-spacing:.04em}header svg{width:22px;height:22px;color:var(--accent)}h1{font-size:23px;line-height:1.3;margin:18px 0 10px}p{margin:0;color:var(--muted);overflow-wrap:anywhere}.code{display:grid;text-align:center;gap:8px;margin:20px 0;padding:16px 8px;border:1px solid var(--border);border-radius:9px;background:var(--bg)}.code small{color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-size:10px}.code strong{font:650 clamp(20px,7vw,30px)/1.3 ui-monospace,monospace;letter-spacing:.1em}.status{display:flex;align-items:center;gap:8px;font-size:12px;padding-top:16px;margin-top:18px;border-top:1px solid var(--border);color:var(--muted)}.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}@media(prefers-reduced-motion:no-preference){.dot{animation:blink 1.4s ease-in-out infinite}@keyframes blink{50%{opacity:.35}}}</style><main><header><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M13 18v2h6v2h-6a2 2 0 0 1-2-2v-2H8a4 4 0 0 1-4-4v-4h16v4a4 4 0 0 1-4 4zm3-12h3a1 1 0 0 1 1 1v2H4V7a1 1 0 0 1 1-1h3V2h2v4h4V2h2z"/></svg>DevBridge · OAuth</header><h1>' +
-      escape(title) +
-      '</h1><p>' +
-      escape(detail) +
-      '</p>' +
-      (comparison
-        ? '<div class="code"><small>Verification code</small><strong>' +
-          escape(comparison) +
-          '</strong><p>Match this code in the DevBridge popup.</p></div>'
-        : '') +
-      (poll
-        ? '<div class="status" role="status"><span class="dot"></span>Waiting for local approval. This page updates automatically.</div>'
-        : '') +
-      '</main></html>',
-  );
-}
 async function body(req: IncomingMessage, type: string) {
   if (req.method !== 'POST' || req.headers['content-type']?.split(';')[0].trim() !== type)
     throw new OAuthError('invalid_request');
@@ -220,6 +184,8 @@ const clientSchema = z
     profile: z.enum(['chatgpt', 'claude', 'gemini', 'token']),
     mode: z.enum(['cimd', 'dcr', 'manual']),
     redirects: z.array(z.string().max(2048)).min(1).max(16),
+    website: z.string().max(512).optional(),
+    iconUrl: z.string().max(512).optional(),
     method: z.enum(['none', 'client_secret_basic', 'client_secret_post']),
     secret: z.string().regex(digestPattern).optional(),
   })
@@ -277,6 +243,11 @@ export function parseOAuthState(raw: unknown, now = Date.now()): OAuthState {
       throw Error('Conflicting stored OAuth client');
     clients.set(c.id, identity);
     seen.add(a.id);
+    a.identity = {
+      ...oauthIdentity(c.profile, a.identity),
+      website: publicUrl(c.website) || a.identity?.website,
+      iconUrl: publicUrl(c.iconUrl) || a.identity?.iconUrl,
+    };
     sessions.push({ ...s, agent: a, expires: Math.min(s.expires, a.expires) });
   }
   return { version: 1, resource: parsed.resource, sessions };
@@ -335,6 +306,11 @@ export class OAuthServer {
         client = s.client;
         this.clients.set(client.id, client);
       }
+      agent.identity = {
+        ...oauthIdentity(client.profile, agent.identity),
+        website: publicUrl(client.website) || agent.identity?.website,
+        iconUrl: publicUrl(client.iconUrl) || agent.identity?.iconUrl,
+      };
       this.sessions.set(agent.id, { ...s, client, agent });
     }
   }
@@ -362,6 +338,12 @@ export class OAuthServer {
     const n = Number(match[2]);
     if (!Number.isSafeInteger(n) || !equal(this.refreshToken(s, n), raw)) return;
     return n;
+  }
+  get pairingStatus() {
+    const pair = this.pair;
+    return !this.closed && pair && pair.expires > Date.now()
+      ? { profile: webClients[pair.profile].name, expiresAt: pair.expires }
+      : undefined;
   }
   get metadataUrl() {
     return this.issuer + '/.well-known/oauth-protected-resource/mcp';
@@ -512,6 +494,8 @@ export class OAuthServer {
         profile: pair.profile,
         mode: 'cimd',
         redirects: m.redirect_uris,
+        website: publicUrl(m.client_uri),
+        iconUrl: publicUrl(m.logo_uri),
         method: 'none',
       };
       this.clients.set(id, client);
@@ -696,6 +680,8 @@ export class OAuthServer {
           profile: pair.profile,
           mode: 'dcr',
           redirects: m.redirect_uris,
+          website: publicUrl(m.client_uri),
+          iconUrl: publicUrl(m.logo_uri),
           method,
           secret: secret && digest(secret),
         });
@@ -764,34 +750,40 @@ export class OAuthServer {
               if (agent) this.revoke(agent);
               return;
             }
+            if (agent)
+              agent.identity = {
+                ...oauthIdentity(client.profile, agent.identity),
+                website: client.website,
+                iconUrl: client.iconUrl,
+              };
             request.result = agent || false;
           })
           .catch(() => {
             request.result = false;
           });
-        page(
-          res,
-          'Approve in VS Code',
-          'Return to VS Code and review the requested permissions. Only approve if the verification codes match.',
-          '/oauth/pending?id=' + key,
+        sendOAuthPage(res, {
+          state: 'waiting',
+          profile: client.profile,
+          name: webClients[client.profile].name,
+          poll: '/oauth/pending?id=' + key,
           comparison,
-        );
+        });
       } else if (path === '/oauth/pending') {
         if (req.method !== 'GET') throw new OAuthError('invalid_request', 405);
         const key = params(u.searchParams).get('id') || '',
           r = this.pending.get(key);
         if (!r) {
-          page(res, 'Authorization expired', 'Start Connect agent again in DevBridge.');
+          sendOAuthPage(res, { state: 'expired' });
           return true;
         }
         if (r.result === undefined) {
-          page(
-            res,
-            'Approve in VS Code',
-            'Return to VS Code and review the requested permissions. Only approve if the verification codes match.',
-            '/oauth/pending?id=' + key,
-            r.comparison,
-          );
+          sendOAuthPage(res, {
+            state: 'waiting',
+            profile: r.client.profile,
+            name: webClients[r.client.profile].name,
+            poll: '/oauth/pending?id=' + key,
+            comparison: r.comparison,
+          });
           return true;
         }
         this.pending.delete(key);
@@ -809,7 +801,19 @@ export class OAuthServer {
           });
           redirect.searchParams.set('code', code);
         }
-        res.writeHead(302, { Location: redirect.href }).end();
+        // Real browser navigation can show a brief outcome before the same validated callback.
+        // Programmatic OAuth clients continue to receive the original HTTP redirect.
+        if (
+          req.headers['sec-fetch-mode'] === 'navigate' &&
+          req.headers.accept?.includes('text/html')
+        ) {
+          sendOAuthPage(res, {
+            state: redirect.searchParams.has('code') ? 'approved' : 'denied',
+            profile: r.client.profile,
+            name: webClients[r.client.profile].name,
+            callback: redirect.href,
+          });
+        } else res.writeHead(302, { Location: redirect.href }).end();
       } else {
         const p = params(new URLSearchParams(await body(req, 'application/x-www-form-urlencoded')));
         if (this.closed) throw new OAuthError('temporarily_unavailable', 503);

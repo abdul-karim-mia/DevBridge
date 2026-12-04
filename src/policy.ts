@@ -94,9 +94,11 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
   }
   return result;
 }
+import { parseIdentity, type AgentIdentity } from './core/agent-identity';
 export interface Agent {
   id: string;
   name: string;
+  identity?: AgentIdentity;
   digest: string;
   expires: number;
   rules: Rules;
@@ -251,6 +253,7 @@ export function parsePersistedAgents(raw: unknown, now = Date.now(), allowOAuth 
     out.push({
       id: a.id,
       name: a.name,
+      identity: parseIdentity(a.identity),
       digest: a.digest,
       expires: a.expires,
       rules: { ...a.rules },

@@ -6,6 +6,7 @@ export interface ActivityRecord {
   agentId: string;
   agent: string;
   workspace: string;
+  workspaceId?: string;
   operation: string;
   label?: string;
   labelSource?: 'agent' | 'generated';
@@ -199,6 +200,7 @@ export class ActivityManager {
     operation: string,
     args: unknown,
     task?: import('./request-task').RequestTask,
+    workspaceId?: string,
   ): TraceHandle {
     const record: ActivityRecord = {
       id: ++this.sequence,
@@ -206,6 +208,7 @@ export class ActivityManager {
       agentId,
       agent: diagnosticText(agent).slice(0, 100),
       workspace: diagnosticText(workspace).slice(0, 100),
+      ...(workspaceId ? { workspaceId } : {}),
       tool,
       operation: diagnosticText(operation).slice(0, 100),
       ...(task ? { label: task.label, labelSource: task.source, requestId: task.requestId } : {}),

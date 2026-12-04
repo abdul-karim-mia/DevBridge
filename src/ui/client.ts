@@ -3,6 +3,8 @@ import type { Inspection, ActivityViewState } from './activity-view';
 import { el, button, section, heading, keyed, glyph, pill, clientGlyph } from './components';
 import { mount } from './reconcile';
 import { motionMark, revealField } from './motion';
+import { createNotice, visibleNotice, remainingTime, type Notice } from '../core/notifications';
+import { notificationView } from './notification-view';
 import { setupLinks } from '../core/setup-guide';
 import { createPopup, reviewContent, copyControls } from './popup';
 import { emptyPatch, dirtyPatch, type AccessPatch } from '../core/access-model';
@@ -16,6 +18,25 @@ declare function acquireVsCodeApi(): {
 };
 const api = acquireVsCodeApi();
 const app = document.getElementById('app')!;
+let initialized = false;
+let startupTimer: ReturnType<typeof setTimeout> | undefined;
+function requestStartup() {
+  if (initialized) return;
+  clearTimeout(startupTimer);
+  const status = document.getElementById('startup-status');
+  const retry = document.getElementById('startup-retry');
+  if (status) status.textContent = 'Waiting for extension state…';
+  if (retry) retry.hidden = true;
+  app.querySelector('.startup')?.classList.remove('startup-stalled');
+  api.postMessage({ type: 'ready' });
+  startupTimer = setTimeout(() => {
+    if (initialized) return;
+    if (status) status.textContent = 'DevBridge is taking longer than expected.';
+    if (retry) retry.hidden = false;
+    app.querySelector('.startup')?.classList.add('startup-stalled');
+  }, 8000);
+}
+document.getElementById('startup-retry')?.addEventListener('click', requestStartup);
 let state: Summary | undefined,
   form: FormRequest | null = null,
   draft: Values = {};
@@ -33,6 +54,10 @@ let activityMode: 'calls' | 'jobs' = 'calls',
   activityFiltersOpen = false,
   showDiscovery = false,
   frozenTotal: number | undefined,
+  frozenJobs: Summary['jobCards'] | undefined,
+  frozenAt: number | undefined,
+  activityQueries = { calls: '', jobs: '' },
+  activityScroll = { calls: 0, jobs: 0 },
   callFilters = { agent: '', workspace: '', tool: '' },
   selectionDetail: ActivityViewState['selected'],
   inspection: Inspection | undefined,
@@ -41,10 +66,9 @@ let activityMode: 'calls' | 'jobs' = 'calls',
   detailTab: 'request' | 'response' | 'info' = 'response';
 let frozen: Summary['records'] | undefined,
   expandedAgents = new Set<string>(),
-  localMessage = '',
+  localMessage: Notice | undefined,
   submitButton: HTMLButtonElement | undefined,
   formDeadline: HTMLElement | undefined;
-let accessScopeChosen = false;
 let accessScope = '',
   accessRoot = '*',
   accessRevision = '',
@@ -52,7 +76,9 @@ let accessScope = '',
   accessPending = false,
   accessFilter = '';
 const accessExpanded = new Map<string, boolean>();
-let accessTab: 'permissions' | 'workspaces' = 'permissions';
+let accessTab: 'agents' | 'workspaces' | 'defaults' = 'agents';
+let projectTab: 'overview' | 'tasks' | 'memory' | 'history' = 'overview';
+const dismissedNotices = new Map<string, string>();
 let activePopup: HTMLDialogElement | undefined;
 let previousFocus: HTMLElement | undefined;
 function requestInspection() {
@@ -63,47 +89,60 @@ function requestInspection() {
   else api.postMessage({ type: 'inspectJob', id: item.id });
 }
 function closeInspection() {
+  const previous = selectionDetail;
   selectionDetail = undefined;
   inspection = undefined;
   overview();
+  window.scrollTo(0, activityScroll[activityMode]);
+  if (previous) {
+    const focus = [...app.querySelectorAll<HTMLElement>('[data-focus]')].find(
+      (n) => n.dataset.focus === previous.kind + '-' + previous.id,
+    );
+    focus?.focus({ preventScroll: true });
+  }
 }
 function inspect(kind: 'trace' | 'job', id: string | number) {
+  if (!selectionDetail) activityScroll[activityMode] = window.scrollY;
   selectionDetail = { kind, id };
   inspection = undefined;
   follow = true;
   detailTab = 'response';
   overview();
+  window.scrollTo(0, 0);
   requestInspection();
 }
 function setActivityMode(mode: 'calls' | 'jobs') {
+  if (mode === activityMode) return;
+  activityQueries[activityMode] = query;
+  if (!selectionDetail) activityScroll[activityMode] = window.scrollY;
   activityMode = mode;
-  callStatus = 'all';
-  callFilters = { agent: '', workspace: '', tool: '' };
-  query = '';
+  query = activityQueries[mode];
   selectionDetail = undefined;
   inspection = undefined;
   overview();
+  window.scrollTo(0, activityScroll[activityMode]);
 }
 function navigate(page: Page) {
+  if (selected === 'Activity') activityQueries[activityMode] = query;
   selected = page;
   api.setState?.({ page });
-  query = '';
+  query = page === 'Activity' ? activityQueries[activityMode] : '';
   selectionDetail = undefined;
   inspection = undefined;
-  localMessage = '';
+  localMessage = undefined;
   overview();
   window.scrollTo(0, 0);
 }
 function syncAccess() {
   const m = state?.accessModel;
   if (!m || accessPending || dirtyPatch(accessPatch)) return;
-  if (!accessScopeChosen || !accessScope) accessScope = m.agents.length ? 'all' : 'defaults';
-  if (
-    accessScope !== 'defaults' &&
-    accessScope !== 'all' &&
-    !m.agents.some((a) => a.id === accessScope)
-  )
-    accessScope = m.agents.length ? 'all' : 'defaults';
+  if (accessTab === 'defaults') {
+    accessScope = 'defaults';
+    accessRoot = '*';
+  } else if (accessScope !== 'all' && !m.agents.some((a) => a.id === accessScope)) {
+    accessScope = m.agents[0]?.id || 'defaults';
+    accessRoot = '*';
+  }
   if (accessRoot !== '*' && !m.roots.some((r) => r.id === accessRoot)) accessRoot = '*';
   accessRevision = m.revision;
 }
@@ -111,22 +150,22 @@ function resetAccess() {
   accessPatch = emptyPatch();
   accessPending = false;
   syncAccess();
-  localMessage = '';
+  localMessage = undefined;
   overview();
 }
 function selectAccess(scope: string, root: string) {
   if (accessPending || dirtyPatch(accessPatch)) return;
-  accessScopeChosen = true;
   accessScope = scope;
   accessRoot = root;
   accessFilter = '';
+  accessExpanded.clear();
   resetAccess();
 }
 function saveAccess() {
   if (accessPending || !dirtyPatch(accessPatch) || accessRevision !== state?.accessModel?.revision)
     return;
   accessPending = true;
-  localMessage = '';
+  localMessage = undefined;
   api.postMessage({
     type: 'saveAccess',
     revision: accessRevision,
@@ -147,6 +186,20 @@ function tickDeadline() {
 }
 setInterval(() => {
   tickDeadline();
+  if (
+    state &&
+    !form &&
+    !document.hidden &&
+    (state.pairing ||
+      (localMessage?.expiresAt !== undefined && localMessage.expiresAt <= Date.now()) ||
+      (state.notice?.expiresAt !== undefined && state.notice.expiresAt <= Date.now()))
+  ) {
+    if (localMessage?.expiresAt !== undefined && localMessage.expiresAt <= Date.now())
+      localMessage = undefined;
+    if (state.notice?.expiresAt !== undefined && state.notice.expiresAt <= Date.now())
+      state = { ...state, notice: undefined };
+    overview();
+  }
   if (!state || selected !== 'Activity' || form || document.hidden) return;
   if (
     !frozen &&
@@ -154,7 +207,11 @@ setInterval(() => {
       state.jobCards?.some((j) => j.state === 'running' || j.state === 'stopping'))
   )
     overview();
-  if (!selectionDetail || (selectionDetail.kind === 'trace' && state.captureDetails === false))
+  if (
+    frozen ||
+    !selectionDetail ||
+    (selectionDetail.kind === 'trace' && state.captureDetails === false)
+  )
     return;
   const current = selectionDetail;
   const revision =
@@ -228,42 +285,80 @@ function overview(allowArrivals = false) {
     tabs.append(tab);
   }
   page.append(tabs);
+  const notices = el('div', 'notifications');
+  const add = (channel: string, notice: Notice | undefined, actions: HTMLElement[] = []) => {
+    if (!visibleNotice(notice, dismissedNotices.get(channel))) return;
+    notices.append(
+      notificationView(
+        { ...notice, id: channel + ':' + notice.id },
+        () => {
+          dismissedNotices.set(channel, notice.id);
+          overview();
+        },
+        actions,
+      ),
+    );
+  };
   if (state.error) {
-    const box = motionMark(keyed(el('div', 'error'), 'connection-error'), 'presence');
-    box.setAttribute('role', 'alert');
-    box.append(el('p', '', state.error));
+    const actions: HTMLElement[] = [];
     if (state.recovery === 'ngrok-auth')
-      box.append(
+      actions.push(
         button('Configure ngrok', () => action('provider'), 'small'),
         button('Get Authtoken', () => action('ngrokToken'), 'small'),
       );
     else if (state.recovery === 'ngrok-conflict')
-      box.append(
+      actions.push(
         button('Retry connection', () => action('connect'), 'small', state.busy),
         button('Open ngrok dashboard', () => action('ngrokDashboard'), 'small'),
       );
     else if (state.recovery === 'ngrok-install')
-      box.append(button('Install ngrok', () => action('ngrokDownload'), 'small'));
+      actions.push(button('Install ngrok', () => action('ngrokDownload'), 'small'));
     else if (state.recovery === 'cloudflare-install')
-      box.append(button('Install cloudflared', () => action('cloudflareDownload'), 'small'));
+      actions.push(button('Install cloudflared', () => action('cloudflareDownload'), 'small'));
     else if (state.recovery)
-      box.append(button('Connection setup', () => action('provider'), 'small'));
-    page.append(box);
-  }
-  if (state.notice || localMessage) {
-    const notice = motionMark(
-      keyed(el('p', 'notice', localMessage || state.notice), 'notice'),
-      'presence',
+      actions.push(button('Connection setup', () => action('provider'), 'small'));
+    add(
+      'error',
+      {
+        id: state.error + ':' + (state.recovery || ''),
+        tone: 'error',
+        title: state.recovery ? 'Connection needs attention' : 'Action failed',
+        message: state.error,
+        dismissible: !state.recovery,
+      },
+      actions,
     );
-    notice.setAttribute('role', 'status');
-    page.append(notice);
-  }
+  } else dismissedNotices.delete('error');
+  if (state.pairing)
+    add('pairing', {
+      id: String(state.pairing.expiresAt),
+      tone: 'info',
+      title: 'OAuth pairing active',
+      message:
+        'Connect ' +
+        state.pairing.profile +
+        ' using OAuth. Expires in ' +
+        remainingTime(state.pairing.expiresAt) +
+        '.',
+      expiresAt: state.pairing.expiresAt,
+    });
+  else dismissedNotices.delete('pairing');
+  add('host', state.notice || undefined);
+  add('local', localMessage);
+  if (notices.childElementCount) page.append(notices);
   const visibleState = {
     ...state,
-    ...(selected === 'Activity' && frozen ? { records: frozen, totalCalls: frozenTotal } : {}),
+    ...(selected === 'Activity' && frozen
+      ? { records: frozen, jobCards: frozenJobs, totalCalls: frozenTotal }
+      : {}),
   };
   const view = renderView(selected, {
     state: visibleState,
+    projectTab,
+    setProjectTab: (tab) => {
+      projectTab = tab;
+      overview();
+    },
     send: action,
     target,
     navigate,
@@ -305,16 +400,27 @@ function overview(allowArrivals = false) {
       },
       save: saveAccess,
       reset: resetAccess,
-      configurePreset: (id, preset) => target('agentPreset', id + ':' + preset),
+      toggleTurbo: (id) => target('agentTurbo', id),
+      workspaceAction: (id, peer) =>
+        target(peer ? 'workspaceDisconnectRoot' : 'workspaceRemoveRoot', id + ':' + accessRevision),
       configureShell: (id, policy) => target('agentShell', id + ':' + policy),
       tab: accessTab,
       setTab: (tab) => {
+        if (accessPending || dirtyPatch(accessPatch) || accessTab === tab) return;
         accessTab = tab;
-        overview();
+        const id =
+          state?.accessModel?.agents.find((a) => a.id === accessScope)?.id ||
+          state?.accessModel?.agents[0]?.id ||
+          'defaults';
+        selectAccess(tab === 'defaults' ? 'defaults' : id, '*');
       },
     },
     openAccess: (id) => {
-      accessTab = 'permissions';
+      if (accessPending || dirtyPatch(accessPatch)) {
+        navigate('Access');
+        return;
+      }
+      accessTab = 'agents';
       selectAccess(id, '*');
       navigate('Access');
     },
@@ -356,10 +462,15 @@ function overview(allowArrivals = false) {
         overview();
       },
       paused: !!frozen,
+      now: frozenAt ?? Date.now(),
       togglePause: () => {
-        frozenTotal = frozen ? undefined : state?.totalCalls;
-        frozen = frozen ? undefined : structuredClone(state?.records || []);
-        overview(!frozen);
+        const resume = !!frozen;
+        frozenTotal = resume ? undefined : state?.totalCalls;
+        frozenJobs = resume ? undefined : structuredClone(state?.jobCards || []);
+        frozenAt = resume ? undefined : Date.now();
+        frozen = resume ? undefined : structuredClone(state?.records || []);
+        overview(resume);
+        if (resume) requestInspection();
       },
       copy: (kind, id) => api.postMessage({ type: 'copyInspection', kind, id }),
       setFollow: (value) => {
@@ -387,6 +498,7 @@ function overview(allowArrivals = false) {
         !b.classList.contains('access-tab') &&
         b.dataset.focus !== 'disconnect' &&
         b.dataset.focus !== 'pause-feed' &&
+        b.dataset.focus !== 'activity-back' &&
         b.dataset.focus !== 'activity-filters-toggle' &&
         b.dataset.focus !== 'activity-discovery-toggle'
       )
@@ -725,8 +837,21 @@ function renderForm(f: FormRequest) {
 /** Drop selections and frozen previews no longer retained by the host. */
 function checkSelection() {
   if (frozen) {
+    if (
+      state?.totalCalls !== undefined &&
+      frozenTotal !== undefined &&
+      state.totalCalls < frozenTotal
+    )
+      frozenTotal = state.totalCalls;
     const ids = new Set(state?.records?.map((r) => r.id) || []);
     frozen = frozen.filter((r) => ids.has(r.id));
+    const jobIds = new Set(state?.jobCards?.map((j) => j.id) || []);
+    frozenJobs = frozenJobs?.filter((j) => jobIds.has(j.id));
+    if (state?.captureDetails === false)
+      frozen = frozen.map(({ requestPreview, responsePreview, ...r }) => ({
+        ...r,
+        hasDetail: false,
+      }));
   }
   if (!selectionDetail) return;
   const exists =
@@ -741,22 +866,31 @@ function checkSelection() {
 }
 window.addEventListener('message', (event) => {
   const message = event.data;
-  if (
-    message.type === 'navigate' &&
-    (message.page === 'Access' || message.page === 'Agents' || message.page === 'Project')
-  ) {
+  if (message.type === 'navigate' && pages.includes(message.page)) {
+    if (
+      message.page === 'Access' &&
+      message.accessTab === 'workspaces' &&
+      !accessPending &&
+      !dirtyPatch(accessPatch)
+    ) {
+      accessTab = 'workspaces';
+      selectAccess(state?.accessModel?.agents[0]?.id || 'defaults', '*');
+    }
     navigate(message.page);
     return;
   }
   if (message.type === 'accessSaved') {
     accessPending = false;
     accessPatch = emptyPatch();
-    localMessage = 'Permissions saved.';
+    localMessage = undefined;
     return;
   }
   if (message.type === 'uiError' || message.type === 'copied') {
     accessPending = false;
-    localMessage = message.type === 'copied' ? 'Copied retained content.' : message.message;
+    localMessage =
+      message.type === 'copied'
+        ? createNotice('success', 'Copied retained content.', undefined, 6500)
+        : createNotice('error', 'Action failed', message.message);
     if (!form) overview();
     return;
   }
@@ -797,16 +931,19 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (message.type === 'activity') {
+    if (!initialized) return;
     state = message.state;
-    if (state?.captureDetails === false) frozen = undefined;
     checkSelection();
     if (!form) overview(true);
     return;
   }
   if (message.type !== 'state') return;
+  const first = !initialized;
+  initialized = true;
+  clearTimeout(startupTimer);
   state = message.state;
   form = message.form;
-  if (state?.captureDetails === false) frozen = undefined;
+  if (first && form) overview(false);
   checkSelection();
   if (form) {
     if (currentForm !== form.id) renderForm(form);
@@ -829,4 +966,4 @@ window.addEventListener('message', (event) => {
     }
   }
 });
-api.postMessage({ type: 'ready' });
+requestStartup();

@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { get } from 'node:http';
+import { oauthPage } from '../src/core/oauth-page';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -128,7 +130,12 @@ async function setup(state?: OAuthState, persist?: (state: OAuthState) => Promis
         response_types: ['code'],
       }),
     });
-  const authorize = async (id: string, callback: string, extra: Record<string, string> = {}) => {
+  const authorize = async (
+    id: string,
+    callback: string,
+    extra: Record<string, string> = {},
+    browser = false,
+  ) => {
     const verifier = randomBytes(32).toString('base64url');
     const query = new URLSearchParams({
       client_id: id,
@@ -144,9 +151,45 @@ async function setup(state?: OAuthState, persist?: (state: OAuthState) => Promis
     const response = await fetch(base + '/authorize?' + query, { redirect: 'manual' });
     if (!response.ok) return { response, verifier, code: '', location: undefined };
     const html = await response.text();
+    assert.equal(oauth.pairingStatus, undefined, 'Pairing closes when authorization begins');
     const poll = /\/oauth\/pending\?id=[A-Za-z0-9_-]{43}/.exec(html)?.[0];
     assert.ok(poll);
+    assert.match(html, /Connect to DevBridge/);
+    assert.match(html, /Verification code/);
+    assert.equal((html.match(/<span aria-hidden="true">[A-F0-9]<\/span>/g) || []).length, 8);
+    assert.match(response.headers.get('content-security-policy') || '', /script-src 'nonce-/);
     for (let i = 0; i < 20; i++) {
+      if (browser) {
+        const result = await new Promise<{ status: number; html: string }>((resolve, reject) => {
+          get(
+            base + poll,
+            { headers: { accept: 'text/html', 'sec-fetch-mode': 'navigate' } },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on('data', (c) => chunks.push(Buffer.from(c)));
+              res.on('end', () =>
+                resolve({
+                  status: res.statusCode || 0,
+                  html: Buffer.concat(chunks).toString('utf8'),
+                }),
+              );
+              res.on('error', reject);
+            },
+          ).on('error', reject);
+        });
+        assert.equal(result.status, 200);
+        const href = /<a class="continue" href="([^"]+)"/.exec(result.html)?.[1];
+        if (href) {
+          const location = new URL(href.replaceAll('&amp;', '&'));
+          assert.match(
+            result.html,
+            location.searchParams.has('code') ? /Connection authorized/ : /Connection denied/,
+          );
+          return { response, verifier, code: location.searchParams.get('code') || '', location };
+        }
+        await new Promise((r) => setTimeout(r, 20));
+        continue;
+      }
       const result = await fetch(base + poll, { redirect: 'manual' });
       if (result.status === 302) {
         const location = new URL(result.headers.get('location')!);
@@ -184,6 +227,35 @@ async function setup(state?: OAuthState, persist?: (state: OAuthState) => Promis
     },
   };
 }
+test('OAuth page states render escaped labels and preserve validated browser callbacks', async () =>
+  fixture(async (f) => {
+    const escaped = oauthPage(
+      {
+        state: 'waiting',
+        profile: 'token',
+        name: '<script>bad</script>',
+        comparison: '1234ABCD',
+        poll: '/oauth/pending?id=fixture',
+      },
+      'fixture',
+    );
+    assert.ok(escaped.includes('&lt;script&gt;bad&lt;/script&gt;'));
+    assert.ok(!escaped.includes('<script>bad</script>'));
+    assert.match(escaped, /prefers-reduced-motion/);
+    const expired = await fetch(f.base + '/oauth/pending?id=missing');
+    assert.match(await expired.text(), /Authorization expired/);
+    assert.match(expired.headers.get('content-security-policy') || '', /script-src 'none'/);
+    for (const deny of [false, true]) {
+      f.arm('claude', 'dcr', undefined, false, deny);
+      const registration = await f.register(redirect);
+      const { client_id } = await registration.json();
+      const result = await f.authorize(client_id, redirect, {}, true);
+      assert.equal(result.location?.searchParams.get('state'), 'fixture-state');
+      assert.equal(result.location?.searchParams.get('iss'), 'https://example.test');
+      assert.equal(result.location?.searchParams.has('code'), !deny);
+      assert.equal(result.location?.searchParams.get('error'), deny ? 'access_denied' : null);
+    }
+  }));
 test('OAuth discovery and DCR require pairing; real MCP connection, PKCE, refresh replay and existing tokens', async () =>
   fixture(async (f) => {
     const unauthorized = await fetch(f.base + '/mcp', { method: 'POST' });
@@ -197,6 +269,8 @@ test('OAuth discovery and DCR require pairing; real MCP connection, PKCE, refres
     assert.deepEqual(metadata.code_challenge_methods_supported, ['S256']);
     assert.equal((await f.register(redirect)).status, 403);
     f.arm('claude', 'dcr');
+    assert.equal(f.oauth.pairingStatus?.profile, 'Claude Web');
+    assert.ok((f.oauth.pairingStatus?.expiresAt || 0) > Date.now());
     assert.equal((await f.register('https://evil.example/callback')).status, 400);
     const registration = await f.register(redirect);
     assert.equal(registration.status, 201);
@@ -430,6 +504,8 @@ test('all OAuth modes restore client identity, permissions and rotating tokens a
       const stored = await vault.load();
       assert.equal(stored?.sessions.length, 1);
       assert.equal(stored?.sessions[0].client.id, id);
+      assert.equal(stored?.sessions[0].agent.identity?.type, profile);
+      assert.equal(stored?.sessions[0].agent.identity?.source, 'oauth');
       const encryptedInput = secrets.get(vault.key)!;
       assert.ok(!encryptedInput.includes(initial.access_token));
       assert.ok(!encryptedInput.includes(initial.refresh_token));

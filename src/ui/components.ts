@@ -1,5 +1,6 @@
 import type { Action, TargetAction } from './protocol';
 import { assets } from './icon-assets';
+import { avatarInitials, clientLabel, type AgentIdentity } from '../core/agent-identity';
 export type Send = (action: Action) => void;
 export type Target = (action: TargetAction, id: string) => void;
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string) => {
@@ -96,7 +97,39 @@ export function duration(ms: number) {
   return ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
 }
 export function empty(text: string) {
-  return el('p', 'empty', text);
+  const n = el('div', 'empty');
+  n.append(glyph('info'), el('span', '', text));
+  return n;
+}
+/** Single accessible switch for settings and permissions. Actions still run on the host. */
+export function switchControl(
+  label: string,
+  on: boolean,
+  change: () => void,
+  disabled = false,
+  key?: string,
+  ariaLabel = label,
+  icon?: string,
+) {
+  const control = button('', change, 'device-switch', disabled, key);
+  control.setAttribute('role', 'switch');
+  control.setAttribute('aria-checked', String(on));
+  control.setAttribute('aria-label', ariaLabel);
+  const copy = el('span', 'switch-label');
+  if (icon) copy.append(glyph(icon));
+  copy.append(el('strong', '', label));
+  const track = el('span', 'device-switch-track');
+  track.append(el('span', 'device-switch-thumb'));
+  control.append(copy, track);
+  return control;
+}
+export function settingsGroup(title: string, icon: string) {
+  const group = keyed(el('section', 'settings-group'), 'settings-' + title);
+  const header = el('h3', 'settings-group-title');
+  header.append(glyph(icon), el('span', '', title));
+  const content = el('div', 'settings-group-body');
+  group.append(header, content);
+  return { group, content };
 }
 export function keyed<T extends HTMLElement>(node: T, key: string) {
   node.dataset.key = key;
@@ -161,6 +194,55 @@ export function clientGlyph(value: string) {
                 ? 'server'
                 : 'custom',
   );
+}
+/** Shared avatar. No remote URL is inserted into the DOM. */
+export function agentAvatar(
+  a: { id?: string; name: string; identity?: AgentIdentity; avatarData?: string },
+  small = false,
+) {
+  const n = el('span', 'agent-avatar' + (small ? ' agent-avatar-small' : ''));
+  n.title = clientLabel(a.identity);
+  n.setAttribute('aria-hidden', 'true');
+  const identity = a.identity,
+    type = identity?.overrideType || identity?.type,
+    preference = identity?.avatar || 'auto';
+  const icons: Record<string, string> = {
+    chatgpt: 'chatgpt',
+    claude: 'claude',
+    gemini: 'gemini',
+    cursor: 'cursor',
+    vscode: 'vscode',
+    codex: 'codex',
+    cline: 'cline',
+  };
+  if (preference === 'auto' && type && icons[type]) n.append(glyph(icons[type]));
+  else if (
+    (preference === 'auto' || preference === 'local') &&
+    a.avatarData &&
+    a.avatarData.startsWith('data:image/png;base64,') &&
+    a.avatarData.length <= 44022 &&
+    /^[A-Za-z0-9+/=]+$/.test(a.avatarData.slice(22))
+  ) {
+    const img = el('img');
+    img.src = a.avatarData;
+    img.alt = '';
+    img.onerror = () => {
+      img.remove();
+      n.textContent = avatarInitials(a.name);
+    };
+    n.append(img);
+  } else if (preference !== 'auto' && preference !== 'initials' && preference !== 'local')
+    n.append(
+      glyph(preference === 'bot' ? 'Agents' : preference === 'terminal' ? 'terminal' : 'custom'),
+    );
+  else if (preference === 'auto' && type && icons[type]) n.append(glyph(icons[type]));
+  else {
+    n.textContent = avatarInitials(a.name);
+    let hash = 0;
+    for (const ch of a.id || a.name) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
+    n.dataset.avatarColor = String((hash >>> 0) % 6);
+  }
+  return n;
 }
 /** Render keyboard-focusable choices with explicit selected states. */
 export function segments<T extends string>(
