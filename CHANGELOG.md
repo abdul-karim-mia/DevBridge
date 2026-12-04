@@ -26,6 +26,7 @@
 - Add mandatory workspace work sessions, bounded local collaborator discovery and messaging, automatic file/task reservations, atomic overlapping-scope guards, managed-job protection and inactivity recovery. Keep nine grouped MCP tools and reuse existing agent status and Activity surfaces. Agents must start a work session before workspace operations and end it when finished.
 - Add event-driven collaboration.wait for bounded, cancellable peer replies without polling or occupying a normal scheduler slot.
 - Consolidate compact MCP instructions, permission-aware workflow guides, contextual suggestions and structured recovery into a local agent guidance engine. Keep the existing MCP tool count and UI.
+- Brand the managed Windows ComputerUse status card, correct PowerShell UTF-8 text encoding, and hide the card after 15 seconds of genuine idle state while retaining upstream operator safety controls. Apply only to the exact reviewed Zavora script; preserve an original backup.
 
 ## 0.11.4 - Streamlined CI and animated branding
 

@@ -13,6 +13,12 @@ The desktop extension host creates an `AutomationManager` per Gateway. Remote SS
 
 Only trusted local host code may grant device access. Workspace presets cannot authorize a disabled engine. Safe revokes device grants; Auto and Developer reset already-enabled engines to Ask and clear their operation overrides. Turbo preserves explicit device policies and resolves an authorized Inherit rule to Allow; otherwise Inherit resolves to Ask. No preset silently enables a disabled engine. Engine Deny is a hard block. Changing an engine rule clears its operation overrides; individual rules can then inherit or override an enabled engine's rule. Device changes apply immediately after any required confirmation, independently of workspace permission drafts. Operation-level Deny also hides the operation from device discovery. ComputerUse retains exclusive desktop ownership. The Access page displays effective per-agent policies and setup status; Agents shows the same status. The command palette and Quick Actions also expose management.
 
+## Windows ComputerUse status card
+
+The managed Windows Zavora 7.8.0 installation receives a checksum-checked presentation-only customization on first use. DevBridge branding, the locally configured agent label, dark controls, and a UTF-8 BOM improve appearance and Windows PowerShell text encoding. The original script is backed up; unrecognized scripts, global npm packages and other OS platforms are not modified. The upstream engine and permission system are unchanged.
+
+The card hides after 15 seconds of a valid idle running state, reappears when the engine publishes activity, and stays visible for active screen watching, approval, paused or stopped states. It fails visible if its state cannot be read. The upstream Pause/Resume/Stop control file, emergency shortcut, native stop latch, capture exclusion and engine-exit checks remain intact. The engine stays warm while the card is hidden. A new engine session is required to load the customized script or refresh the agent label. Device actions are still governed by the local operator and DevBridge grants.
+
 ## MCP contract
 
 Nine original tools remain. The modern MCP transport exposes `browser` and/or `computer` only for the locally granted agent. Refresh tool discovery after enabling. Both accept:
@@ -43,4 +49,4 @@ Actual operations follow the locally selected policy: Ask uses the shared approv
 
 Local Node.js 20+ and npm are required. Native OS permissions and Linux desktop prerequisites still apply. Do not bypass them. Native platforms beyond the current Windows test host require smoke testing. Existing logged-in browser session integration is not part of the initial isolated mode. The current backend uses exact version compatibility and does not search arbitrary workspace or npx caches.
 
-Tests: `npx tsx --test tests/automation.test.ts tests/automation-gateway.test.ts`.
+Tests: `npx tsx --test tests/automation.test.ts tests/automation-gateway.test.ts tests/windows-card.test.ts`.

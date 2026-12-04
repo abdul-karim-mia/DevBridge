@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { rememberedCallKey, parseDeviceGrants, type DeviceGrant } from '../../policy';
 import { EngineInstaller, prepareBrowser, type Engine, type InstalledEngine } from './installer';
+import { cardAgentLabel } from './windows-card';
 
 const browserTools = new Set([
   'browser_navigate',
@@ -142,6 +143,7 @@ export class AutomationManager {
     private readonly storage: string,
     private readonly changed: () => void = () => {},
     private readonly turbo: (agent: string) => boolean = () => false,
+    private readonly agentLabel: (agent: string) => string | undefined = () => undefined,
   ) {
     this.installer = new EngineInstaller(storage);
   }
@@ -260,7 +262,12 @@ export class AutomationManager {
       command: installation.node,
       args,
       cwd,
-      env: sidecarEnvironment(),
+      env: {
+        ...sidecarEnvironment(),
+        ...(engine === 'computer'
+          ? { DEVBRIDGE_CARD_AGENT: cardAgentLabel(this.agentLabel(agent)) }
+          : {}),
+      },
       stderr: 'ignore',
     });
     try {

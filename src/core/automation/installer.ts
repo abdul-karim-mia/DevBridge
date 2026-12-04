@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, delimiter, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
+import { prepareWindowsCard } from './windows-card';
 
 const exec = promisify(execFile);
 export type Engine = 'browser' | 'computer';
@@ -161,7 +162,9 @@ export class EngineInstaller {
       found = await findPackage(managed, spec.name, spec.bin, spec.version);
       if (!found) throw Error('Automation package installation could not be verified');
     }
-    return { engine, node, source, ...found };
+    const installation: InstalledEngine = { engine, node, source, ...found };
+    await prepareWindowsCard(installation, managed);
+    return installation;
   }
 }
 export async function prepareBrowser(

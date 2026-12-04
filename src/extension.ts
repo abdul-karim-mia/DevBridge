@@ -3383,6 +3383,7 @@ class Controller {
           p.join(this.context.globalStorageUri.fsPath, 'automation'),
           () => this.render(),
           (id) => this.agents.some((a) => a.id === id && a.turbo === true),
+          (id) => this.agents.find((a) => a.id === id)?.name,
         );
         this.automation = automation;
         gateway.setAutomation(automation, async (agent, engine, operation, args, signal) => {
