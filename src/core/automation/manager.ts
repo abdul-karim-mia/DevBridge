@@ -1,7 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { mkdir, writeFile, rm } from 'node:fs/promises';
-import { lstatSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rememberedCallKey, parseDeviceGrants, type DeviceGrant } from '../../policy';
@@ -11,92 +9,33 @@ import {
   cuaEnabled,
   cuaMacPreview,
   cuaSupportedPlatform,
-  cuaVersion,
   cuaOperations,
   cuaForeground,
   isCuaOperation,
   normalizeCuaArgs,
-  cuaEnvironment,
   cuaPolicy,
   cuaSchema,
-} from './cua-provider';
-import { CuaOperator, type CuaOperatorControl } from './cua-operator';
-import { CuaRuntime } from './cua-runtime';
-import { macCuaEnvironment } from './cua-macos';
+} from './cua-contract';
+import type { CuaOperatorControl } from './cua-operator';
+import type { CuaRuntime } from './cua-runtime';
 
-const browserTools = new Set([
-  'browser_navigate',
-  'browser_navigate_back',
-  'browser_snapshot',
-  'browser_click',
-  'browser_type',
-  'browser_fill_form',
-  'browser_hover',
-  'browser_select_option',
-  'browser_press_key',
-  'browser_tabs',
-  'browser_take_screenshot',
-  'browser_wait_for',
-  'browser_resize',
-  'browser_close',
-  'browser_handle_dialog',
-]);
-export function computerGrantProvider(macPreview = cuaMacPreview) {
-  return 'cua-' + cuaVersion + (macPreview ? '-mac-preview' : '');
-}
-export function deviceGrantMatches(
-  engine: Engine,
-  grant: DeviceGrant | undefined,
-  macPreview = cuaMacPreview,
-) {
-  return (
-    !!grant &&
-    (engine === 'browser'
-      ? grant.provider === undefined
-      : grant.provider === computerGrantProvider(macPreview))
-  );
-}
-export function cuaGrantBlocked(storage: string, agent: string) {
-  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(agent)) return true;
-  const dir = join(storage, 'sessions', 'computer', agent);
-  const armed = join(dir, 'authorization-armed');
-  try {
-    const stat = lstatSync(armed);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 36) return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
-  try {
-    const id = readFileSync(armed, 'utf8');
-    if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) return true;
-    const receipt = join(dir, 'authorization-clean');
-    const stat = lstatSync(receipt);
-    return (
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size !== 36 ||
-      readFileSync(receipt, 'utf8') !== id
-    );
-  } catch {
-    return true;
-  }
-}
-export function cuaInputPermission(
-  rule: 'allow' | 'ask' | 'block',
-  name: string,
-  args?: Record<string, unknown>,
-  macPreview = cuaMacPreview,
-): 'allow' | 'ask' | 'block' {
-  if (rule === 'block') return rule;
-  if (macPreview && cuaForeground(name, args)) return 'block';
-  return cuaForeground(name, args) ? 'ask' : rule;
-}
-export function automationOperations(engine: Engine): string[] {
-  return engine === 'computer' ? [...cuaOperations] : [...browserTools];
-}
-export function permittedUpstreamTool(engine: Engine, name: string): boolean {
-  return engine === 'computer' ? isCuaOperation(name) : browserTools.has(name);
-}
+import {
+  computerGrantProvider,
+  deviceGrantMatches,
+  cuaGrantBlocked,
+  cuaInputPermission,
+  automationOperations,
+  permittedUpstreamTool,
+} from './device-policy';
+export {
+  computerGrantProvider,
+  deviceGrantMatches,
+  cuaGrantBlocked,
+  cuaInputPermission,
+  automationOperations,
+  permittedUpstreamTool,
+} from './device-policy';
+
 /** Only deterministic, reviewable arguments qualify for remembered device calls. */
 export function rememberableDeviceCall(
   engine: Engine,
@@ -298,6 +237,13 @@ export class AutomationManager {
     agent: string,
     cwd: string,
   ): Promise<Session> {
+    const { Client, StdioClientTransport } =
+      require('./client-runtime') as typeof import('./client-runtime');
+    const { CuaOperator } = require('./cua-operator') as typeof import('./cua-operator');
+    const { CuaRuntime } = require('./cua-runtime') as typeof import('./cua-runtime');
+    const { macCuaEnvironment } = require('./cua-macos') as typeof import('./cua-macos');
+    const { cuaEnvironment } = require('./cua-provider') as typeof import('./cua-provider');
+    this.check('computer', agent);
     const key = this.key('computer', agent);
     const home = join(cwd, 'cua-home');
     await mkdir(home, { recursive: true });
@@ -410,6 +356,9 @@ export class AutomationManager {
         throw Error('ComputerUse requires the verified native Cua engine');
       return this.launchCua(installation, agent, cwd);
     }
+    const { Client, StdioClientTransport } =
+      require('./client-runtime') as typeof import('./client-runtime');
+    this.check(engine, agent);
     const args = [installation.entry];
     if (engine === 'browser') {
       const browser = await prepareBrowser(installation, cwd);

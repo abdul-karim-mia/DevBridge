@@ -635,6 +635,10 @@ function project(c: Context) {
     root = el('div', 'stack project-view');
   root.append(pageTitle('Project', 'Shared context and agent continuity.'));
   const projects = s.projects || [];
+  if (s.projectLoading) {
+    root.append(empty('Loading project workspaces…'));
+    return root;
+  }
   if (!projects.length) {
     root.append(empty('Open a trusted workspace to manage project memory.'));
     return root;

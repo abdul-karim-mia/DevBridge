@@ -3,6 +3,21 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Form, Values, inbound, validateForm } from '../src/ui/protocol';
 
+test('page navigation carries only a reviewed page and cannot submit administrative arguments', () => {
+  assert.ok(inbound.safeParse({ type: 'ready' }).success);
+  assert.ok(inbound.safeParse({ type: 'ready', page: 'Project' }).success);
+  assert.ok(inbound.safeParse({ type: 'pageChanged', page: 'Project' }).success);
+  assert.equal(inbound.safeParse({ type: 'pageChanged', page: 'Unknown' }).success, false);
+  assert.equal(
+    inbound.safeParse({ type: 'pageChanged', page: 'Project', root: '/arbitrary' }).success,
+    false,
+  );
+  assert.equal(
+    inbound.safeParse({ type: 'ready', page: 'Project', action: 'connect' }).success,
+    false,
+  );
+});
+
 const form: Form = {
   title: 'Connection',
   fields: [

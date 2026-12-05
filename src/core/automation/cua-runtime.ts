@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { cuaInputs, normalizeCuaArgs } from './cua-provider';
+import { cuaInputs, normalizeCuaArgs } from './cua-contract';
 import type { CuaOperatorControl, CuaOperatorState } from './cua-operator';
 
 type Result = Awaited<ReturnType<Client['callTool']>>;

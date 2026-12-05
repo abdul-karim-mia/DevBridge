@@ -132,6 +132,7 @@ export interface Summary {
   setupComplete?: boolean;
   persistAudit?: boolean;
   savedAuditCount?: number;
+  projectLoading?: boolean;
   projects?: {
     id: string;
     name: string;
@@ -291,7 +292,18 @@ const value = z.union([
   z.boolean(),
 ]);
 export const inbound = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('ready') }).strict(),
+  z
+    .object({
+      type: z.literal('ready'),
+      page: z.enum(['Home', 'Agents', 'Access', 'Activity', 'Project', 'Settings']).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('pageChanged'),
+      page: z.enum(['Home', 'Agents', 'Access', 'Activity', 'Project', 'Settings']),
+    })
+    .strict(),
   z.object({ type: z.literal('alwaysAllow'), id: z.string().uuid() }).strict(),
   z
     .object({

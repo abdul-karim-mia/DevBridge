@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, delimiter, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
-import { cuaEnabled, prepareCua } from './cua-provider';
+import { cuaEnabled } from './cua-contract';
 
 const exec = promisify(execFile);
 export type Engine = 'browser' | 'computer';
@@ -124,6 +124,7 @@ export class EngineInstaller {
     if (engine === 'computer') {
       if (!cuaEnabled)
         throw Error('ComputerUse is unavailable: no validated native Cua guard in this build');
+      const { prepareCua } = require('./cua-provider') as typeof import('./cua-provider');
       return prepareCua(this.storage);
     }
     const spec = enginePackages.browser;

@@ -53,11 +53,13 @@ test('saved audit coalesces writes, strips invalid entries, persists only metada
     () => {},
   );
   assert.equal(reopened.list().length, 2);
+  assert.equal(reopened.count, 2);
   assert.equal(reopened.list()[0].time, 2);
   log.record({ ...row, output: 'secret' } as typeof row);
   await log.flush();
   assert.equal(log.list().length, 2);
   await log.clear();
+  assert.equal(log.count, 0);
   assert.deepEqual(persisted, []);
 });
 test('recursive search respects nested gitignore and explicit file search remains available', async () => {

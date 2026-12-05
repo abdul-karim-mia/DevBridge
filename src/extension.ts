@@ -1,14 +1,14 @@
 /** Coordinates local UI, trusted workspace grants, gateway lifecycle and persisted credential digests. Remote operations never mutate these settings directly. */
 import * as vscode from 'vscode';
 import {
-  AutomationManager,
   automationOperations,
   permittedUpstreamTool,
   computerGrantProvider,
   deviceGrantMatches,
   cuaGrantBlocked,
-} from './core/automation/manager';
-import { cuaEnabled, cuaMacPreview } from './core/automation/cua-provider';
+} from './core/automation/device-policy';
+import type { AutomationManager } from './core/automation/manager';
+import { cuaEnabled, cuaMacPreview } from './core/automation/cua-contract';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
@@ -417,8 +417,9 @@ class Controller {
         .map((tool) => [tool, savedTools[tool]]),
     );
     const savedReviews = context.workspaceState.get<unknown>('defaultReviewAllows', []);
+    const reviewIds = new Set(Array.isArray(savedReviews) ? savedReviews : []);
     this.defaultReviewAllows = this.permissionCatalog
-      .filter((o) => Array.isArray(savedReviews) && savedReviews.includes(o.id))
+      .filter((o) => reviewIds.has(o.id))
       .map((o) => o.id);
     this.loadPersistedAgents();
     const shell = context.workspaceState.get<string>('shellPermission', 'ask');
@@ -428,7 +429,7 @@ class Controller {
     );
     this.sidebar = new Sidebar(
       context,
-      () => this.snapshot(),
+      (includeProjects) => this.snapshot(includeProjects),
       (action) => this.dispatch(action),
       (message) => {
         this.error = redact(message);
@@ -440,6 +441,9 @@ class Controller {
       (revision, scope, root, patch) => this.saveAccess(revision, scope, root, patch),
       () => {
         if (this.router) this.promptPendingWorkspaces(this.router);
+      },
+      () => {
+        void this.initializeLocalProjects();
       },
     );
     this.quickActionsBar.name = 'DevBridge Quick Actions';
@@ -675,7 +679,7 @@ class Controller {
     };
   }
   /** Build a local sidebar summary without transmitting raw credentials. */
-  private snapshot(): Summary {
+  private snapshot(includeProjects: boolean): Summary {
     const roots = this.router?.all() || [];
     const workspaces = this.joined
       ? this.joinedNames.map((name) => ({ name, kind: 'Joined' }))
@@ -719,9 +723,15 @@ class Controller {
       automaticAvatars: config.inspect<boolean>('automaticAgentAvatars')?.globalValue !== false,
       presets: permissionPresets,
       setupComplete: this.context.workspaceState.get('setupComplete', false),
-      savedAuditCount: this.savedAudit.list().length,
+      savedAuditCount: this.savedAudit.count,
       persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
-      projects: (vscode.workspace.isTrusted && !this.joined
+      projectLoading:
+        includeProjects &&
+        !this.router &&
+        vscode.workspace.isTrusted &&
+        !this.joined &&
+        !this.projectReady,
+      projects: (includeProjects && vscode.workspace.isTrusted && !this.joined
         ? this.router
           ? roots
           : this.offlineProjects
@@ -2478,9 +2488,29 @@ class Controller {
   private offlineProjects: { id: string; name: string; generation?: string }[] = [];
   private projectViewRoot = '';
   private projectScan = 0;
+  private projectReady = false;
+  private projectLoad?: Promise<void>;
+  private disposing = false;
   async initializeLocalProjects() {
-    await this.refreshOfflineProjects();
+    if (this.router || this.joined || this.disposing) return;
+    if (this.projectLoad) return this.projectLoad;
+    this.projectReady = false;
+    const load = this.refreshOfflineProjects().finally(() => {
+      if (this.projectLoad !== load) return;
+      this.projectLoad = undefined;
+      this.projectReady = true;
+      if (!this.disposing) this.render();
+    });
+    this.projectLoad = load;
     this.render();
+    return load;
+  }
+  invalidateLocalProjects() {
+    this.projectScan++;
+    this.projectLoad = undefined;
+    this.projectReady = false;
+    this.offlineProjects = [];
+    if (this.sidebar.projectVisible && !this.disposing) void this.initializeLocalProjects();
   }
   private async refreshOfflineProjects() {
     const scan = ++this.projectScan;
@@ -2528,8 +2558,9 @@ class Controller {
   }
   private async projectScope(id?: string) {
     if (!vscode.workspace.isTrusted || this.joined) throw Error('Project memory unavailable');
-    await this.refreshOfflineProjects();
-    if (!vscode.workspace.isTrusted || this.joined) throw Error('Project memory unavailable');
+    if (!this.router) await this.initializeLocalProjects();
+    if (!vscode.workspace.isTrusted || this.joined || this.disposing)
+      throw Error('Project memory unavailable');
     const router = this.router;
     const roots = router?.all() || this.offlineProjects;
     const root = id
@@ -3379,6 +3410,9 @@ class Controller {
         this.resolveAgentAvatar(agent);
       });
       if (!vscode.env.remoteName) {
+        const { AutomationManager } =
+          require('./core/automation/manager') as typeof import('./core/automation/manager');
+        check();
         const automation = new AutomationManager(
           p.join(this.context.globalStorageUri.fsPath, 'automation'),
           () => this.render(),
@@ -5206,7 +5240,7 @@ class Controller {
     await this.savedAudit
       .flush()
       .catch(() => this.log.appendLine('Persistent audit flush failed.'));
-    await this.refreshOfflineProjects();
+    this.invalidateLocalProjects();
     this.render();
     const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
     if (failed) throw failed.reason;
@@ -5467,6 +5501,7 @@ class Controller {
     }
   }
   async dispose() {
+    this.disposing = true;
     for (const timer of this.expiryTimers.values()) clearTimeout(timer);
     this.expiryTimers.clear();
     await this.disconnect();
@@ -5486,10 +5521,11 @@ function validateHttps(value: string) {
 }
 let controller: Controller | undefined;
 export async function activate(context: vscode.ExtensionContext) {
+  if (process.env.DEVBRIDGE_STARTUP_BENCHMARK === '1')
+    performance.mark('devbridge.activation.start');
   registerEditPreview(context);
   controller = new Controller(context);
   await controller.initializeOAuth();
-  await controller.initializeLocalProjects();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('devbridge.connection', controller.sidebar),
     vscode.commands.registerCommand('devbridge.connect', () => controller?.connect()),
@@ -5530,10 +5566,11 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('devbridge.joinGateway', () => controller?.joinGateway()),
     vscode.workspace.onDidChangeWorkspaceFolders((event) => {
       void controller?.foldersChanged(event);
-      void controller?.initializeLocalProjects();
+      controller?.invalidateLocalProjects();
     }),
   );
   void controller.startApprovedOnActivation();
+  if (process.env.DEVBRIDGE_STARTUP_BENCHMARK === '1') performance.mark('devbridge.activation.end');
 }
 export async function deactivate() {
   await controller?.dispose();

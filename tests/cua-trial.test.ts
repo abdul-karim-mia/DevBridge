@@ -70,6 +70,19 @@ test('Cua provider requires an embedded guard and supported platform; native pol
   assert.equal(cuaSupportedPlatform('linux', 'x64'), false);
   assert.equal(cuaSupportedPlatform('darwin', 'arm64'), false);
   assert.deepEqual(automationOperations('computer'), cuaOperations);
+  assert.deepEqual(cuaOperations, [
+    'list_apps',
+    'list_windows',
+    'check_permissions',
+    'get_screen_size',
+    'get_cursor_position',
+    'get_window_state',
+    'click',
+    'type_text',
+    'set_value',
+    'press_key',
+    'scroll',
+  ]);
   assert.equal(permittedUpstreamTool('computer', 'screenshot'), false);
   for (const tool of [
     'run_script',

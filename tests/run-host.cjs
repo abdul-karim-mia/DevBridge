@@ -12,7 +12,10 @@ const os = require('node:os');
     await fs.mkdir(workspace);
     await runTests({
       extensionDevelopmentPath: path.resolve(__dirname, '..'),
-      extensionTestsPath: path.resolve(__dirname, 'host.cjs'),
+      extensionTestsPath: path.resolve(
+        __dirname,
+        process.env.DEVBRIDGE_STARTUP_BENCHMARK === '1' ? 'startup.cjs' : 'host.cjs',
+      ),
       ...(process.argv[2]
         ? { vscodeExecutablePath: process.argv[2] }
         : { version: process.env.VSCODE_TEST_VERSION || 'stable' }),

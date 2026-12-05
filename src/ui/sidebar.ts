@@ -44,11 +44,12 @@ export class Sidebar implements vscode.WebviewViewProvider {
   private running = false;
   private pulse?: ReturnType<typeof setInterval>;
   private lastPulse = '';
+  private page: 'Home' | 'Agents' | 'Access' | 'Activity' | 'Project' | 'Settings' = 'Home';
   private lastDetailRequest = 0;
   private activityTimer?: ReturnType<typeof setTimeout>;
   constructor(
     private context: vscode.ExtensionContext,
-    private snapshot: () => Summary,
+    private snapshot: (includeProjects: boolean) => Summary,
     private onAction: (action: Action) => Promise<unknown> | unknown,
     private report: (message: string) => void,
     private onTarget: (action: TargetAction, id: string) => Promise<unknown> | unknown = () => {},
@@ -63,9 +64,13 @@ export class Sidebar implements vscode.WebviewViewProvider {
       throw Error('Access editor unavailable');
     },
     private onIdle: () => void = () => {},
+    private onProjectView: () => void = () => {},
   ) {}
   get visible() {
     return !!this.view?.visible;
+  }
+  get projectVisible() {
+    return this.visible && this.page === 'Project';
   }
   get readyForApproval() {
     return !this.disposed && !this.pending && !this.running;
@@ -115,6 +120,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
   private attach(view: vscode.WebviewView | vscode.WebviewPanel) {
     this.clearViewListeners();
     this.view = view;
+    this.page = 'Home';
     const root = this.context.extensionUri;
     const dist = vscode.Uri.joinPath(root, 'dist'),
       media = vscode.Uri.joinPath(root, 'media');
@@ -131,7 +137,12 @@ export class Sidebar implements vscode.WebviewViewProvider {
         ? view.onDidChangeVisibility
         : view.onDidChangeViewState
       ).call(view, () => {
-        if (this.view === view && view.visible) this.update();
+        if (this.view !== view) return;
+        this.syncPulse();
+        if (view.visible) {
+          this.update();
+          if (this.projectVisible) this.onProjectView();
+        }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
@@ -150,16 +161,21 @@ export class Sidebar implements vscode.WebviewViewProvider {
       }),
     );
     this.update();
+    this.syncPulse();
+  }
+  private syncPulse() {
     if (this.pulse) clearInterval(this.pulse);
-    this.pulse = setInterval(() => this.publishActivity(), 1000);
+    this.pulse = this.visible ? setInterval(() => this.publishActivity(), 1000) : undefined;
   }
   /** Validate inbound webview messages and serialize local administrative actions. */
   private async receive(raw: unknown) {
     const parsed = inbound.safeParse(raw);
     if (!parsed.success) return;
     const msg = parsed.data;
-    if (msg.type === 'ready') {
+    if (msg.type === 'ready' || msg.type === 'pageChanged') {
+      if (msg.page) this.page = msg.page;
       this.update();
+      if (this.projectVisible) this.onProjectView();
       return;
     }
     if (msg.type === 'saveAccess' || msg.type === 'copyInspection') {
@@ -386,7 +402,7 @@ export class Sidebar implements vscode.WebviewViewProvider {
   }
   private publishActivity() {
     if (!this.visible) return;
-    const state = { ...this.snapshot(), uiBusy: this.running },
+    const state = { ...this.snapshot(this.page === 'Project'), uiBusy: this.running },
       fingerprint = JSON.stringify(state);
     if (fingerprint === this.lastPulse) return;
     this.lastPulse = fingerprint;
@@ -400,9 +416,15 @@ export class Sidebar implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage({ type: 'navigate', page, accessTab });
   }
   update() {
-    const state = { ...this.snapshot(), uiBusy: this.running };
-    this.lastPulse = JSON.stringify(state);
-    void this.view?.webview.postMessage({ type: 'state', state, form: this.pending?.form ?? null });
+    if (this.visible && !this.disposed) {
+      const state = { ...this.snapshot(this.page === 'Project'), uiBusy: this.running };
+      this.lastPulse = JSON.stringify(state);
+      void this.view?.webview.postMessage({
+        type: 'state',
+        state,
+        form: this.pending?.form ?? null,
+      });
+    }
     if (this.readyForApproval) this.onIdle();
   }
   /** Resolve the pending form and release its timer and listeners. */

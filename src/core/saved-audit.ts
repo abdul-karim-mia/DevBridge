@@ -38,6 +38,9 @@ export class SavedAudit {
         })
       : [];
   }
+  get count() {
+    return this.records.length;
+  }
   list() {
     return this.records.map((r) => ({ ...r })).reverse();
   }

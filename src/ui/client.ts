@@ -28,7 +28,7 @@ function requestStartup() {
   if (status) status.textContent = 'Waiting for extension state…';
   if (retry) retry.hidden = true;
   app.querySelector('.startup')?.classList.remove('startup-stalled');
-  api.postMessage({ type: 'ready' });
+  api.postMessage({ type: 'ready', page: selected });
   startupTimer = setTimeout(() => {
     if (initialized) return;
     if (status) status.textContent = 'DevBridge is taking longer than expected.';
@@ -126,6 +126,7 @@ function navigate(page: Page) {
   if (selected === 'Activity') activityQueries[activityMode] = query;
   selected = page;
   api.setState?.({ page });
+  api.postMessage({ type: 'pageChanged', page });
   query = page === 'Activity' ? activityQueries[activityMode] : '';
   selectionDetail = undefined;
   inspection = undefined;
