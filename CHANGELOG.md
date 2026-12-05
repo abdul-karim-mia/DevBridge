@@ -5,10 +5,13 @@
 - Use managed Cua Driver 0.73.0 on Windows x64 with a native agent-branded operator card, local pause/resume/stop, emergency hotkey, parent-liveness protection and capture exclusion.
 - Keep exact-window background input as default; require local approval for foreground input, validate fresh window snapshots and bind saved grants to the engine provider.
 - Pin and verify release archives and complete extracted binary trees for Windows x64/ARM64, Linux x64/ARM64 and universal macOS. Preserve the existing Windows x64 installation cache.
-- Add an opt-in native macOS development build with a Swift operator, private embedded daemon and separate preview grants. Background input requires local approval and foreground is denied. Native compilation and live safety validation remain pending.
+- Add an opt-in native macOS development build with a Swift operator, private embedded daemon and separate preview grants. Background input follows the authorized device policy; foreground delivery is denied. This preview is excluded from standard releases and requires native platform validation.
 - Consolidate ComputerUse on Cua Driver; builds without a supported native guard leave ComputerUse unavailable. BrowserUse remains Playwright.
 - Bound stalled engine downloads without rejecting slow, progressing verified archives.
 - Add binary integrity regressions and document verified Linux X11 tests and remaining native desktop limitations.
+- Refresh the user, developer, security and release guides to reflect the current implementation and supported platforms.
+- Improve Marketplace metadata, native Settings categories and Command Palette presentation while preserving existing configuration and command IDs.
+- Defer device runtimes and offline project loading until needed, avoid hidden webview snapshots and polling, and reduce repeated audit and project state allocations. Add an opt-in startup benchmark and regression coverage.
 
 ## 0.11.5 - Live workspace authorization
 
