@@ -9,8 +9,6 @@ tsconfig.json
 build.mjs
 package-lock.json
 .github/**
-PLAN.md
-PRODUCT_SPEC.md
 *.vsix
 
 # Never publish local diagnostics, private configuration or credentials.
