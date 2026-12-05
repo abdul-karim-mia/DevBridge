@@ -1,7 +1,7 @@
 {
   "name": "devbridge",
   "displayName": "DevBridge",
-  "description": "Connect ChatGPT, Claude, Gemini and other web AI agents to VS Code and compatible editors (Cursor, Windsurf, VSCodium, Trae, Kiro, Positron) via MCP. Local access controls, OAuth and private credentials.",
+  "description": "Connect ChatGPT, Claude, Gemini and other web AI agents to your local workspace through MCP. Edit files, run commands, use Git, automate browsers and supported desktops, and collaborate with granular access controls.",
   "author": {
     "name": "Abdul Karim Mia",
     "url": "https://github.com/abdul-karim-mia"
@@ -20,14 +20,34 @@
   },
   "keywords": [
     "mcp",
+    "model-context-protocol",
     "ai",
+    "ai-agents",
     "chatgpt",
     "claude",
     "gemini",
+    "codex",
+    "automation",
+    "computer-use",
+    "browser-use",
+    "playwright",
+    "remote-development",
+    "multi-agent",
+    "collaboration",
+    "developer-tools",
+    "git",
+    "terminal",
+    "workspace",
+    "oauth",
+    "local-first",
     "cursor",
     "windsurf",
     "vscodium",
-    "developer-tools"
+    "open-source",
+    "cloudflare",
+    "ngrok",
+    "vscode",
+    "access-control"
   ],
   "engines": {
     "vscode": "^1.96.0"
@@ -70,229 +90,356 @@
     "commands": [
       {
         "command": "devbridge.openControlCenter",
-        "title": "DevBridge: Open Control Center"
+        "category": "DevBridge",
+        "title": "Open Control Center",
+        "icon": "$(layout-sidebar-left)"
       },
       {
         "command": "devbridge.toggleGateway",
-        "title": "DevBridge: Toggle Gateway"
+        "category": "DevBridge",
+        "title": "Toggle Gateway",
+        "icon": "$(plug)"
       },
       {
         "command": "devbridge.quickActions",
-        "title": "DevBridge: Quick Actions"
+        "category": "DevBridge",
+        "title": "Quick Actions",
+        "icon": "$(ellipsis)"
       },
       {
         "command": "devbridge.localServices",
-        "title": "DevBridge: Manage Local Services"
+        "category": "DevBridge",
+        "title": "Manage Local Services",
+        "icon": "$(server)"
       },
       {
         "command": "devbridge.automation",
-        "title": "DevBridge: BrowserUse and ComputerUse Settings"
+        "category": "DevBridge",
+        "title": "BrowserUse and ComputerUse Settings",
+        "icon": "$(browser)"
       },
       {
         "command": "devbridge.copyEndpoint",
-        "title": "DevBridge: Copy MCP Endpoint"
+        "category": "DevBridge",
+        "title": "Copy MCP Endpoint",
+        "icon": "$(copy)"
       },
       {
         "command": "devbridge.connectAgent",
-        "title": "DevBridge: Connect Agent / Export Config"
+        "category": "DevBridge",
+        "title": "Connect Agent / Export Config",
+        "icon": "$(person-add)"
       },
       {
         "command": "devbridge.prepareUninstall",
-        "title": "DevBridge: Reset Workspace / Prepare for Uninstall"
+        "category": "DevBridge",
+        "title": "Reset Workspace / Prepare for Uninstall"
       },
       {
         "command": "devbridge.openSettings",
-        "title": "DevBridge: Open Settings"
+        "category": "DevBridge",
+        "title": "Open Settings",
+        "icon": "$(settings-gear)"
       },
       {
         "command": "devbridge.openActivity",
-        "title": "DevBridge: Open Activity"
+        "category": "DevBridge",
+        "title": "Open Activity",
+        "icon": "$(pulse)"
       },
       {
         "command": "devbridge.openOutput",
-        "title": "DevBridge: Open Output"
+        "category": "DevBridge",
+        "title": "Open Output",
+        "icon": "$(output)"
       },
       {
         "command": "devbridge.connectionSetup",
-        "title": "DevBridge: Connection Setup"
+        "category": "DevBridge",
+        "title": "Connection Setup",
+        "icon": "$(tools)"
       },
       {
         "command": "devbridge.connect",
-        "title": "DevBridge: Connect"
+        "category": "DevBridge",
+        "title": "Connect",
+        "icon": "$(plug)"
       },
       {
         "command": "devbridge.disconnect",
-        "title": "DevBridge: Disconnect"
+        "category": "DevBridge",
+        "title": "Disconnect",
+        "icon": "$(debug-disconnect)"
       },
       {
         "command": "devbridge.permissions",
-        "title": "DevBridge: Permissions"
+        "category": "DevBridge",
+        "title": "Permissions",
+        "icon": "$(shield)"
       },
       {
         "command": "devbridge.agents",
-        "title": "DevBridge: Agents"
+        "category": "DevBridge",
+        "title": "Agents",
+        "icon": "$(organization)"
       },
       {
         "command": "devbridge.workspaces",
-        "title": "DevBridge: Manage Workspaces"
+        "category": "DevBridge",
+        "title": "Manage Workspaces",
+        "icon": "$(folder-library)"
       },
       {
         "command": "devbridge.shareGateway",
-        "title": "DevBridge: Share Gateway with Another Window"
+        "category": "DevBridge",
+        "title": "Share Gateway with Another Window",
+        "icon": "$(link)"
       },
       {
         "command": "devbridge.joinGateway",
-        "title": "DevBridge: Join Existing Gateway"
+        "category": "DevBridge",
+        "title": "Join Existing Gateway",
+        "icon": "$(link-external)"
       },
       {
         "command": "devbridge.restart",
-        "title": "DevBridge: Restart Gateway"
+        "category": "DevBridge",
+        "title": "Restart Gateway",
+        "icon": "$(refresh)"
       }
     ],
-    "configuration": {
-      "title": "DevBridge",
-      "properties": {
-        "devbridge.cloudflaredPath": {
-          "type": "string",
-          "default": "cloudflared",
-          "description": "Path to the official cloudflared executable.",
-          "scope": "machine"
-        },
-        "devbridge.ngrokSdkPath": {
-          "type": "string",
-          "default": "",
-          "description": "Experimental: absolute directory of an explicitly installed official @ngrok/ngrok@1.8.1 package outside workspace roots. Empty uses CLI. Requires stable hostname and saved token; manual startup only.",
-          "scope": "machine"
-        },
-        "devbridge.ngrokPath": {
-          "type": "string",
-          "default": "ngrok",
-          "description": "Path to the official ngrok executable.",
-          "scope": "machine"
-        },
-        "devbridge.shell": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "powershell",
-            "pwsh",
-            "cmd",
-            "sh",
-            "bash",
-            "zsh",
-            "fish"
-          ],
-          "default": "auto",
-          "description": "Local shell for approved command scripts. Auto uses Windows PowerShell or /bin/sh. Other shells must be installed and available on PATH.",
-          "scope": "machine"
-        },
-        "devbridge.executionEnvironment": {
-          "type": "string",
-          "enum": [
-            "minimal",
-            "project",
-            "inherited"
-          ],
-          "default": "inherited",
-          "scope": "machine",
-          "description": "Environment inherited by managed command jobs. Minimal retains essential runtime variables; Project adds explicitly approved host variable names; Inherited retains previous behavior. Not a sandbox."
-        },
-        "devbridge.executionEnvironmentVariables": {
-          "type": "array",
-          "items": {
-            "type": "string"
+    "configuration": [
+      {
+        "id": "devbridge.connection",
+        "title": "Connection",
+        "order": 1,
+        "properties": {
+          "devbridge.cloudflaredPath": {
+            "type": "string",
+            "default": "cloudflared",
+            "description": "Path to the official cloudflared executable.",
+            "scope": "machine",
+            "order": 1
           },
-          "default": [],
-          "scope": "machine",
-          "description": "Host variable names to include in Project mode. Values are never displayed by DevBridge."
-        },
-        "devbridge.notifyJobs": {
-          "type": "boolean",
-          "default": true,
-          "scope": "machine",
-          "description": "Notify about failed managed jobs and successful jobs lasting at least 30 seconds."
-        },
-        "devbridge.logTaskLabels": {
-          "type": "boolean",
-          "default": false,
-          "scope": "machine",
-          "description": "Include sanitized agent task labels in VS Code output logs, which may persist to disk."
-        },
-        "devbridge.automaticAgentAvatars": {
-          "type": "boolean",
-          "default": true,
-          "scope": "machine",
-          "description": "Fetch bounded public HTTPS PNG avatars from authenticated client metadata. Disable to use bundled logos and local initials only. No third-party favicon service."
-        },
-        "devbridge.persistAudit": {
-          "type": "boolean",
-          "default": false,
-          "scope": "machine",
-          "description": "Retain up to 1000 metadata-only audit records per workspace across restarts."
-        },
-        "devbridge.maxOutputChars": {
-          "type": "number",
-          "default": 12000,
-          "minimum": 1000,
-          "maximum": 100000,
-          "description": "Maximum returned characters per tool response."
-        },
-        "devbridge.sessionHours": {
-          "type": "number",
-          "default": 8,
-          "minimum": 1,
-          "maximum": 168,
-          "description": "Lifetime of new agent credentials in hours."
-        },
-        "devbridge.localPort": {
-          "type": "number",
-          "default": 0,
-          "minimum": 0,
-          "maximum": 65535,
-          "description": "Local MCP port. Use a fixed port for a preconfigured named tunnel; zero picks a free port."
-        },
-        "devbridge.cloudflareProtocol": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "http2",
-            "quic"
-          ],
-          "default": "auto",
-          "description": "Cloudflare transport protocol. Try HTTP/2 when UDP is blocked."
-        },
-        "devbridge.transport": {
-          "type": "string",
-          "enum": [
-            "Automatic",
-            "JSON",
-            "SSE"
-          ],
-          "default": "Automatic",
-          "description": "MCP response transport. Automatic uses SSE except on Cloudflare Quick Tunnel, which requires JSON."
-        },
-        "devbridge.performance": {
-          "type": "string",
-          "enum": [
-            "Lightweight",
-            "Balanced",
-            "Performance"
-          ],
-          "default": "Balanced",
-          "description": "Bound concurrent MCP requests, per-agent requests, queued requests and command jobs."
-        },
-        "devbridge.legacySse": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable legacy HTTP+SSE for manual bearer credentials on streaming-capable providers. Never enabled on Quick Tunnel."
-        },
-        "devbridge.autoReconnect": {
-          "type": "boolean",
-          "default": false,
-          "description": "Opt in to at most three recovery attempts for the same configured stable endpoint and authorized editor folders after unexpected tunnel exit."
+          "devbridge.ngrokPath": {
+            "type": "string",
+            "default": "ngrok",
+            "description": "Path to the official ngrok executable.",
+            "scope": "machine",
+            "order": 2
+          },
+          "devbridge.ngrokSdkPath": {
+            "type": "string",
+            "default": "",
+            "scope": "machine",
+            "order": 3,
+            "markdownDescription": "**Experimental.** Absolute directory of an explicitly installed official `@ngrok/ngrok@1.8.1` package outside authorized workspace roots. Empty uses the CLI. Requires a stable hostname and saved token; manual startup only."
+          },
+          "devbridge.localPort": {
+            "type": "number",
+            "default": 0,
+            "minimum": 0,
+            "maximum": 65535,
+            "description": "Local MCP port. Use a fixed port for a preconfigured named tunnel; zero picks a free port.",
+            "scope": "window",
+            "order": 4
+          },
+          "devbridge.transport": {
+            "type": "string",
+            "enum": [
+              "Automatic",
+              "JSON",
+              "SSE"
+            ],
+            "default": "Automatic",
+            "description": "MCP response transport. Automatic uses SSE except on Cloudflare Quick Tunnel, which requires JSON.",
+            "scope": "window",
+            "order": 5,
+            "enumDescriptions": [
+              "Use SSE where supported; JSON for Cloudflare Quick Tunnel.",
+              "Return JSON responses.",
+              "Use streaming responses where supported."
+            ]
+          },
+          "devbridge.cloudflareProtocol": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "http2",
+              "quic"
+            ],
+            "default": "auto",
+            "description": "Cloudflare transport protocol. Try HTTP/2 when UDP is blocked.",
+            "scope": "window",
+            "order": 6,
+            "enumDescriptions": [
+              "Let cloudflared select the transport.",
+              "Use HTTP/2 over TCP, useful when UDP is blocked.",
+              "Use QUIC over UDP."
+            ]
+          },
+          "devbridge.legacySse": {
+            "type": "boolean",
+            "default": false,
+            "scope": "window",
+            "order": 7,
+            "markdownDescription": "Enable legacy HTTP+SSE for manual bearer credentials on streaming-capable providers. Never enabled on Quick Tunnel; modern device tools are not exposed through legacy SSE."
+          },
+          "devbridge.autoReconnect": {
+            "type": "boolean",
+            "default": false,
+            "scope": "window",
+            "order": 8,
+            "markdownDescription": "Opt in to at most three recovery attempts for the same verified stable endpoint and authorized editor folders. Does not grant new access or recover temporary tunnel URLs."
+          }
+        }
+      },
+      {
+        "id": "devbridge.execution",
+        "title": "Execution",
+        "order": 2,
+        "properties": {
+          "devbridge.shell": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "powershell",
+              "pwsh",
+              "cmd",
+              "sh",
+              "bash",
+              "zsh",
+              "fish"
+            ],
+            "default": "auto",
+            "description": "Local shell for approved command scripts. Auto uses Windows PowerShell or /bin/sh. Other shells must be installed and available on PATH.",
+            "scope": "machine",
+            "order": 1,
+            "enumDescriptions": [
+              "Choose the host default: Windows PowerShell or /bin/sh.",
+              "Windows PowerShell.",
+              "PowerShell 7 (pwsh).",
+              "Windows Command Prompt.",
+              "POSIX sh.",
+              "Bash.",
+              "Zsh.",
+              "Fish."
+            ]
+          },
+          "devbridge.executionEnvironment": {
+            "type": "string",
+            "enum": [
+              "minimal",
+              "project",
+              "inherited"
+            ],
+            "default": "inherited",
+            "scope": "machine",
+            "order": 2,
+            "enumDescriptions": [
+              "Essential system and runtime variables.",
+              "Minimal environment plus explicitly approved variable names.",
+              "Inherit the host environment for compatibility."
+            ],
+            "markdownDescription": "Environment inherited by managed command jobs. Project mode adds the names listed in `#devbridge.executionEnvironmentVariables#`. **Not a sandbox**; commands run as the local OS user."
+          },
+          "devbridge.executionEnvironmentVariables": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "scope": "machine",
+            "order": 3,
+            "markdownDescription": "Host variable names included in Project mode (`#devbridge.executionEnvironment#`). Values are never displayed by DevBridge. Approve only variables needed by trusted commands."
+          }
+        }
+      },
+      {
+        "id": "devbridge.performance",
+        "title": "Performance",
+        "order": 3,
+        "properties": {
+          "devbridge.performance": {
+            "type": "string",
+            "enum": [
+              "Lightweight",
+              "Balanced",
+              "Performance"
+            ],
+            "default": "Balanced",
+            "description": "Bound concurrent MCP requests, per-agent requests, queued requests and command jobs.",
+            "scope": "window",
+            "order": 1,
+            "enumDescriptions": [
+              "8 concurrent requests, 2 per agent, 16 queued, 2 jobs.",
+              "16 concurrent requests, 4 per agent, 32 queued, 4 jobs.",
+              "32 concurrent requests, 8 per agent, 64 queued, 8 jobs."
+            ]
+          },
+          "devbridge.maxOutputChars": {
+            "type": "number",
+            "default": 12000,
+            "minimum": 1000,
+            "maximum": 100000,
+            "description": "Maximum returned characters per tool response.",
+            "scope": "window",
+            "order": 2
+          }
+        }
+      },
+      {
+        "id": "devbridge.privacy",
+        "title": "Security & Privacy",
+        "order": 4,
+        "properties": {
+          "devbridge.sessionHours": {
+            "type": "number",
+            "default": 8,
+            "minimum": 1,
+            "maximum": 168,
+            "description": "Lifetime of new agent credentials in hours.",
+            "scope": "window",
+            "order": 1
+          },
+          "devbridge.persistAudit": {
+            "type": "boolean",
+            "default": false,
+            "scope": "machine",
+            "description": "Retain up to 1000 metadata-only audit records per workspace across restarts.",
+            "order": 2
+          },
+          "devbridge.automaticAgentAvatars": {
+            "type": "boolean",
+            "default": true,
+            "scope": "machine",
+            "order": 3,
+            "markdownDescription": "Fetch bounded public HTTPS PNG avatars from authenticated client metadata. Disable to use bundled logos and local initials only. No third-party favicon service."
+          }
+        }
+      },
+      {
+        "id": "devbridge.logging",
+        "title": "Notifications & Logging",
+        "order": 5,
+        "properties": {
+          "devbridge.notifyJobs": {
+            "type": "boolean",
+            "default": true,
+            "scope": "machine",
+            "description": "Notify about failed managed jobs and successful jobs lasting at least 30 seconds.",
+            "order": 1
+          },
+          "devbridge.logTaskLabels": {
+            "type": "boolean",
+            "default": false,
+            "scope": "machine",
+            "description": "Include sanitized agent task labels in VS Code output logs, which may persist to disk.",
+            "order": 2
+          }
         }
       }
-    }
+    ]
   },
   "scripts": {
     "build": "node build.mjs",
@@ -330,5 +477,23 @@
     "prettier": "3.10.1",
     "tsx": "^4.20.6",
     "typescript": "5.9.3"
-  }
+  },
+  "galleryBanner": {
+    "color": "#111819",
+    "theme": "dark"
+  },
+  "pricing": "Free",
+  "qna": "https://github.com/abdul-karim-mia/DevBridge/issues",
+  "badges": [
+    {
+      "url": "https://github.com/abdul-karim-mia/DevBridge/actions/workflows/ci.yml/badge.svg",
+      "href": "https://github.com/abdul-karim-mia/DevBridge/actions/workflows/ci.yml",
+      "description": "Continuous integration"
+    },
+    {
+      "url": "https://img.shields.io/badge/license-MIT-green.svg",
+      "href": "https://github.com/abdul-karim-mia/DevBridge/blob/main/LICENSE",
+      "description": "MIT license"
+    }
+  ]
 }

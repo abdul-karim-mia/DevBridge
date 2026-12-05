@@ -28,7 +28,7 @@ The status bar and Quick Actions provide shortcuts. Settings can open the Contro
 
 ## Runtime settings reference
 
-The Control Center stores connection and device selections locally. The following VS Code settings use the devbridge namespace; the manifest is the authoritative list of defaults and validation rules.
+The Control Center stores connection and device selections locally. In VS Code Settings, DevBridge organizes the following settings into Connection, Execution, Performance, Security & Privacy, and Notifications & Logging. All setting IDs retain the devbridge namespace; the manifest is the authoritative list of defaults and validation rules.
 
 | Setting suffix | Default / meaning |
 | --- | --- |

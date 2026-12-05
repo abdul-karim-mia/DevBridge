@@ -5,11 +5,21 @@ exports.run = async () => {
   assert.ok(extension);
   await extension.activate();
   assert.ok(extension.isActive);
+  const groups = extension.packageJSON.contributes.configuration;
+  assert.equal(groups.length, 5);
+  const settings = vscode.workspace.getConfiguration('devbridge');
+  const properties = groups.flatMap((group) => Object.entries(group.properties));
+  assert.equal(properties.length, 18);
+  assert.equal(new Set(properties.map(([key]) => key)).size, 18);
+  for (const [key, schema] of properties) {
+    assert.deepEqual(settings.inspect(key.slice('devbridge.'.length)).defaultValue, schema.default);
+  }
   const commands = await vscode.commands.getCommands(true);
   for (const command of [
     'devbridge.connect',
     'devbridge.toggleGateway',
     'devbridge.quickActions',
+    'devbridge.automation',
     'devbridge.copyEndpoint',
     'devbridge.connectAgent',
     'devbridge.openSettings',
