@@ -19,7 +19,7 @@ import {
   cuaPolicy,
   cuaSchema,
 } from './cua-provider';
-import { CuaOperator } from './cua-operator';
+import { CuaOperator, type CuaOperatorControl } from './cua-operator';
 import { CuaRuntime } from './cua-runtime';
 
 const browserTools = new Set([
@@ -200,7 +200,7 @@ export class AutomationManager {
   private approvalRevisions = new Map<string, number>();
   private sessions = new Map<string, Promise<Session>>();
   private generations = new Map<Engine, number>();
-  private cuaOperators = new Map<string, Promise<CuaOperator>>();
+  private cuaOperators = new Map<string, Promise<CuaOperatorControl>>();
   constructor(
     private readonly storage: string,
     private readonly changed: () => void = () => {},
@@ -217,7 +217,7 @@ export class AutomationManager {
   private authorize(engine: Engine, agent: string) {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(agent)) throw Error('Invalid agent id');
     if (engine === 'computer' && this.useCua && !cuaSupportedPlatform())
-      throw Error('Cua Driver requires Windows x64');
+      throw Error('Cua Driver has no validated native operator guard for this platform');
     if (engine === 'computer' && [...(this.enabled.get(engine) || [])].some((a) => a !== agent))
       throw Error('ComputerUse requires exclusive desktop ownership');
     const set = this.enabled.get(engine) || new Set<string>();

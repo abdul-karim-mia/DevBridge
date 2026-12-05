@@ -95,26 +95,71 @@ export async function verifiedCuaDirectory(dir: string, artifact: CuaArtifact) {
     return false;
   }
 }
-async function downloadPinnedArchive(artifact: CuaArtifact) {
-  const res = await fetch(cuaReleaseBase + artifact.archive, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok || !res.body) throw Error('Cua release download failed: ' + res.status);
-  const reader = res.body.getReader();
-  let length = 0;
-  const parts: Buffer[] = [];
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      length += value.byteLength;
-      if (length > artifact.size) throw Error('Cua release archive exceeds pinned size');
-      parts.push(Buffer.from(value));
+/** Permit slow but progressing downloads; bound idle stalls, total time and bytes.
+ * Only a complete archive matching the pinned SHA-256 may reach extraction. */
+export async function downloadPinnedArchive(
+  artifact: CuaArtifact,
+  request: typeof fetch = fetch,
+  limits = { idleMs: 30_000, totalMs: 600_000 },
+) {
+  const controller = new AbortController();
+  const total = setTimeout(
+    () => controller.abort(Error('Cua download deadline exceeded')),
+    limits.totalMs,
+  );
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const progress = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => controller.abort(Error('Cua download stalled')), limits.idleMs);
+  };
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const readWithAbort = async <T>(pending: Promise<T>): Promise<T> => {
+    controller.signal.throwIfAborted();
+    let onAbort!: () => void;
+    try {
+      return await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(controller.signal.reason);
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          if (controller.signal.aborted) onAbort();
+        }),
+      ]);
+    } finally {
+      controller.signal.removeEventListener('abort', onAbort);
     }
-    return Buffer.concat(parts, length);
+  };
+  try {
+    progress();
+    const res = await readWithAbort(
+      request(cuaReleaseBase + artifact.archive, {
+        redirect: 'follow',
+        signal: controller.signal,
+      }),
+    );
+    if (!res.ok || !res.body) throw Error('Cua release download failed: ' + res.status);
+    reader = res.body.getReader();
+    progress();
+    const archive = Buffer.alloc(artifact.size);
+    let length = 0;
+    while (true) {
+      const { done, value } = await readWithAbort(reader.read());
+      if (done) break;
+      if (!value.byteLength) continue;
+      if (length + value.byteLength > artifact.size)
+        throw Error('Cua release archive exceeds pinned size');
+      archive.set(value, length);
+      length += value.byteLength;
+      progress();
+    }
+    if (length !== artifact.size) throw Error('Cua release archive checksum mismatch');
+    await verifyCuaArchive(archive, artifact);
+    return archive;
   } finally {
-    await reader.cancel().catch(() => {});
+    clearTimeout(total);
+    clearTimeout(idle);
+    controller.abort();
+    void reader?.cancel().catch(() => {});
   }
 }
 /** Private verified native installation, no user-global daemon, installer script or npm lifecycle. */

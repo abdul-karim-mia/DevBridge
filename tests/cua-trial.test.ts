@@ -30,7 +30,9 @@ import {
   sameCuaPath,
   canonicalCuaDirectory,
 } from '../src/core/automation/cua-provider';
-import { constrainSnapshot, assertCuaTarget } from '../src/core/automation/cua-runtime';
+import { CuaRuntime, constrainSnapshot, assertCuaTarget } from '../src/core/automation/cua-runtime';
+import type { CuaOperatorControl, CuaOperatorState } from '../src/core/automation/cua-operator';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 
 test('Cua path checks tolerate Windows casing but reject relocated paths', async () => {
   assert.equal(
@@ -179,6 +181,16 @@ test('operator and agent host targets fail closed', () => {
     'C:\\Apps\\Code - Insiders.exe',
     'ChatGPT.exe',
     'cua-driver.exe',
+    'Visual Studio Code.app',
+    'Code Helper (Plugin)',
+    'System Settings',
+    'System Preferences',
+    'Keychain Access',
+    'Passwords',
+    'com.microsoft.VSCode',
+    'com.apple.systempreferences',
+    'com.apple.keychainaccess',
+    'com.1password.1password',
   ])
     assert.throws(
       () => assertCuaTarget({ pid: 11, window_id: 1, app_name: name }, [10]),
@@ -187,6 +199,57 @@ test('operator and agent host targets fail closed', () => {
   assert.doesNotThrow(() =>
     assertCuaTarget({ pid: 11, window_id: 1, app_name: 'Notepad.exe' }, [10]),
   );
+  assert.throws(
+    () =>
+      assertCuaTarget(
+        {
+          pid: 11,
+          window_id: 1,
+          app_name: 'Localized name',
+          bundle_id: 'com.apple.systempreferences',
+        },
+        [10],
+      ),
+    /protected/,
+  );
+});
+
+test('Cua runtime refuses both the owned daemon and transport proxy before upstream access', async () => {
+  const state: CuaOperatorState = {
+    guardPid: 1001,
+    driverPid: 1002,
+    hwnd: 1003,
+    mode: 'running',
+    epoch: 3,
+    seq: 1,
+    visible: true,
+    hotkey: true,
+    affinity: true,
+    at: Date.now(),
+    error: '',
+    rect: [0, 0, 20, 20],
+  };
+  let finished = 0;
+  const guard: CuaOperatorControl = {
+    directory: 'fixture',
+    running: () => state,
+    transitioned: () => false,
+    attach: async () => state,
+    begin: async () => state,
+    finish: () => {
+      finished++;
+    },
+    stop: () => assert.fail('protected target must be rejected before dispatch'),
+    dispose: async () => true,
+  };
+  const client = {
+    callTool: () => assert.fail('protected process must not reach upstream'),
+  } as unknown as Client;
+  const runtime = new CuaRuntime(client, guard, 1002, 3, 1004);
+  for (const pid of [1001, 1002, 1004]) {
+    await assert.rejects(runtime.call('get_window_state', { pid, window_id: 900 }), /protected/);
+  }
+  assert.equal(finished, 3);
 });
 test('Cua grants persist only for the same provider after clean shutdown', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cua-grants-'));

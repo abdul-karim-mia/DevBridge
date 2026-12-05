@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { cuaArtifactFor, cuaVersion, type CuaArtifact } from '../src/core/automation/cua-artifacts';
 import {
   selectCuaProvider,
+  downloadPinnedArchive,
   verifiedCuaDirectory,
   verifyCuaArchive,
 } from '../src/core/automation/cua-provider';
@@ -35,6 +36,67 @@ test('all six platform targets resolve exact pinned artifacts without enabling u
   assert.equal(cuaArtifactFor('darwin', 'x64'), cuaArtifactFor('darwin', 'arm64'));
   assert.equal(cuaArtifactFor('freebsd', 'x64'), undefined);
   assert.equal(cuaArtifactFor('linux', 'ia32'), undefined);
+});
+
+test('Cua download accepts complete verified bytes and rejects truncated, oversized and altered archives', async () => {
+  const bytes = Buffer.from('verified fixture');
+  const artifact: CuaArtifact = {
+    id: 'test',
+    archive: 'test',
+    entry: 'driver',
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    files: {},
+  };
+  const request =
+    (data: Buffer): typeof fetch =>
+    async () =>
+      new Response(new Uint8Array(data));
+  assert.deepEqual(await downloadPinnedArchive(artifact, request(bytes)), bytes);
+  await assert.rejects(downloadPinnedArchive(artifact, request(bytes.subarray(1))), /checksum/);
+  await assert.rejects(
+    downloadPinnedArchive(artifact, request(Buffer.alloc(bytes.length))),
+    /checksum/,
+  );
+  await assert.rejects(
+    downloadPinnedArchive(artifact, request(Buffer.concat([bytes, bytes]))),
+    /exceeds pinned size/,
+  );
+});
+
+test('Cua download resets its idle deadline only on byte progress and bounds stalled reads', async () => {
+  const bytes = Buffer.from('abc');
+  const artifact: CuaArtifact = {
+    id: 'test',
+    archive: 'test',
+    entry: 'driver',
+    size: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    files: {},
+  };
+  let aborted = false;
+  const stalled: typeof fetch = async (_url, init) => {
+    init?.signal?.addEventListener('abort', () => {
+      aborted = true;
+    });
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([97]));
+        },
+      }),
+    );
+  };
+  await assert.rejects(
+    downloadPinnedArchive(artifact, stalled, { idleMs: 30, totalMs: 1000 }),
+    /stalled/,
+  );
+  assert.equal(aborted, true);
+  const pending: typeof fetch = async () => new Promise<Response>(() => {});
+  await assert.rejects(
+    downloadPinnedArchive(artifact, pending, { idleMs: 1000, totalMs: 30 }),
+    /deadline/,
+  );
 });
 
 test('Cua recursive verifier rejects extra files and directories, missing files, mutation, links and unsafe executable modes', async () => {

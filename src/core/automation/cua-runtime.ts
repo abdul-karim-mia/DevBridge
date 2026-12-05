@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { cuaInputs, normalizeCuaArgs } from './cua-provider';
-import type { CuaOperator, CuaOperatorState } from './cua-operator';
+import type { CuaOperatorControl, CuaOperatorState } from './cua-operator';
 
 type Result = Awaited<ReturnType<Client['callTool']>>;
 type WindowIdentity = {
   pid: number;
   window_id: number;
   app_name: string;
+  bundle_id?: string;
   bounds?: { x: number; y: number; width: number; height: number };
 };
 type Snapshot = {
@@ -22,15 +23,19 @@ type Snapshot = {
 const record = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 function protectedApplication(name: string) {
-  const base = name.toLowerCase().split(/[\\/]/).pop() || '';
-  // Approval windows are in the VS Code host. Protect all host variants and
-  // agent client apps from direct input during this limited trial.
-  return /^(code(?: - (?:insiders|oss))?|visual studio code(?: - insiders)?|vscodium|cursor|windsurf|chatgpt|claude|cua-driver(?:-uia)?|cua-cursor-theme)(?:\.exe)?$/.test(
+  const base = (name.toLowerCase().split(/[\\/]/).pop() || '').replace(/\.(?:exe|app)$/, '');
+  // Approval and credential surfaces must not become remote automation targets.
+  // Match both macOS bundle IDs and the native window owner's display name.
+  return /^(code(?: - (?:insiders|oss))?(?: helper(?: \(.*\))?)?|visual studio code(?: - insiders)?|vscodium|cursor|windsurf|chatgpt|claude|cua-driver(?:-uia)?|cua-cursor-theme|system settings|system preferences|keychain access|passwords|1password|com\.microsoft\.vscode(?:insiders)?|com\.apple\.(?:systempreferences|keychainaccess|passwords)|com\.1password\.1password|com\.agilebits\.onepassword7)$/.test(
     base,
   );
 }
 export function assertCuaTarget(window: WindowIdentity, protectedPids: number[]) {
-  if (protectedPids.includes(window.pid) || protectedApplication(window.app_name))
+  if (
+    protectedPids.includes(window.pid) ||
+    protectedApplication(window.app_name) ||
+    (window.bundle_id !== undefined && protectedApplication(window.bundle_id))
+  )
     throw Error('Cua target is a protected operator or agent host');
 }
 export function constrainSnapshot(args: Record<string, unknown>, snapshot: Snapshot | undefined) {
@@ -92,6 +97,7 @@ function getWindows(result: Result): WindowIdentity[] {
         pid: Number(r.pid),
         window_id: Number(r.window_id),
         app_name: r.app_name,
+        bundle_id: typeof r.bundle_id === 'string' ? r.bundle_id : undefined,
         bounds: parseBounds(r.bounds),
       },
     ];
@@ -150,9 +156,10 @@ export class CuaRuntime {
   private busy = false;
   constructor(
     private readonly client: Client,
-    readonly operator: CuaOperator,
+    readonly operator: CuaOperatorControl,
     private readonly pid: number,
     private readonly epoch: number,
+    private readonly proxyPid?: number,
   ) {}
   private upstream(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     return this.client.callTool({ name, arguments: args }, undefined, { timeout: 15000, signal });
@@ -187,14 +194,16 @@ export class CuaRuntime {
       if (args.pid !== undefined && args.window_id !== undefined) {
         const targetPid = Number(args.pid),
           windowId = Number(args.window_id);
-        if ([process.pid, this.pid, ready.guardPid].includes(targetPid) || windowId === ready.hwnd)
+        const protectedPids = [process.pid, this.pid, ready.guardPid];
+        if (this.proxyPid !== undefined) protectedPids.push(this.proxyPid);
+        if (protectedPids.includes(targetPid) || windowId === ready.hwnd)
           throw Error('Cua target is protected');
         dispatched = true;
         const windows = getWindows(await this.upstream('list_windows', { pid: targetPid }, signal));
         dispatched = false;
         const window = windows.find((w) => w.pid === targetPid && w.window_id === windowId);
         if (!window) throw Error('Target window no longer exists');
-        assertCuaTarget(window, [process.pid, this.pid, ready.guardPid]);
+        assertCuaTarget(window, protectedPids);
         target = window;
         this.checkEpoch();
       }

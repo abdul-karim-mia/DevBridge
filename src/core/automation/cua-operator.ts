@@ -24,9 +24,23 @@ export interface CuaOperatorState {
   error: string;
   rect: number[];
 }
+/** Contract for a platform-native operator. Implementations must independently
+ * stop their owned engine, acknowledge each operation, and latch unclean exits.
+ * A transport proxy must not substitute for the owned runtime identity. */
+export interface CuaOperatorControl {
+  readonly directory: string;
+  running(): CuaOperatorState;
+  transitioned(epoch: number): boolean;
+  attach(pid: number, startedAt: number, epoch: number): Promise<CuaOperatorState>;
+  begin(operation: string, delivery: string, signal?: AbortSignal): Promise<CuaOperatorState>;
+  finish(epoch: number, operation: string, failed: boolean): void;
+  stop(): void;
+  dispose(orderly?: boolean): Promise<boolean>;
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** A guard stays alive across a locally initiated Pause/Resume; driver sessions do not. */
-export class CuaOperator {
+export class CuaOperator implements CuaOperatorControl {
   private child?: ChildProcess;
   private terminal = false;
   private seq = 0;
