@@ -1,4 +1,4 @@
-/** Verified Cua Driver provider for Windows x64. */
+/** Pinned Cua Driver installer; runtime activation requires a verified operator guard. */
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -6,9 +6,11 @@ import { dirname, isAbsolute, join, posix, win32 } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { InstalledEngine } from './installer';
+import { cuaVersion, cuaArtifactFor, cuaReleaseBase, type CuaArtifact } from './cua-artifacts';
+export { cuaVersion, cuaArtifactFor, type CuaArtifact } from './cua-artifacts';
 
 declare const __DEVBRIDGE_CUA_GUARD__: string;
-export const cuaVersion = '0.73.0';
+// Binary availability is separate from production operator support.
 export const cuaSupportedPlatform = (platform = process.platform, arch = process.arch) =>
   platform === 'win32' && arch === 'x64';
 export const selectCuaProvider = (
@@ -20,24 +22,12 @@ export const cuaEnabled = selectCuaProvider(
   typeof __DEVBRIDGE_CUA_GUARD__ !== 'undefined' && !!__DEVBRIDGE_CUA_GUARD__,
 );
 
-const release = 'cua-driver-rs-0.73.0-windows-x86_64-binary.zip';
-export const cuaArchiveUrl =
-  'https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.0/' + release;
-const archiveSize = 33120362;
-const archiveHash = '39302a75c925a7ac842d9b9941f23415d50b8a3151d6d8f69997300902d41b37';
-const files: Record<string, string> = {
-  'cua-cursor-theme.exe': 'c6a6dd96c5278b4104699530cc320b2efb5ec0e371d72c2c74ddb074a85d53bb',
-  'cua-driver-uia.exe': '14baa2bf5e4ceedf4ad7134f9993001d313857c531f1517d2f8b567e942595d3',
-  'cua-driver.exe': '3319d19e0f4b0278cd739850cd45c2992e59114c4b52cb792113921737a061ac',
-  'cua_driver_abi.h': 'c17169f41da321baa5e7e953323c3ad660b00790176ba381e93189fba3506587',
-  'cua_driver_node_runtime.node':
-    '0808d782d3a2460555c4918caa059eb6a65124a927cbfb99a9058014dc38d80a',
-  'cua_driver_sdk.dll': 'a6ad3f7d499b447210bc51f87747adf4298fb03dba2a16f5662a69062b305099',
-};
+const windowsArtifact = cuaArtifactFor('win32', 'x64')!;
+export const cuaArchiveUrl = cuaReleaseBase + windowsArtifact.archive;
 const hash = (value: Buffer) => createHash('sha256').update(value).digest('hex');
 const exec = promisify(execFile);
-export async function verifyCuaArchive(bytes: Buffer) {
-  if (bytes.length !== archiveSize || hash(bytes) !== archiveHash)
+export async function verifyCuaArchive(bytes: Buffer, artifact = windowsArtifact) {
+  if (bytes.length !== artifact.size || hash(bytes) !== artifact.sha256)
     throw Error('Cua release archive checksum mismatch');
 }
 // VS Code's fsPath and native realpath can disagree on Windows path casing.
@@ -63,26 +53,50 @@ export async function canonicalCuaDirectory(dir: string): Promise<string> {
   return canonical;
 }
 
-async function verifiedDirectory(dir: string) {
+/** Verify the entire pinned tree, including nested assets. Never follow links
+ * or accept extra files; installer scripts in upstream archives are not run. */
+export async function verifiedCuaDirectory(dir: string, artifact: CuaArtifact) {
   try {
     await canonicalCuaDirectory(dir);
-    const entries = await readdir(dir);
-    if (entries.length !== Object.keys(files).length) return false;
-    for (const name of entries) {
-      if (!Object.hasOwn(files, name)) return false;
-      const file = join(dir, name);
-      const info = await lstat(file);
-      if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > 40_000_000)
-        return false;
-      if (hash(await readFile(file)) !== files[name]) return false;
+    const remaining = new Set(Object.keys(artifact.files));
+    const directories = new Set<string>();
+    for (const name of remaining) {
+      for (let parent = posix.dirname(name); parent !== '.'; parent = posix.dirname(parent))
+        directories.add(parent);
     }
-    return true;
+    const walk = async (folder: string, prefix: string): Promise<boolean> => {
+      for (const name of await readdir(folder)) {
+        const rel = prefix + name;
+        const file = join(folder, name);
+        const info = await lstat(file);
+        if (info.isSymbolicLink()) return false;
+        if (info.isDirectory()) {
+          if (!directories.delete(rel) || !(await walk(file, rel + '/'))) return false;
+        } else {
+          if (
+            !remaining.delete(rel) ||
+            !info.isFile() ||
+            info.nlink !== 1 ||
+            info.size > 128_000_000
+          )
+            return false;
+          if (
+            process.platform !== 'win32' &&
+            ((info.mode & 0o022) !== 0 || (rel === artifact.entry && (info.mode & 0o100) === 0))
+          )
+            return false;
+          if (hash(await readFile(file)) !== artifact.files[rel]) return false;
+        }
+      }
+      return true;
+    };
+    return (await walk(dir, '')) && remaining.size === 0 && directories.size === 0;
   } catch {
     return false;
   }
 }
-async function downloadPinnedArchive() {
-  const res = await fetch(cuaArchiveUrl, {
+async function downloadPinnedArchive(artifact: CuaArtifact) {
+  const res = await fetch(cuaReleaseBase + artifact.archive, {
     redirect: 'follow',
     signal: AbortSignal.timeout(120_000),
   });
@@ -95,7 +109,7 @@ async function downloadPinnedArchive() {
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > archiveSize) throw Error('Cua release archive exceeds pinned size');
+      if (length > artifact.size) throw Error('Cua release archive exceeds pinned size');
       parts.push(Buffer.from(value));
     }
     return Buffer.concat(parts, length);
@@ -106,16 +120,19 @@ async function downloadPinnedArchive() {
 /** Private verified native installation, no user-global daemon, installer script or npm lifecycle. */
 export async function prepareCua(
   storage: string,
-  download = downloadPinnedArchive,
+  download?: () => Promise<Buffer>,
 ): Promise<InstalledEngine> {
-  if (!cuaSupportedPlatform()) throw Error('Cua Driver integration supports Windows x64 only');
+  const artifact = cuaArtifactFor();
+  if (!artifact) throw Error('No pinned Cua binary for this platform');
   if (!isAbsolute(storage)) throw Error('Cua storage must be absolute');
-  const parent = join(storage, 'cua-driver', cuaVersion);
-  await mkdir(parent, { recursive: true });
+  // Preserve the existing Windows x64 cache; other architectures have private trees.
+  const versionRoot = join(storage, 'cua-driver', cuaVersion);
+  const parent = artifact.id === 'win32-x64' ? versionRoot : join(versionRoot, artifact.id);
+  await mkdir(parent, { recursive: true, mode: 0o700 });
   // Never launch from a relocated or symlinked engine path.
   const root = await canonicalCuaDirectory(parent);
   const directory = join(root, 'bin');
-  if (!(await verifiedDirectory(directory))) {
+  if (!(await verifiedCuaDirectory(directory, artifact))) {
     // Do not delete or silently repair an unknown existing installation.
     try {
       await lstat(directory);
@@ -126,38 +143,41 @@ export async function prepareCua(
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
     const staging = join(root, 'install-' + randomUUID());
-    await mkdir(staging);
+    await mkdir(staging, { mode: 0o700 });
     try {
-      const archive = await download();
-      await verifyCuaArchive(archive);
-      const zip = join(staging, release);
+      const archive = await (download ? download() : downloadPinnedArchive(artifact));
+      await verifyCuaArchive(archive, artifact);
+      const archiveFile = join(staging, artifact.archive);
       const extracted = join(staging, 'bin');
-      await writeFile(zip, archive, { flag: 'wx' });
-      await mkdir(extracted);
-      const tar = join(
-        process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
-        'System32',
-        'tar.exe',
-      );
+      await writeFile(archiveFile, archive, { flag: 'wx', mode: 0o600 });
+      await mkdir(extracted, { mode: 0o700 });
+      const tar =
+        process.platform === 'win32'
+          ? join(
+              process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
+              'System32',
+              'tar.exe',
+            )
+          : '/usr/bin/tar';
       if (!isAbsolute(tar)) throw Error('System archive extractor unavailable');
-      await exec(tar, ['-xf', zip, '-C', extracted], {
+      await exec(tar, ['-xf', archiveFile, '-C', extracted], {
         cwd: staging,
         windowsHide: true,
         timeout: 30_000,
         maxBuffer: 1024 * 1024,
       });
-      if (!(await verifiedDirectory(extracted)))
+      if (!(await verifiedCuaDirectory(extracted, artifact)))
         throw Error('Extracted Cua binaries did not match the pinned manifest');
       try {
         await rename(extracted, directory);
       } catch (error) {
-        if (!(await verifiedDirectory(directory))) throw error;
+        if (!(await verifiedCuaDirectory(directory, artifact))) throw error;
       }
     } finally {
       await rm(staging, { recursive: true, force: true }).catch(() => {});
     }
   }
-  const entry = join(directory, 'cua-driver.exe');
+  const entry = join(directory, artifact.entry);
   return {
     engine: 'computer',
     source: 'managed',
