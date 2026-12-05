@@ -166,3 +166,10 @@ Agents can now include a short top-level label (up to 80 characters) in any of t
 - [Permissions](docs/PERMISSIONS.md) and [Activity](docs/ACTIVITY.md)
 - [Architecture](docs/ARCHITECTURE.md) and [developer tools](docs/DEVELOPER_TOOLS.md)
 - [Security](SECURITY.md), [support](SUPPORT.md) and [release process](docs/RELEASING.md)
+
+
+
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/abdul-karim-mia-devbridge-cpg3ft?v=8580230c1c40670c3707a7e02ec316e4)](https://m8ven.ai/mcp/abdul-karim-mia-devbridge-cpg3ft?s=readme)
+
+[![M8ven Score](https://m8ven.ai/badge/mcp/abdul-karim-mia/devbridge)](https://m8ven.ai/mcp/abdul-karim-mia/devbridge?s=readme)
