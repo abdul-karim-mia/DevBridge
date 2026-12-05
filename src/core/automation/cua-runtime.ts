@@ -168,6 +168,13 @@ export class CuaRuntime {
     const s = this.operator.running();
     return s.epoch === this.epoch && s.driverPid === this.pid;
   }
+  transportClosed() {
+    // A Mac proxy can die while its daemon remains alive. Never reconnect an
+    // uncertain session except after a locally acknowledged epoch change.
+    this.snapshots.clear();
+    if (this.proxyPid !== undefined && !this.operator.transitioned(this.epoch))
+      this.operator.stop();
+  }
   private checkEpoch() {
     const s = this.operator.running();
     if (s.epoch !== this.epoch || s.driverPid !== this.pid)

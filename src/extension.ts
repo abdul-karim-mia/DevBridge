@@ -8,7 +8,7 @@ import {
   deviceGrantMatches,
   cuaGrantBlocked,
 } from './core/automation/manager';
-import { cuaEnabled, cuaSupportedPlatform } from './core/automation/cua-provider';
+import { cuaEnabled, cuaMacPreview, cuaSupportedPlatform } from './core/automation/cua-provider';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
@@ -5339,7 +5339,13 @@ class Controller {
     const automation = this.automation;
     const gateway = this.gateway;
     const label =
-      engine === 'browser' ? 'BrowserUse' : cuaEnabled ? 'ComputerUse (Cua Driver)' : 'ComputerUse';
+      engine === 'browser'
+        ? 'BrowserUse'
+        : cuaMacPreview
+          ? 'ComputerUse (Cua Mac preview)'
+          : cuaEnabled
+            ? 'ComputerUse (Cua Driver)'
+            : 'ComputerUse';
     const active = () =>
       !!automation &&
       !!gateway &&
@@ -5365,7 +5371,9 @@ class Controller {
             description:
               'Device access is outside workspace permissions. Inherit follows Turbo (Allow), otherwise Ask. Explicit rules override Inherit. Deny disables the engine. ' +
               (engine === 'computer' && cuaEnabled
-                ? 'Grants persist for this provider; foreground operations always require approval. A safety stop or unclean shutdown requires reauthorization.'
+                ? cuaMacPreview
+                  ? 'Native development preview: foreground input is disabled, each background input requires local review, and safety stops require reauthorization.'
+                  : 'Grants persist for this provider; foreground operations always require approval. A safety stop or unclean shutdown requires reauthorization.'
                 : 'Grants are saved for this credential; active sessions end when the gateway stops.'),
             fields: [
               {
@@ -5415,13 +5423,17 @@ class Controller {
           'Authorize ' + label + ' for ' + agent.name + '?',
           'DevBridge will reuse or install the pinned engine and its dependencies. Device access extends outside your workspace. ' +
             (engine === 'computer' && cuaEnabled
-              ? 'Cua Driver: authorization persists across a clean reload; every foreground takeover requires local approval. Safety stops require reauthorization. Pause ends the runtime; Resume starts a fresh one. '
+              ? cuaMacPreview
+                ? 'Native Cua development preview. Foreground input is disabled. Pause ends the runtime; Resume starts a fresh one. Safety stops require reauthorization. '
+                : 'Cua Driver: authorization persists across a clean reload; every foreground takeover requires local approval. Safety stops require reauthorization. Pause ends the runtime; Resume starts a fresh one. '
               : '') +
-            (policy === 'inherit'
-              ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.'
-              : policy === 'allow'
-                ? 'Actions can run without individual approval.'
-                : 'Actions require local review.'),
+            (engine === 'computer' && cuaMacPreview
+              ? 'Each input action requires fresh local approval, even in Turbo. Observation uses your selected rule.'
+              : policy === 'inherit'
+                ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.'
+                : policy === 'allow'
+                  ? 'Actions can run without individual approval.'
+                  : 'Actions require local review.'),
           'Authorize',
           true,
         ))

@@ -86,7 +86,7 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
       provider !== undefined &&
       (engine !== 'computer' ||
         typeof provider !== 'string' ||
-        !/^(zavora|cua-\d+\.\d+\.\d+)$/.test(provider))
+        !/^(zavora|cua-\d+\.\d+\.\d+(?:-mac-preview)?)$/.test(provider))
     )
       continue;
     if (rule !== 'inherit' && rule !== 'allow' && rule !== 'ask') continue;

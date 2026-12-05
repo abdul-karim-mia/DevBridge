@@ -9,6 +9,8 @@ import { EngineInstaller, prepareBrowser, type Engine, type InstalledEngine } fr
 import { cardAgentLabel } from './windows-card';
 import {
   cuaEnabled,
+  cuaMacPreview,
+  cuaInputs,
   cuaSupportedPlatform,
   cuaVersion,
   cuaOperations,
@@ -21,6 +23,7 @@ import {
 } from './cua-provider';
 import { CuaOperator, type CuaOperatorControl } from './cua-operator';
 import { CuaRuntime } from './cua-runtime';
+import { macCuaEnvironment } from './cua-macos';
 
 const browserTools = new Set([
   'browser_navigate',
@@ -65,19 +68,20 @@ const computerTools = new Set([
   'policy_status',
   'wait',
 ]);
-export function computerGrantProvider(trial = cuaEnabled) {
-  return trial ? 'cua-' + cuaVersion : 'zavora';
+export function computerGrantProvider(trial = cuaEnabled, macPreview = cuaMacPreview) {
+  return trial ? 'cua-' + cuaVersion + (macPreview ? '-mac-preview' : '') : 'zavora';
 }
 export function deviceGrantMatches(
   engine: Engine,
   grant: DeviceGrant | undefined,
   trial = cuaEnabled,
+  macPreview = cuaMacPreview,
 ) {
   return (
     !!grant &&
     (engine === 'browser'
       ? grant.provider === undefined
-      : (grant.provider || 'zavora') === computerGrantProvider(trial))
+      : (grant.provider || 'zavora') === computerGrantProvider(trial, macPreview))
   );
 }
 export function cuaGrantBlocked(storage: string, agent: string) {
@@ -104,6 +108,16 @@ export function cuaGrantBlocked(storage: string, agent: string) {
   } catch {
     return true;
   }
+}
+export function cuaInputPermission(
+  rule: 'allow' | 'ask' | 'block',
+  name: string,
+  args?: Record<string, unknown>,
+  macPreview = cuaMacPreview,
+): 'allow' | 'ask' | 'block' {
+  if (rule === 'block') return rule;
+  if (macPreview && cuaInputs.has(name)) return cuaForeground(name, args) ? 'block' : 'ask';
+  return cuaForeground(name, args) ? 'ask' : rule;
 }
 export function automationOperations(engine: Engine, trial = cuaEnabled): string[] {
   return engine === 'computer' && trial
@@ -281,10 +295,9 @@ export class AutomationManager {
     const base = this.permission(engine, agent);
     if (base === 'block' || !permittedUpstreamTool(engine, name, this.useCua)) return 'block';
     const rule = this.operationRules.get(this.key(engine, agent))?.[name] || base;
-    // Foreground takeover always needs fresh local consent, even in Turbo or Allow.
-    if (rule !== 'block' && engine === 'computer' && this.useCua && cuaForeground(name, args))
-      return 'ask';
-    return rule;
+    // Foreground requires consent; the native preview additionally blocks
+    // foreground and always asks before background input.
+    return engine === 'computer' && this.useCua ? cuaInputPermission(rule, name, args) : rule;
   }
   setOperationPermission(
     engine: Engine,
@@ -344,12 +357,16 @@ export class AutomationManager {
         await rm(armed, { force: true });
         const id = randomUUID();
         await writeFile(armed, id, { flag: 'wx' });
-        return CuaOperator.start(
-          cwd,
-          installation.entry,
-          { ...env, DEVBRIDGE_CUA_AUTHORIZATION_ID: id },
-          cardAgentLabel(this.agentLabel(agent)),
-        );
+        const label = cardAgentLabel(this.agentLabel(agent));
+        const guardEnv = { ...env, DEVBRIDGE_CUA_AUTHORIZATION_ID: id };
+        return cuaMacPreview
+          ? CuaOperator.startMac(
+              cwd,
+              installation.entry,
+              macCuaEnvironment(guardEnv, home, policy),
+              label,
+            )
+          : CuaOperator.start(cwd, installation.entry, guardEnv, label);
       })();
       this.cuaOperators.set(key, pending);
       void pending.catch(() => {
@@ -359,21 +376,30 @@ export class AutomationManager {
     const operator = await pending;
     this.check('computer', agent);
     if (this.cuaOperators.get(key) !== pending) throw Error('Cua operator authorization changed');
-    const state = operator.running();
+    const initial = operator.running();
+    const embedded = await operator.embeddedConnection?.().catch((error) => {
+      if (!operator.transitioned(initial.epoch)) operator.stop();
+      throw error;
+    });
+    this.check('computer', agent);
+    if (this.cuaOperators.get(key) !== pending) throw Error('Cua operator authorization changed');
+    const state = embedded?.state ?? operator.running();
     const client = new Client({ name: 'DevBridge', version: '1' });
     const transport = new StdioClientTransport({
       command: installation.entry,
-      args: ['mcp', '--direct'],
+      args: embedded?.args ?? ['mcp', '--direct'],
       cwd,
-      env: cuaEnvironment(env, home, policy),
+      env: embedded ? macCuaEnvironment(env, home, policy) : cuaEnvironment(env, home, policy),
       stderr: 'ignore',
     });
     try {
       const startedAt = Date.now();
       await client.connect(transport, { timeout: 30000 });
       this.check('computer', agent);
+      if (this.cuaOperators.get(key) !== pending) throw Error('Cua operator authorization changed');
       if (!transport.pid) throw Error('Cua runtime process unavailable');
-      await operator.attach(transport.pid, startedAt, state.epoch);
+      const runtimePid = embedded ? state.driverPid : transport.pid;
+      await operator.attach(runtimePid, startedAt, state.epoch);
       const tools = new Map<string, Session['tools'] extends Map<string, infer T> ? T : never>();
       let cursor: string | undefined;
       for (let i = 0; i < 10; i++) {
@@ -387,7 +413,10 @@ export class AutomationManager {
                 (tool.name === 'get_window_state'
                   ? 'Read exact pid and window_id. For input use a fresh snapshot token or window-local screenshot pixels. '
                   : cuaForeground(tool.name, { delivery_mode: 'foreground' })
-                    ? 'Background by default. Foreground requires local approval. Re-read after each action; never retry uncertain input. '
+                    ? (cuaMacPreview
+                        ? 'macOS preview: background only with local approval for each input. '
+                        : 'Background by default. Foreground requires local approval. ') +
+                      'Re-read after each action; never retry uncertain input. '
                     : '') + (tool.description || ''),
             });
           }
@@ -396,7 +425,17 @@ export class AutomationManager {
       }
       if (cuaOperations.some((name) => !tools.has(name)))
         throw Error('Cua runtime did not expose all reviewed operations');
-      return { client, tools, cua: new CuaRuntime(client, operator, transport.pid, state.epoch) };
+      return {
+        client,
+        tools,
+        cua: new CuaRuntime(
+          client,
+          operator,
+          runtimePid,
+          state.epoch,
+          embedded ? transport.pid : undefined,
+        ),
+      };
     } catch (error) {
       await client.close().catch(() => {});
       // If locally paused during startup, keep Resume available. Otherwise stop.
@@ -496,7 +535,10 @@ export class AutomationManager {
           throw Error('Automation stopped');
         }
         session.client.onclose = () => {
-          if (this.sessions.get(key) === promise) this.sessions.delete(key);
+          if (this.sessions.get(key) === promise) {
+            this.sessions.delete(key);
+            session.cua?.transportClosed();
+          }
         };
         return session;
       })

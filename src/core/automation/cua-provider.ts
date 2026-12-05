@@ -10,16 +10,32 @@ import { cuaVersion, cuaArtifactFor, cuaReleaseBase, type CuaArtifact } from './
 export { cuaVersion, cuaArtifactFor, type CuaArtifact } from './cua-artifacts';
 
 declare const __DEVBRIDGE_CUA_GUARD__: string;
-// Binary availability is separate from production operator support.
-export const cuaSupportedPlatform = (platform = process.platform, arch = process.arch) =>
-  platform === 'win32' && arch === 'x64';
+declare const __DEVBRIDGE_CUA_MAC_GUARD__: string;
+const nativeMac = (platform: string, arch: string) =>
+  platform === 'darwin' && (arch === 'arm64' || arch === 'x64');
+// Only an explicitly compiled native development package can enter this preview.
+// Production/universal packages never contain the macOS guard yet.
+export const cuaMacPreview =
+  nativeMac(process.platform, process.arch) &&
+  typeof __DEVBRIDGE_CUA_MAC_GUARD__ !== 'undefined' &&
+  !!__DEVBRIDGE_CUA_MAC_GUARD__;
+export const cuaSupportedPlatform = (
+  platform = process.platform,
+  arch = process.arch,
+  macPreview = cuaMacPreview,
+) => (platform === 'win32' && arch === 'x64') || (macPreview && nativeMac(platform, arch));
 export const selectCuaProvider = (
   hasGuard: boolean,
   platform = process.platform,
   arch = process.arch,
-) => hasGuard && cuaSupportedPlatform(platform, arch);
+  macPreview = false,
+) =>
+  (hasGuard && platform === 'win32' && arch === 'x64') || (macPreview && nativeMac(platform, arch));
 export const cuaEnabled = selectCuaProvider(
   typeof __DEVBRIDGE_CUA_GUARD__ !== 'undefined' && !!__DEVBRIDGE_CUA_GUARD__,
+  process.platform,
+  process.arch,
+  cuaMacPreview,
 );
 
 const windowsArtifact = cuaArtifactFor('win32', 'x64')!;

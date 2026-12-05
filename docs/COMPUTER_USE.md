@@ -18,4 +18,19 @@ The pinned universal Cua 0.73.0 archive passed SHA-256 verification, extraction,
 
 Grant native OS permissions locally to the responsible editor application. On older macOS releases, check Privacy & Security > Accessibility and Screen & System Audio Recording. On newer systems that expose System & App Protection Override instead of the traditional Accessibility add control, use the OS-provided consent UI; follow its warnings and restrict scope when available. Reload the editor or fully relaunch it after changing grants, then rerun the engine's diagnostics. Never alter TCC databases or bypass consent.
 
-The planned Cua macOS adapter must use a host-owned embedded daemon with a private socket and a separately tracked MCP proxy. The shared operator contract requires independent native stop, visible pre-dispatch acknowledgement, parent-death cleanup, epoch invalidation and a durable clean-shutdown receipt. Protect the editor, operator, daemon, proxy and OS permission/credential windows. Do not enable the new adapter until these invariants and real exact-window capture, background input, and stop/revoke behavior are verified on the native desktop.
+The development adapter now implements a native Swift/AppKit operator that directly owns a verified embedded daemon, a private generation-specific Unix socket, separate MCP proxy identity, visible per-action acknowledgement, pause/resume epoch invalidation, and a matching clean-shutdown receipt. The daemon receives the pinned upstream parent-stdin liveness contract. The normal universal build does not compile or activate the macOS adapter.
+
+### Build the local macOS preview
+
+This is an experimental development package, not a public release. Build on the native Mac, with Xcode Command Line Tools and supported Node.js/npm. Use the exact current source tree:
+
+```sh
+npm ci --ignore-scripts
+npm run check
+npm test
+DEVBRIDGE_CUA_MAC_PREVIEW=1 npm exec -- vsce package --no-dependencies --no-rewrite-relative-links --out devbridge-mac-preview.vsix
+```
+
+The opt-in compiles and locally signs the native guard for the host architecture. Install the resulting VSIX locally, reload the editor and grant the agent ComputerUse again through the normal local UI. Preview grants are distinct from both stable Cua and Zavora grants. All background input requires fresh local review, foreground is denied, and the native guard must acknowledge activity before dispatch. Normal builds continue using Zavora on macOS. Do not publish the preview; the universal release verifier rejects its build banner.
+
+Before changing production platform selection, verify the compiled guard on both native architectures, TCC permission inheritance, exact-window capture and background input with the user working in a different app, actual capture exclusion and card visibility, physical Control+Option+Esc, Pause/Resume/Stop, revocation, proxy/daemon/host death, and clean versus unclean reload. The Swift guard is not yet compiled or tested on a Mac, and its configured window sharing exclusion is not proof of actual capture exclusion on modern macOS. If any check fails, keep the normal Zavora package and fix the preview locally.

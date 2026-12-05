@@ -6,9 +6,13 @@ import { readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cardAgentLabel } from './windows-card';
+import { createMacCuaSocketRoot, macCuaProxyArgs } from './cua-macos';
 
 declare const __DEVBRIDGE_CUA_GUARD__: string;
 const compiledGuard = typeof __DEVBRIDGE_CUA_GUARD__ === 'undefined' ? '' : __DEVBRIDGE_CUA_GUARD__;
+declare const __DEVBRIDGE_CUA_MAC_GUARD__: string;
+const compiledMacGuard =
+  typeof __DEVBRIDGE_CUA_MAC_GUARD__ === 'undefined' ? '' : __DEVBRIDGE_CUA_MAC_GUARD__;
 
 export interface CuaOperatorState {
   guardPid: number;
@@ -29,6 +33,7 @@ export interface CuaOperatorState {
  * A transport proxy must not substitute for the owned runtime identity. */
 export interface CuaOperatorControl {
   readonly directory: string;
+  embeddedConnection?(): Promise<{ state: CuaOperatorState; args: string[] } | undefined>;
   running(): CuaOperatorState;
   transitioned(epoch: number): boolean;
   attach(pid: number, startedAt: number, epoch: number): Promise<CuaOperatorState>;
@@ -43,6 +48,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 export class CuaOperator implements CuaOperatorControl {
   private child?: ChildProcess;
   private terminal = false;
+  private stopping = false;
   private seq = 0;
   private attached?: { pid: number; startedAt: number; epoch: number };
   private recent: string[] = [];
@@ -50,7 +56,70 @@ export class CuaOperator implements CuaOperatorControl {
   private constructor(
     readonly directory: string,
     private readonly exe: string,
+    private readonly macSocketRoot?: string,
   ) {}
+  private bindChild(child: ChildProcess) {
+    this.child = child;
+    this.exiting = new Promise<void>((resolve) => {
+      const ended = () => {
+        this.terminal = true;
+        resolve();
+      };
+      child.once('exit', ended);
+      child.once('error', ended);
+    });
+  }
+  static async startMac(storage: string, exe: string, env: Record<string, string>, label: string) {
+    if (process.platform !== 'darwin' || !compiledMacGuard)
+      throw Error('Native macOS preview guard is unavailable');
+    await mkdir(storage, { recursive: true, mode: 0o700 });
+    const directory = await mkdtemp(join(storage, 'operator-'));
+    let operator: CuaOperator | undefined;
+    try {
+      const root = await createMacCuaSocketRoot();
+      operator = new CuaOperator(directory, exe, root);
+      const helper = join(directory, 'cua-macos-guard');
+      await writeFile(helper, Buffer.from(compiledMacGuard, 'base64'), { flag: 'wx', mode: 0o700 });
+      const child = spawn(helper, [directory, exe, root], {
+        cwd: directory,
+        env: { ...env, DEVBRIDGE_CARD_AGENT: cardAgentLabel(label) },
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      operator.bindChild(child);
+      // The guard owns the daemon; the JS host keeps only the liveness pipe.
+      child.stdin?.on('error', () => operator?.stop());
+      const ready = await operator.waitFor(
+        (state) =>
+          state.mode === 'running' &&
+          state.hotkey &&
+          state.affinity &&
+          state.visible &&
+          state.driverPid > 0,
+        25000,
+      );
+      if (ready.guardPid !== child.pid) throw Error('Unexpected native operator identity');
+      await macCuaProxyArgs(root, ready.epoch);
+      return operator;
+    } catch (error) {
+      if (operator) await operator.dispose();
+      else await rm(directory, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  }
+  async embeddedConnection() {
+    if (!this.macSocketRoot) return undefined;
+    const initial = this.running();
+    const state = await this.waitFor(
+      (s) => s.mode === 'running' && s.epoch === initial.epoch && s.driverPid > 0,
+      25000,
+      initial.epoch,
+    );
+    const args = await macCuaProxyArgs(this.macSocketRoot, state.epoch);
+    const current = this.running();
+    if (current.epoch !== state.epoch || current.driverPid !== state.driverPid)
+      throw Error('Embedded Cua daemon changed before connection');
+    return { state, args };
+  }
   static async start(
     storage: string,
     exe: string,
@@ -75,15 +144,7 @@ export class CuaOperator implements CuaOperatorControl {
           stdio: 'ignore',
         },
       );
-      operator.child = child;
-      operator.exiting = new Promise<void>((resolve) => {
-        const ended = () => {
-          operator.terminal = true;
-          resolve();
-        };
-        child.once('exit', ended);
-        child.once('error', ended);
-      });
+      operator.bindChild(child);
       const ready = await operator.waitFor(
         (s) => s.mode === 'running' && s.hotkey && s.affinity && s.visible,
         15000,
@@ -244,9 +305,23 @@ export class CuaOperator implements CuaOperatorControl {
   }
   stop() {
     this.terminal = true;
-    // Closing the native guard releases its non-inheritable kill-on-close Job Object.
+    if (this.stopping) return;
+    this.stopping = true;
+    // Windows releases its kill-on-close Job Object. macOS receives EOF and
+    // stops its owned child, whose own liveness pipe also closes on guard death.
     try {
-      if (this.child?.exitCode === null && this.child.signalCode === null) this.child.kill();
+      const child = this.child;
+      if (!child || child.exitCode !== null || child.signalCode !== null) return;
+      if (this.macSocketRoot) {
+        child.stdin?.end();
+        const fallback = setTimeout(() => {
+          try {
+            if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          } catch {}
+        }, 2500);
+        fallback.unref();
+        child.once('exit', () => clearTimeout(fallback));
+      } else child.kill();
     } catch {}
   }
   async dispose(orderly = false): Promise<boolean> {
@@ -269,6 +344,8 @@ export class CuaOperator implements CuaOperatorControl {
         throw Error('Cua operator termination not confirmed');
     }
     await rm(this.directory, { recursive: true, force: true }).catch(() => {});
+    if (this.macSocketRoot)
+      await rm(this.macSocketRoot, { recursive: true, force: true }).catch(() => {});
     return clean;
   }
 }
