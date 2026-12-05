@@ -1,5 +1,22 @@
-# Activity
+# Activity and diagnostics
 
-Activity displays tool calls and managed processes. The Calls counter tracks session calls since the last clear, independently of the bounded 100-record history. Active calls include queued, running, awaiting approval and stopping states. Counters roll when their digits change and respect reduced-motion settings. Use search and the collapsible Filters panel to narrow results by status, agent, workspace or tool. Calls and processes keep separate search state. Successful internal discovery is hidden by default; enable Show discovery calls to inspect it. Search and errors can reveal discovery entries.
+Activity is the local view of authenticated MCP calls and managed processes. It reports the actual operation and outcome; a human-readable label is untrusted display metadata, never authorization.
 
-Select a call to open a dedicated inspector with request, response and metadata tabs. Back returns to the filtered feed. Raw payload previews stay out of the main timeline. BrowserUse and ComputerUse retain metadata rather than raw automation payloads. Workspace detail capture is optional, bounded and session-only; redaction is best effort. Pause the feed to freeze call and process summaries and elapsed times, resume for live updates, or clear history using the header actions. Retention and privacy changes still apply to paused snapshots. Managed processes open a dedicated console with bounded combined logs, follow, wrap, copy and stop controls.
+## Calls
+
+- The Calls counter is the session total since the last clear, not the size of the bounded 100-record history.
+- Active calls include queued, running, awaiting approval and stopping states. Successful internal discovery is hidden by default; enable Show discovery calls to inspect it.
+- Search and filter by status, agent, workspace and tool. Select a call to open its inspector with request, response and metadata tabs; back returns to the filtered list.
+- Pause freezes displayed summaries and elapsed times, not gateway execution. Resume restores live updates. Clear removes retained history; it does not cancel work. Retention and privacy rules continue to apply.
+
+Workspace request/response detail capture is opt-in for new workspaces, bounded, session-only and redacted on a best-effort basis. Device automation traces retain metadata rather than raw arguments or screenshots. Persistent saved audit is optional and metadata-only (up to 1,000 records per workspace). Manage or clear it in Settings. Do not share private logs or credentials.
+
+## Processes
+
+Calls and Processes have separate search state. Open a managed job for bounded logs, follow, wrap, copy and stop controls. A running command may continue after its initial tool response. Agents use process/job.output with independent combined, stdout or stderr offsets and optional tailLines, and job.stop for cancellation. Cancellation is not rollback.
+
+## Notifications and diagnostics
+
+The Control Center and status bar display gateway and agent state. Settings can control job notifications and optional task-label logging in the editor output channel. Use the output channel for connection/provider diagnostics. The OS and editor may retain output independently of Activity.
+
+See [developer tools](DEVELOPER_TOOLS.md) for request labels, managed commands and job output, and [security](../SECURITY.md) for data boundaries.

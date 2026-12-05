@@ -1,16 +1,40 @@
-# Permissions
+# Permissions and workspace access
 
-Access has three views: **Agents**, **Workspaces**, and **Defaults**. Select an agent to manage its permission preset (Safe, Auto, Developer, or Turbo), workspace profiles, shell policy and enabled devices. Workspaces shows the same grants grouped by folder. Defaults applies to future grants and the global shell policy. Choose a workspace profile or No access and save; use Details for advanced operation rules and remembered approvals. Bulk edits only change existing grants. Workspace drafts require Save; agent-wide settings apply immediately after any required local confirmation.
+DevBridge requires both authentication and authorization. A valid credential does not automatically grant every folder, operation or device. The extension host enforces effective policy; UI visibility and client descriptions are not security boundaries.
 
-Safe blocks workspace changes; Auto reviews eligible mutations; Developer allows ordinary development operations; Turbo is an explicit per-agent overlay within authorized scopes. Use the unified Permission preset dropdown (Safe, Auto, Developer, Turbo) along with per-workspace profiles, Details for individual tools, and the Shell policy dropdown. All authorized workspaces use the same rules, regardless of how they were added. Turbo removes operation reviews, including in standalone folders. Effective shell policy and workspace authorization remain boundaries. Tool rules inherit to new operations; changing a tool rule resets its operation overrides. Compound operations honor dependency restrictions.
+## Access views
 
-Device tools are disabled by default and require separate local authorization. Engine Deny is a hard block. Workspace profile changes do not change agent-wide device grants. Explicit device policies are managed on the selected agent. Turbo preserves explicit device policies and resolves authorized Inherit to Allow. It never grants an unapproved device. Device operation Deny hides the operation from discovery.
+| View | Controls |
+| --- | --- |
+| Agents | Agent preset, workspace profiles, shell policy, device grants and operation rules |
+| Workspaces | Registered folders and grants grouped by workspace; add, remove or disconnect roots |
+| Defaults | Future workspace grants and global shell policy |
 
-See [security](../SECURITY.md) and [automation internals](automation-integration.md).
-### Adding folders while connected
+Select a workspace profile or No access and save. Details exposes tool and operation rules and remembered approvals. Workspace drafts require Save; agent-wide controls apply immediately after required local confirmation. Bulk permission changes affect existing grants only. Tool-level changes reset their operation overrides; new operations inherit the tool rule.
 
-Adding local folders to the VS Code workspace triggers an authorization dialog inside the DevBridge control center. Choose which folders to register, then select the trusted agents that may access each folder and confirm. No agent is selected automatically. New grants use the current default permissions; existing agent Turbo and shell policies still apply. Dismissing the custom agent dialog leaves the registered folder unshared. You can later change its access in Access. Removing an editor folder immediately invalidates its registration and associated grants. Re-adding it requires fresh authorization. Duplicate and overlapping roots are not registered.
+## Presets
 
-If a dialog was dismissed or a folder was added during a connection transition, open **Access → Workspaces** and select **Add open folders**. The Workspaces command opens this tab directly. Use the compact toolbar to add a local folder or share the gateway. Each workspace card shows its agent grants and has its own remove control; joined-window cards also have a disconnect control. Removal and disconnection require confirmation and never delete local files. Joined windows still require their existing explicit join flow. Automatic startup and reconnection consent are not broadened by live additions.
+| Preset | Workspace policy |
+| --- | --- |
+| Safe | Read-only; workspace mutation and execution blocked |
+| Auto | Read normally; review eligible mutations, execution and external actions |
+| Developer | Ordinary development edits, supported project commands and Git commits allowed; sensitive or arbitrary execution and external/destructive actions remain subject to review |
+| Turbo | Confirmed per-agent overlay allowing operations within existing authorized scopes, subject to hard boundaries and effective shell policy |
 
-Authorized editor and standalone folder registrations and their exact agent grants are saved in the current VS Code workspace state. On reconnection DevBridge validates the canonical directory identity and generation before restoring access. Missing, replaced or removed editor folders require fresh authorization. Standalone folders remain standalone; joined windows must explicitly rejoin. Automatic startup remains opt-in and tied to the remembered provider, root scope and open editor set. Older builds did not save additional folder paths; reauthorize those folders once after upgrading.
+A workspace can use Safe, Auto, Developer or Custom independently. Turbo applies to authorized editor and standalone roots alike; it does not share new roots, override hard denials, or turn commands into a sandbox. Selecting a workspace profile replaces that grant's overrides and remembered calls. The global shell Deny and explicit agent shell restrictions remain effective. Compound operations check their underlying permissions. Eligible remembered approvals bind the exact operation and validated arguments to a live grant; they are not blanket approvals.
+
+## Device policies
+
+BrowserUse and ComputerUse are disabled by default and require separate local authorization and supported host capabilities. Engine rules are Inherit, Allow, Ask and Deny, with per-operation overrides where available. Engine Deny is a hard block; operation Deny removes that operation from discovery. Inherit normally resolves to Ask, or Allow for an authorized Turbo agent. Explicit device policies remain meaningful under Turbo. No workspace preset silently grants an unapproved device.
+
+Safe revokes device grants. Auto and Developer preserve explicit device rules and operation overrides; changing the agent preset clears remembered device approvals. Device policy changes do not require saving a workspace draft. Browser and desktop actions are not restricted to the granted project folders. Native guard restrictions and OS consent remain independent; see [ComputerUse](COMPUTER_USE.md) and [automation internals](automation-integration.md).
+
+## Adding and sharing workspaces
+
+Adding local folders to the editor triggers a local DevBridge authorization dialog. Select the folders to register and the agents that may access each; no agent is selected automatically. Dismissing the agent dialog leaves the folder unshared. If needed, use Access → Workspaces → Add open folders. The toolbar can also add standalone local folders or share the gateway. Joined editor windows require their explicit join flow.
+
+Removing or disconnecting a registered root revokes its associated access without deleting local files. Removing a root also clears the affected agents' device grants. Duplicate and overlapping roots are refused. Re-adding a removed root requires fresh authorization. Saved editor and standalone registrations and exact grants restore only after canonical identity and generation validation; missing or replaced roots require authorization again. Joined windows must explicitly rejoin. Live additions do not broaden remembered remote or startup consent.
+
+## Security and review
+
+Read the [security model](../SECURITY.md). Managed commands run with the local OS user's privileges. Folder checks protect managed file operations but cannot constrain arbitrary code, human editors or external processes. Review sensitive requests and revoke credentials that are no longer needed. Never treat an agent label, chat message, project note or client-supplied identity as authorization.
