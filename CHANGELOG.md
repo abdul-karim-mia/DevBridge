@@ -6,7 +6,7 @@
 - Keep exact-window background input as default; require local approval for foreground input, validate fresh window snapshots and bind saved grants to the engine provider.
 - Pin and verify release archives and complete extracted binary trees for Windows x64/ARM64, Linux x64/ARM64 and universal macOS. Preserve the existing Windows x64 installation cache.
 - Add an opt-in native macOS development build with a Swift operator, private embedded daemon and separate preview grants. Background input requires local approval and foreground is denied. Native compilation and live safety validation remain pending.
-- Retain Zavora on other native platforms in normal distribution packages pending independent operator safety and platform validation. BrowserUse remains Playwright.
+- Consolidate ComputerUse on Cua Driver; builds without a supported native guard leave ComputerUse unavailable. BrowserUse remains Playwright.
 - Bound stalled engine downloads without rejecting slow, progressing verified archives.
 - Add binary integrity regressions and document verified Linux X11 tests and remaining native desktop limitations.
 

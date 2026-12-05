@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // The universal distribution package is built on Windows x64, with the native guard embedded.
-// Other hosts can build locally with the existing Zavora backend, without a Windows compiler.
+// Other hosts can build locally; ComputerUse is unavailable without a native guard.
 const embedCuaGuard = process.platform === 'win32' && process.arch === 'x64';
 let guardBase64 = '';
 if (embedCuaGuard) {
@@ -39,7 +39,7 @@ if (embedCuaGuard) {
   }
 }
 // A Mac preview is deliberately local-only. The universal release verifier
-// rejects this banner; normal macOS builds still select Zavora.
+// rejects this banner; normal macOS builds do not expose ComputerUse.
 const macPreview = process.env.DEVBRIDGE_CUA_MAC_PREVIEW === '1';
 let macGuardBase64 = '';
 if (macPreview) {
@@ -83,7 +83,7 @@ await build({
       ? '/* DevBridge local macOS Cua preview: background-only */'
       : guardBase64
         ? '/* DevBridge universal build: compiled Cua guard included */'
-        : '/* DevBridge local build: Zavora backend */',
+        : '/* DevBridge local build: ComputerUse unavailable */',
   },
   entryPoints: ['src/extension.ts'],
   outfile: 'dist/extension.cjs',

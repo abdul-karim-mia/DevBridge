@@ -19,18 +19,7 @@ import {
   bulkPatch,
   presetPatch,
 } from '../core/access-model';
-import {
-  el,
-  button,
-  section,
-  row,
-  keyed,
-  pill,
-  glyph,
-  agentAvatar,
-  empty,
-  switchControl,
-} from './components';
+import { el, button, section, row, keyed, pill, glyph, agentAvatar, empty } from './components';
 
 const permissionLabels: Record<Group, string> = {
   read: 'Read & inspect',
@@ -74,7 +63,7 @@ export interface AccessEditor {
   search: (text: string) => void;
   save: () => void;
   reset: () => void;
-  toggleTurbo: (id: string) => void;
+  applyPreset: (id: string, preset: string) => void;
   workspaceAction: (id: string, peer: boolean) => void;
   configureShell: (id: string, policy: string) => void;
   tab: 'agents' | 'workspaces' | 'defaults';
@@ -242,11 +231,11 @@ function workspaceRow(
       p.toggle('@advanced', true);
     },
     'small',
-    locked || !access || !!a.turbo,
+    locked || !access,
     'grant-details-' + key,
   );
   card.append(label, select);
-  if (access && !a.turbo) card.append(edit);
+  if (access) card.append(edit);
   else card.classList.add('access-grant-simple');
   return card;
 }
@@ -292,7 +281,9 @@ function grantDetails(s: Summary, p: AccessEditor, m: AccessModel) {
         ? [grantDecision(catalogs[i], g, shellFor(i), op.id, turboFor(i))]
         : [],
     );
-  const disabled = locked || !!agent?.turbo || !canEdit;
+  const turboTargets = isBulk ? entries.filter((_, i) => turboFor(i)).length : 0;
+  const allTurbo = isBulk && entries.length > 0 && turboTargets === entries.length;
+  const disabled = locked || !!agent?.turbo || allTurbo || !canEdit;
   const panel = section(
     isDefault
       ? 'Default permissions'
@@ -305,7 +296,14 @@ function grantDetails(s: Summary, p: AccessEditor, m: AccessModel) {
       el(
         'p',
         'muted',
-        'Applies only to existing grants. Turbo agents keep their effective overlay.',
+        allTurbo
+          ? 'All selected grants belong to Turbo agents. Switch an agent preset from Turbo to edit saved permissions.'
+          : turboTargets > 0
+            ? turboTargets +
+              ' of ' +
+              entries.length +
+              ' selected grants have Turbo active and will keep their Turbo overlay until switched off.'
+            : 'Applies only to existing grants. Turbo agents keep their effective overlay.',
       ),
     );
     panel.append(
@@ -319,6 +317,7 @@ function grantDetails(s: Summary, p: AccessEditor, m: AccessModel) {
         (id) => (id === '*' ? 'All existing grants' : m.roots.find((r) => r.id === id)?.name || id),
       ),
     );
+    if (!entries.length) panel.append(el('p', 'muted', 'No existing grants match this scope.'));
   }
   if (single && !canEdit)
     panel.append(
@@ -363,7 +362,11 @@ function grantDetails(s: Summary, p: AccessEditor, m: AccessModel) {
     );
     panel.append(line, el('p', 'muted', 'Global Deny blocks shell for every agent.'));
   }
-  if (canEdit && !agent?.turbo) {
+  if (single && agent?.turbo && canEdit)
+    panel.append(
+      el('p', 'muted', 'Turbo is active. Switch preset from Turbo to edit saved permissions.'),
+    );
+  if (canEdit) {
     panel.append(
       disclosure(p, '@advanced', 'Advanced permissions', () => {
         const body = el('div', 'access-limits');
@@ -567,8 +570,6 @@ function grantDetails(s: Summary, p: AccessEditor, m: AccessModel) {
         }),
       );
   }
-  if (single && agent?.turbo && canEdit)
-    panel.append(el('p', 'muted', 'Turbo is active. Turn it off to edit saved permissions.'));
   if (stale && dirty)
     panel.append(el('p', 'error', 'Permissions changed. Reset the draft before saving.'));
   if (dirty) panel.append(el('p', 'muted', 'Save or reset before switching agent or workspace.'));
@@ -599,20 +600,6 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
   const dirty = dirtyPatch(p.patch);
   const locked = blocked(s, p);
   if (p.tab === 'defaults') {
-    const detail = grantDetails(s, p, m);
-    if (detail) body.append(detail);
-    return body;
-  }
-  if (p.scope === 'all' && p.tab === 'agents') {
-    body.append(
-      button(
-        'Back to agents',
-        () => p.select(m.agents[0]?.id || 'defaults', '*'),
-        'secondary',
-        locked || dirty,
-        'access-back-agents',
-      ),
-    );
     const detail = grantDetails(s, p, m);
     if (detail) body.append(detail);
     return body;
@@ -665,12 +652,17 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
       body.append(card);
     }
     if (!m.roots.length) body.append(empty('No authorized workspaces.'));
-    const detail = p.scope === 'defaults' ? undefined : grantDetails(s, p, m);
+    const detail = p.scope === 'defaults' || p.scope === 'all' ? undefined : grantDetails(s, p, m);
     if (detail) body.append(detail);
     return body;
   }
-  const agent = m.agents.find((a) => a.id === p.scope);
-  if (!agent) {
+  if (!m.agents.length) {
+    body.append(empty('Connect an agent to manage workspace access.'));
+    return body;
+  }
+  const isBulk = p.scope === 'all';
+  const agent = isBulk ? undefined : m.agents.find((a) => a.id === p.scope);
+  if (!isBulk && !agent) {
     body.append(empty('Connect an agent to manage workspace access.'));
     return body;
   }
@@ -679,39 +671,63 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
     compactSelect(
       'access-agent',
       'Agent',
-      m.agents.map((a) => a.id),
-      agent.id,
+      [...m.agents.map((a) => a.id), 'all'],
+      isBulk ? 'all' : agent!.id,
       locked || dirty,
       (id) => p.select(id, '*'),
-      (id) => m.agents.find((a) => a.id === id)?.name || id,
+      (id) =>
+        id === 'all' ? 'All agents (Bulk edit)' : m.agents.find((a) => a.id === id)?.name || id,
     ),
   );
-  const turbo = switchControl(
-    'Turbo Mode',
-    !!agent.turbo,
-    () => p.toggleTurbo(agent.id),
-    locked || dirty,
-    'access-turbo',
-  );
-  identity.append(
-    turbo,
-    el(
-      'p',
-      'muted',
-      agent.turbo
-        ? 'All authorized workspace operations are allowed, subject to shell policy.'
-        : 'Uses each workspace’s saved permissions.',
+  if (isBulk) {
+    body.append(identity);
+    const detail = grantDetails(s, p, m);
+    if (detail) body.append(detail);
+    return body;
+  }
+  const presets = s.presets || {};
+  const grantProfiles = m.roots
+    .filter((r) => hasGrant(agent!, r))
+    .map((r) => profileName(agent!.grants[r.id], r.operations, presets));
+  const commonProfile = grantProfiles.length ? common(grantProfiles) : 'Auto';
+  const currentPreset = agent!.turbo
+    ? 'Turbo'
+    : commonProfile === 'mixed'
+      ? 'Custom'
+      : commonProfile;
+  const presetLine = el('div', 'access-inline');
+  presetLine.append(
+    el('span', '', 'Permission preset'),
+    compactSelect(
+      'access-preset',
+      'Permission preset',
+      [...Object.keys(presets), 'Turbo'],
+      currentPreset,
+      locked || dirty,
+      (value) => p.applyPreset(agent!.id, value),
+      (v) => v,
     ),
   );
+  const presetCopy =
+    currentPreset === 'Turbo'
+      ? 'All authorized workspace operations are allowed, subject to shell policy.'
+      : currentPreset === 'Safe'
+        ? 'Read-only across authorized workspaces.'
+        : currentPreset === 'Auto'
+          ? 'Ask before workspace changes; remember approved calls.'
+          : currentPreset === 'Developer'
+            ? 'Edit, test, build and commit; review risky actions.'
+            : 'Custom per-workspace or tool rules active.';
+  identity.append(presetLine, el('p', 'muted', presetCopy));
   body.append(identity);
   const workspaces = section('Workspace access');
-  for (const r of m.roots) workspaces.append(workspaceRow(s, p, m, agent, r));
+  for (const r of m.roots) workspaces.append(workspaceRow(s, p, m, agent!, r));
   if (!m.roots.length) workspaces.append(empty('No registered workspaces.'));
   workspaces.append(
     el(
       'p',
       'muted',
-      'Choose a profile to grant access. Revoke the credential in Agents to remove its final grant.',
+      'Grant or revoke folders, or pick a per-folder profile. Use Details for individual tools. Revoke the credential in Agents to remove its final grant.',
     ),
   );
   body.append(workspaces);
@@ -725,10 +741,10 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
       'access-shell',
       'Shell execution',
       ['inherit', 'inheritTurbo', ...decisions],
-      agent.shellPermission || (agent.turboShell ? 'inheritTurbo' : 'inherit'),
+      agent!.shellPermission || (agent!.turboShell ? 'inheritTurbo' : 'inherit'),
       locked || dirty,
-      (v) => p.configureShell(agent.id, v),
-      (v) => (v === 'inheritTurbo' ? 'Inherit + Turbo' : permissionLabel(v)),
+      (v) => p.configureShell(agent!.id, v),
+      (v) => (v === 'inheritTurbo' ? 'Inherit (Turbo allows)' : permissionLabel(v)),
     ),
   );
   devices.append(
@@ -737,7 +753,7 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
       'p',
       'muted',
       'Effective shell: ' +
-        permissionLabel(agentShellDecision(m.shell, agent)) +
+        permissionLabel(agentShellDecision(m.shell, agent!)) +
         ' · Global Deny always applies.',
     ),
   );
@@ -746,14 +762,5 @@ export function accessEditor(s: Summary, p: AccessEditor, deviceTools?: HTMLElem
     el('p', 'muted', 'Agent-wide changes apply immediately after any required confirmation.'),
   );
   body.append(devices);
-  body.append(
-    button(
-      'Bulk edit existing grants',
-      () => p.select('all', '*'),
-      'secondary',
-      locked || dirty,
-      'access-bulk',
-    ),
-  );
   return body;
 }

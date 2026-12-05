@@ -183,6 +183,10 @@ export class CuaRuntime {
   }
   async call(name: string, raw: Record<string, unknown>, signal?: AbortSignal): Promise<Result> {
     const args = normalizeCuaArgs(name, raw);
+    // Embedded macOS preview cannot deliver foreground input, even when a
+    // caller bypasses manager-level permission normalization in a unit test.
+    if (this.proxyPid !== undefined && cuaInputs.has(name) && args.delivery_mode !== 'background')
+      throw Error('Embedded macOS Cua only permits background input');
     if (this.busy) throw Error('Another Cua operation is running; wait for it to finish');
     this.checkEpoch();
     signal?.throwIfAborted();
@@ -236,6 +240,13 @@ export class CuaRuntime {
           request.capture_id = snapshot.captureId;
         // One action per observation. An uncertain result is never retried automatically.
         this.snapshots.delete(key);
+        // Pinned macOS set_value is an always-background, exact-window AX
+        // mutation; its upstream schema has no delivery_mode property.
+        // Keep the host's delivery policy and approval, omit only at dispatch.
+        if (this.proxyPid !== undefined && name === 'set_value') {
+          request = { ...request };
+          delete request.delivery_mode;
+        }
       }
       this.checkEpoch();
       signal?.throwIfAborted();
@@ -253,13 +264,30 @@ export class CuaRuntime {
           this.snapshots.set(key, snapshot);
           // Native snapshot counters reset after Pause/Resume. Namespace all
           // snapshot references in the public reply to prevent token collisions.
+          const data = record(result.structuredContent);
+          const rawIds = new Set<string>();
+          if (snapshot.nativeId) rawIds.add(snapshot.nativeId);
+          if (
+            data &&
+            typeof data.snapshot_id === 'string' &&
+            /^s[0-9a-f]{1,32}$/i.test(data.snapshot_id)
+          )
+            rawIds.add(data.snapshot_id);
+          if (data && Array.isArray(data.invalidated_snapshot_ids))
+            for (const id of data.invalidated_snapshot_ids)
+              if (typeof id === 'string' && /^s[0-9a-f]{1,32}$/i.test(id)) rawIds.add(id);
+          const pattern = rawIds.size
+            ? new RegExp(
+                '\\b(?:' + [...rawIds].sort((a, b) => b.length - a.length).join('|') + ')\\b',
+                'gi',
+              )
+            : undefined;
           const prefix = (value: string) =>
-            value.replace(/\bs[0-9a-f]{8,32}\b/gi, (id) => this.namespace + id);
+            pattern ? value.replace(pattern, (id) => this.namespace + id) : value;
           if (Array.isArray(result.content))
             for (const part of result.content)
               if (part.type === 'text' && typeof part.text === 'string')
                 part.text = prefix(part.text);
-          const data = record(result.structuredContent);
           if (data) {
             if (typeof data.snapshot_id === 'string')
               data.snapshot_id = this.namespace + data.snapshot_id;

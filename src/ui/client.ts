@@ -182,7 +182,12 @@ function tickDeadline() {
     seconds === 0
       ? 'Request expired'
       : 'Expires in ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  if (seconds === 0 && submitButton) submitButton.disabled = true;
+  if (seconds === 0) {
+    if (submitButton) submitButton.disabled = true;
+    activePopup?.querySelectorAll<HTMLButtonElement>('footer button').forEach((b) => {
+      if (b !== formDeadline) b.disabled = true;
+    });
+  }
 }
 setInterval(() => {
   tickDeadline();
@@ -400,7 +405,7 @@ function overview(allowArrivals = false) {
       },
       save: saveAccess,
       reset: resetAccess,
-      toggleTurbo: (id) => target('agentTurbo', id),
+      applyPreset: (id, preset) => target('agentPreset', id + ':' + preset),
       workspaceAction: (id, peer) =>
         target(peer ? 'workspaceDisconnectRoot' : 'workspaceRemoveRoot', id + ':' + accessRevision),
       configureShell: (id, policy) => target('agentShell', id + ':' + policy),
@@ -883,6 +888,7 @@ window.addEventListener('message', (event) => {
     accessPending = false;
     accessPatch = emptyPatch();
     localMessage = undefined;
+    if (!form) overview();
     return;
   }
   if (message.type === 'uiError' || message.type === 'copied') {
@@ -907,9 +913,13 @@ window.addEventListener('message', (event) => {
     error.textContent = message.message;
     error.hidden = false;
     if (submitButton && form) {
-      submitButton.disabled =
+      const disabled =
         (form.kind === 'oauth-approval' && draft.matches !== true) ||
         (form.expiresAt !== undefined && form.expiresAt <= Date.now());
+      submitButton.disabled = disabled;
+      activePopup?.querySelectorAll<HTMLButtonElement>('footer button').forEach((b) => {
+        if (b !== submitButton) b.disabled = disabled;
+      });
       submitButton.textContent = form.submit;
       submitButton.removeAttribute('aria-busy');
     }

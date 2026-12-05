@@ -6,11 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { rememberedCallKey, parseDeviceGrants, type DeviceGrant } from '../../policy';
 import { EngineInstaller, prepareBrowser, type Engine, type InstalledEngine } from './installer';
-import { cardAgentLabel } from './windows-card';
+import { cardAgentLabel } from './operator-label';
 import {
   cuaEnabled,
   cuaMacPreview,
-  cuaInputs,
   cuaSupportedPlatform,
   cuaVersion,
   cuaOperations,
@@ -42,46 +41,19 @@ const browserTools = new Set([
   'browser_close',
   'browser_handle_dialog',
 ]);
-const computerTools = new Set([
-  'doctor',
-  'discover_applications',
-  'list_windows',
-  'get_window',
-  'get_frontmost_app',
-  'get_app_capabilities',
-  'list_displays',
-  'get_display_size',
-  'screenshot',
-  'zoom',
-  'click',
-  'scroll',
-  'type',
-  'key',
-  'mouse_move',
-  'cursor_position',
-  'open_application',
-  'activate_app',
-  'activate_window',
-  'read_clipboard',
-  'write_clipboard',
-  'control_status',
-  'policy_status',
-  'wait',
-]);
-export function computerGrantProvider(trial = cuaEnabled, macPreview = cuaMacPreview) {
-  return trial ? 'cua-' + cuaVersion + (macPreview ? '-mac-preview' : '') : 'zavora';
+export function computerGrantProvider(macPreview = cuaMacPreview) {
+  return 'cua-' + cuaVersion + (macPreview ? '-mac-preview' : '');
 }
 export function deviceGrantMatches(
   engine: Engine,
   grant: DeviceGrant | undefined,
-  trial = cuaEnabled,
   macPreview = cuaMacPreview,
 ) {
   return (
     !!grant &&
     (engine === 'browser'
       ? grant.provider === undefined
-      : (grant.provider || 'zavora') === computerGrantProvider(trial, macPreview))
+      : grant.provider === computerGrantProvider(macPreview))
   );
 }
 export function cuaGrantBlocked(storage: string, agent: string) {
@@ -116,18 +88,14 @@ export function cuaInputPermission(
   macPreview = cuaMacPreview,
 ): 'allow' | 'ask' | 'block' {
   if (rule === 'block') return rule;
-  if (macPreview && cuaInputs.has(name)) return cuaForeground(name, args) ? 'block' : 'ask';
+  if (macPreview && cuaForeground(name, args)) return 'block';
   return cuaForeground(name, args) ? 'ask' : rule;
 }
-export function automationOperations(engine: Engine, trial = cuaEnabled): string[] {
-  return engine === 'computer' && trial
-    ? [...cuaOperations]
-    : [...(engine === 'browser' ? browserTools : computerTools)];
+export function automationOperations(engine: Engine): string[] {
+  return engine === 'computer' ? [...cuaOperations] : [...browserTools];
 }
-export function permittedUpstreamTool(engine: Engine, name: string, trial = cuaEnabled): boolean {
-  return engine === 'computer' && trial
-    ? isCuaOperation(name)
-    : (engine === 'browser' ? browserTools : computerTools).has(name);
+export function permittedUpstreamTool(engine: Engine, name: string): boolean {
+  return engine === 'computer' ? isCuaOperation(name) : browserTools.has(name);
 }
 /** Only deterministic, reviewable arguments qualify for remembered device calls. */
 export function rememberableDeviceCall(
@@ -147,12 +115,7 @@ export function rememberableDeviceCall(
         Number.isInteger(args.height))
     );
   }
-  return (
-    ['get_display_size', 'list_displays', 'control_status', 'policy_status'].includes(name) &&
-    Object.keys(args).every(
-      (key) => name === 'get_display_size' && key === 'display_id' && Number.isInteger(args[key]),
-    )
-  );
+  return false;
 }
 function browserArgs(name: string, args: Record<string, unknown>) {
   // Never give an untrusted remote caller a local output path or a local file URL.
@@ -220,9 +183,9 @@ export class AutomationManager {
     private readonly changed: () => void = () => {},
     private readonly turbo: (agent: string) => boolean = () => false,
     private readonly agentLabel: (agent: string) => string | undefined = () => undefined,
-    private readonly useCua = cuaEnabled,
+    private readonly computerAvailable = cuaEnabled,
   ) {
-    this.installer = new EngineInstaller(storage, undefined, undefined, useCua);
+    this.installer = new EngineInstaller(storage);
   }
   private key(engine: Engine, agent: string) {
     return engine + ':' + agent;
@@ -230,7 +193,7 @@ export class AutomationManager {
   /** Only local UI/host code may call this, never an exposed MCP operation. */
   private authorize(engine: Engine, agent: string) {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(agent)) throw Error('Invalid agent id');
-    if (engine === 'computer' && this.useCua && !cuaSupportedPlatform())
+    if (engine === 'computer' && (!this.computerAvailable || !cuaSupportedPlatform()))
       throw Error('Cua Driver has no validated native operator guard for this platform');
     if (engine === 'computer' && [...(this.enabled.get(engine) || [])].some((a) => a !== agent))
       throw Error('ComputerUse requires exclusive desktop ownership');
@@ -242,14 +205,11 @@ export class AutomationManager {
   restoreGrant(engine: Engine, agent: string, raw: DeviceGrant) {
     const grant = parseDeviceGrants({ [engine]: raw })[engine];
     if (
-      !deviceGrantMatches(engine, grant, this.useCua) ||
-      (engine === 'computer' && this.useCua && cuaGrantBlocked(this.storage, agent))
+      !deviceGrantMatches(engine, grant) ||
+      (engine === 'computer' && cuaGrantBlocked(this.storage, agent))
     )
       throw Error('ComputerUse requires fresh local authorization');
-    if (
-      !grant ||
-      Object.keys(grant.overrides).some((name) => !permittedUpstreamTool(engine, name, this.useCua))
-    )
+    if (!grant || Object.keys(grant.overrides).some((name) => !permittedUpstreamTool(engine, name)))
       throw Error('Invalid saved device grant');
     this.authorize(engine, agent);
     this.setPermission(engine, agent, grant.rule);
@@ -258,7 +218,7 @@ export class AutomationManager {
   async enable(engine: Engine, agent: string) {
     this.authorize(engine, agent);
     try {
-      if (engine === 'computer' && this.useCua) {
+      if (engine === 'computer') {
         if (this.cuaOperators.has(this.key(engine, agent)))
           throw Error('Stop the existing guard before authorizing again');
         await rm(join(this.storage, 'sessions', 'computer', agent, 'authorization-armed'), {
@@ -293,11 +253,10 @@ export class AutomationManager {
   }
   operationPermission(engine: Engine, agent: string, name: string, args?: Record<string, unknown>) {
     const base = this.permission(engine, agent);
-    if (base === 'block' || !permittedUpstreamTool(engine, name, this.useCua)) return 'block';
+    if (base === 'block' || !permittedUpstreamTool(engine, name)) return 'block';
     const rule = this.operationRules.get(this.key(engine, agent))?.[name] || base;
-    // Foreground requires consent; the native preview additionally blocks
-    // foreground and always asks before background input.
-    return engine === 'computer' && this.useCua ? cuaInputPermission(rule, name, args) : rule;
+    // Foreground requires consent; the native preview blocks foreground input.
+    return engine === 'computer' ? cuaInputPermission(rule, name, args) : rule;
   }
   setOperationPermission(
     engine: Engine,
@@ -306,8 +265,7 @@ export class AutomationManager {
     rule: 'allow' | 'ask' | 'block' | 'inherit',
   ) {
     this.check(engine, agent);
-    if (!permittedUpstreamTool(engine, name, this.useCua))
-      throw Error('Unknown automation operation');
+    if (!permittedUpstreamTool(engine, name)) throw Error('Unknown automation operation');
     const rules = this.overrides(engine, agent);
     if (rule === 'inherit') delete rules[name];
     else rules[name] = rule;
@@ -414,7 +372,7 @@ export class AutomationManager {
                   ? 'Read exact pid and window_id. For input use a fresh snapshot token or window-local screenshot pixels. '
                   : cuaForeground(tool.name, { delivery_mode: 'foreground' })
                     ? (cuaMacPreview
-                        ? 'macOS preview: background only with local approval for each input. '
+                        ? 'macOS preview: background only. '
                         : 'Background by default. Foreground requires local approval. ') +
                       'Re-read after each action; never retry uncertain input. '
                     : '') + (tool.description || ''),
@@ -447,7 +405,11 @@ export class AutomationManager {
     const engine = installation.engine;
     const cwd = join(this.storage, 'sessions', engine, agent);
     await mkdir(cwd, { recursive: true });
-    if (installation.provider === 'cua') return this.launchCua(installation, agent, cwd);
+    if (engine === 'computer') {
+      if (!this.computerAvailable || installation.provider !== 'cua')
+        throw Error('ComputerUse requires the verified native Cua engine');
+      return this.launchCua(installation, agent, cwd);
+    }
     const args = [installation.entry];
     if (engine === 'browser') {
       const browser = await prepareBrowser(installation, cwd);
@@ -469,12 +431,7 @@ export class AutomationManager {
       command: installation.node,
       args,
       cwd,
-      env: {
-        ...sidecarEnvironment(),
-        ...(engine === 'computer'
-          ? { DEVBRIDGE_CARD_AGENT: cardAgentLabel(this.agentLabel(agent)) }
-          : {}),
-      },
+      env: sidecarEnvironment(),
       stderr: 'ignore',
     });
     try {
@@ -484,7 +441,7 @@ export class AutomationManager {
       for (let i = 0; i < 10; i++) {
         const page = await client.listTools(cursor ? { cursor } : undefined, { timeout: 15_000 });
         for (const tool of page.tools)
-          if (permittedUpstreamTool(engine, tool.name, this.useCua)) tools.set(tool.name, tool);
+          if (permittedUpstreamTool(engine, tool.name)) tools.set(tool.name, tool);
         cursor = page.nextCursor;
         if (!cursor) break;
       }
@@ -500,7 +457,7 @@ export class AutomationManager {
     const key = this.key(engine, agent);
     const existing = this.sessions.get(key);
     if (existing) {
-      if (engine !== 'computer' || !this.useCua) return existing;
+      if (engine !== 'computer') return existing;
       return existing.then(async (session) => {
         if (!session.cua) throw Error('Unexpected ComputerUse provider');
         // The local operator may have killed the runtime before the SDK
@@ -565,14 +522,12 @@ export class AutomationManager {
   ) {
     this.check(engine, agent);
     if (
-      !permittedUpstreamTool(engine, name, this.useCua) ||
+      !permittedUpstreamTool(engine, name) ||
       this.operationPermission(engine, agent, name, args) === 'block'
     )
       throw Error('Automation tool is not permitted');
     if (engine === 'browser') browserArgs(name, args);
-    if (engine === 'computer' && args.force !== undefined && args.force !== false)
-      throw Error('Upstream user-control safeguards cannot be overridden');
-    const cua = engine === 'computer' && this.useCua;
+    const cua = engine === 'computer';
     if (cua) normalizeCuaArgs(name, args);
     const initial = this.sessions.get(this.key(engine, agent));
     const key = this.key(engine, agent);
@@ -596,6 +551,7 @@ export class AutomationManager {
     if (this.operationPermission(engine, agent, name, args) === 'block')
       throw Error('Automation action denied');
     if (!session.tools.has(name)) throw Error('Automation tool unavailable in installed engine');
+    if (cua && !session.cua) throw Error('ComputerUse requires the native Cua runtime');
     const result = session.cua
       ? await session.cua.call(name, args, signal)
       : await session.client.callTool({ name, arguments: args }, undefined, {

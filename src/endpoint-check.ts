@@ -27,8 +27,8 @@ export async function verifyEndpoint(
         'HTTP ' +
         response.status +
         (actual
-          ? ' ? instance ' + (actual === instance ? 'matched' : 'mismatch')
-          : ' ? no instance header');
+          ? ' · instance ' + (actual === instance ? 'matched' : 'mismatch')
+          : ' · no instance header');
       void response.body?.cancel().catch(() => {});
       report('Endpoint check ' + attempt + ': ' + last);
       if (response.status === 401 && actual === instance && !budget.aborted)
@@ -38,7 +38,7 @@ export async function verifyEndpoint(
         e instanceof Error
           ? e.name +
             (e.cause && typeof e.cause === 'object' && 'code' in e.cause
-              ? ' ? ' + String(e.cause.code)
+              ? ' · ' + String(e.cause.code)
               : '')
           : 'Endpoint check failed';
       report('Endpoint check ' + attempt + ': ' + last);

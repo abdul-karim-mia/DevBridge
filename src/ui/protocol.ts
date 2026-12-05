@@ -157,7 +157,12 @@ export interface Summary {
     archivedCount?: number;
   }[];
   accessModel?: AccessModel;
-  deviceFeatures?: { browser: boolean; computer: boolean; supported: boolean };
+  deviceFeatures?: {
+    browser: boolean;
+    computer: boolean;
+    supported: boolean;
+    computerSupported?: boolean;
+  };
   automation?: {
     browser: number;
     computer: number;
@@ -245,7 +250,6 @@ export type Action = (typeof actions)[number];
 export const targetActions = [
   'agentExpiry',
   'agentPause',
-  'agentTurbo',
   'agentBrowser',
   'agentComputer',
   'agentBrowserInherit',

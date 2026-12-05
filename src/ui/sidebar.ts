@@ -137,8 +137,14 @@ export class Sidebar implements vscode.WebviewViewProvider {
         if (this.view === view) {
           this.clearViewListeners();
           this.view = undefined;
-          if (this.pulse) clearInterval(this.pulse);
-          if (this.activityTimer) clearTimeout(this.activityTimer);
+          if (this.pulse) {
+            clearInterval(this.pulse);
+            this.pulse = undefined;
+          }
+          if (this.activityTimer) {
+            clearTimeout(this.activityTimer);
+            this.activityTimer = undefined;
+          }
           this.cancel();
         }
       }),
@@ -417,8 +423,14 @@ export class Sidebar implements vscode.WebviewViewProvider {
     this.finish();
   }
   dispose() {
-    if (this.pulse) clearInterval(this.pulse);
-    if (this.activityTimer) clearTimeout(this.activityTimer);
+    if (this.pulse) {
+      clearInterval(this.pulse);
+      this.pulse = undefined;
+    }
+    if (this.activityTimer) {
+      clearTimeout(this.activityTimer);
+      this.activityTimer = undefined;
+    }
     this.disposed = true;
     this.panel?.dispose();
     this.clearViewListeners();

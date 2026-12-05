@@ -454,7 +454,7 @@ function automationControls(c: Context) {
     return panel;
   }
   const agents = (s.agentCards || []).filter(
-    (a) => a.expires > Date.now() && (c.access.scope === 'all' || c.access.scope === a.id),
+    (a) => a.expires > Date.now() && c.access.scope === a.id,
   );
   if (!agents.length) panel.append(empty('No matching agents.'));
   for (const agent of agents) {
@@ -522,11 +522,7 @@ function automationControls(c: Context) {
       );
       head.setAttribute('aria-expanded', String(expanded));
       head.append(
-        el(
-          'strong',
-          preparing ? 'motion-shimmer' : '',
-          label + (c.access.scope === 'all' ? ' · ' + agent.name : ''),
-        ),
+        el('strong', preparing ? 'motion-shimmer' : '', label),
         el(
           'span',
           'muted',
@@ -625,7 +621,13 @@ function access(c: Context) {
     actions.append(grid);
     root.append(actions);
   }
-  root.append(accessEditor(s, c.access, automationControls(c)));
+  root.append(
+    accessEditor(
+      s,
+      c.access,
+      c.access.tab === 'agents' && c.access.scope !== 'all' ? automationControls(c) : undefined,
+    ),
+  );
   return root;
 }
 function project(c: Context) {
@@ -862,7 +864,10 @@ function settings(c: Context) {
   );
   for (const engine of ['browser', 'computer'] as const) {
     const enabled = s.deviceFeatures?.[engine] === true,
-      label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse';
+      label = engine === 'browser' ? 'BrowserUse' : 'ComputerUse',
+      available =
+        s.deviceFeatures?.supported &&
+        (engine === 'browser' || s.deviceFeatures?.computerSupported === true);
     runtime.content.append(
       switchControl(
         label,
@@ -877,9 +882,9 @@ function settings(c: Context) {
                 ? 'computerDisable'
                 : 'computerEnable',
           ),
-        !s.deviceFeatures?.supported || busy,
+        !available || busy,
         'device-feature-' + engine,
-        'Enable ' + label,
+        available ? 'Enable ' + label : label + ' unavailable on this build or platform',
         engine === 'browser' ? 'globe' : 'monitor',
       ),
     );

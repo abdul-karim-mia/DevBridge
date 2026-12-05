@@ -64,6 +64,7 @@ let workers = 0;
 export class RegexSearch {
   private worker: Worker;
   private closed = false;
+  private exited = false;
   private pending = false;
   private deadline: number;
   constructor(query: string, caseSensitive: boolean, timeoutMs = 3000) {
@@ -78,9 +79,16 @@ export class RegexSearch {
     });
     workers++;
     this.worker.on('error', () => {}); // scan reports errors; never crash the extension host
+    this.worker.once('exit', () => {
+      this.exited = true;
+    });
   }
   async scan(lines: string[], limit: number, signal?: AbortSignal): Promise<number[]> {
     if (this.closed || this.pending) throw Error('Regex search unavailable');
+    if (this.exited) {
+      void this.close();
+      throw Error('Regex worker stopped');
+    }
     signal?.throwIfAborted();
     const remaining = this.deadline - Date.now();
     if (remaining <= 0) throw Error('Regex search timed out');

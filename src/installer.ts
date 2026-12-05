@@ -69,6 +69,14 @@ export function selectCloudflaredAsset(
     name = assetName('win32', 'x64');
   return { name, ...verifiedAsset(assets, name) };
 }
+async function writeAll(file: fs.FileHandle, chunk: Uint8Array) {
+  let offset = 0;
+  while (offset < chunk.byteLength) {
+    const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
+    if (bytesWritten <= 0) throw Error('Short write while saving download');
+    offset += bytesWritten;
+  }
+}
 /** Install the supported Cloudflare binary through the managed path. */
 export async function installCloudflared(directory: string, signal?: AbortSignal) {
   const timeout = AbortSignal.timeout(120000);
@@ -96,7 +104,7 @@ export async function installCloudflared(directory: string, signal?: AbortSignal
         bytes += chunk.byteLength;
         if (bytes > asset.size) throw Error('Unexpected download size');
         sha.update(chunk);
-        await file.writeFile(chunk);
+        await writeAll(file, chunk);
       }
     } finally {
       await file.close();
@@ -178,7 +186,7 @@ export async function installNgrokUnix(directory: string, signal?: AbortSignal) 
         bytes += chunk.byteLength;
         if (bytes > maximum) throw Error('ngrok archive exceeds size limit');
         sha.update(chunk);
-        await file.writeFile(chunk);
+        await writeAll(file, chunk);
       }
     } finally {
       await file.close();

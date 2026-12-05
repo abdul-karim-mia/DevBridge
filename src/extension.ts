@@ -8,7 +8,7 @@ import {
   deviceGrantMatches,
   cuaGrantBlocked,
 } from './core/automation/manager';
-import { cuaEnabled, cuaMacPreview, cuaSupportedPlatform } from './core/automation/cua-provider';
+import { cuaEnabled, cuaMacPreview } from './core/automation/cua-provider';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
 import { randomUUID, createHash } from 'node:crypto';
@@ -265,7 +265,7 @@ class Controller {
   private approvalTimer?: ReturnType<typeof setTimeout>;
   private presentingApproval = false;
   private approvals = new ApprovalManager(() => this.scheduleApproval());
-  private healthTimer?: ReturnType<typeof setInterval>;
+  private healthTimer?: ReturnType<typeof setTimeout>;
   private healthAbort?: AbortController;
   private recoveryPlan?: RecoveryPlan;
   private recoveryBudget = new RecoveryBudget();
@@ -572,7 +572,9 @@ class Controller {
     }
     this.expiryTimers.set(
       agent.id,
-      setTimeout(() => this.revoke(agent), remaining),
+      setTimeout(() => {
+        void this.revoke(agent).catch(() => {});
+      }, remaining),
     );
   }
   private getRootGeneration(id: string) {
@@ -806,6 +808,7 @@ class Controller {
         browser: this.deviceFeature('browser'),
         computer: this.deviceFeature('computer'),
         supported: !vscode.env.remoteName && !this.joined,
+        computerSupported: cuaEnabled && !vscode.env.remoteName && !this.joined,
       },
       automation:
         this.automation && this.endpoint
@@ -1000,7 +1003,6 @@ class Controller {
         add('$(device-desktop) Device tool settings', () => this.manageAutomation());
     }
     add('$(shield) Permissions', () => this.permissions());
-    add('$(zap) Manage per-agent Turbo Mode', () => this.manageAgents());
     add('$(list-tree) Activity', () => this.sidebar.navigate('Activity'));
     add('$(output) Output log', () => this.localAction('output'));
     add('$(gear) Settings', () => this.localAction('settings'));
@@ -1419,10 +1421,7 @@ class Controller {
       for (const p of planned) {
         p.agent.workspaces ??= {};
         if (p.grant) p.agent.workspaces[p.id] = p.grant;
-        else {
-          delete p.agent.workspaces[p.id];
-          p.agent.deviceGrants = {};
-        }
+        else delete p.agent.workspaces[p.id];
         this.approvals.cancelAgent(p.agent.id);
         this.gateway?.cancelOwner(p.agent.id, !p.grant);
         router?.clearOwner(p.agent, p.id, !!p.grant);
@@ -1692,10 +1691,6 @@ class Controller {
       await this.configureAutomation(agent, engine, policy);
       return;
     }
-    if (action === 'agentTurbo') {
-      await this.setTurbo(agent, !agent.turbo);
-      return;
-    }
     if (action === 'agentPause') {
       await this.setPaused(agent, !agent.paused);
       return;
@@ -1816,7 +1811,7 @@ class Controller {
         : await this.sidebar.ask({
             title: 'Permission preset · ' + agent.name,
             description:
-              'Applies to every existing workspace grant. Safe revokes device access; Auto and Developer reset enabled devices to Ask; Turbo preserves explicit device policies. No preset enables a disabled device.',
+              'Applies to every existing workspace grant. Safe revokes device access; Auto, Developer, and Turbo preserve explicit device policies. No preset enables a disabled device.',
             fields: [
               {
                 key: 'preset',
@@ -1859,7 +1854,7 @@ class Controller {
     )
       throw Error('Agent or permissions changed; reopen settings');
     if (name === 'Turbo') {
-      await this.setTurbo(agent, true);
+      await this.enableTurbo(agent);
       return;
     }
     if (
@@ -1908,16 +1903,14 @@ class Controller {
     agent.workspaces = next;
     agent.turbo = false;
     agent.turboShell = false;
-    if (agent.shellPermission !== 'block') agent.shellPermission = 'ask';
+    if (name === 'Safe') {
+      if (agent.shellPermission !== 'block') agent.shellPermission = 'ask';
+    } else if (agent.shellPermission === 'allow') {
+      agent.shellPermission = undefined;
+    }
     const grants = { ...agent.deviceGrants };
     for (const engine of ['browser', 'computer'] as const) {
       if (name === 'Safe') delete grants[engine];
-      else if (grants[engine])
-        grants[engine] = {
-          ...grants[engine],
-          rule: grants[engine]!.rule === 'inherit' ? 'inherit' : 'ask',
-          overrides: {},
-        };
       this.automation?.clearRemembered(engine, agent.id);
     }
     agent.deviceGrants = grants;
@@ -1930,25 +1923,17 @@ class Controller {
       Object.assign(agent, previous);
       throw error;
     }
-    if (this.automation) {
+    if (this.automation && name === 'Safe') {
       for (const engine of ['browser', 'computer'] as const) {
-        if (!this.automation.isEnabled(engine, agent.id)) continue;
-        if (name === 'Safe') await this.automation.revoke(engine, agent.id);
-        else {
-          this.automation.setPermission(
-            engine,
-            agent.id,
-            this.automation.permissionRule(engine, agent.id) === 'inherit' ? 'inherit' : 'ask',
-          );
-          this.automation.resetOperationPermissions(engine, agent.id);
-        }
+        if (this.automation.isEnabled(engine, agent.id))
+          await this.automation.revoke(engine, agent.id);
       }
     }
     this.notice = name + ' preset applied.';
     this.render();
   }
-  /** Local-only, reversible per-agent overlay; invalidate all in-flight work on change. */
-  private async setTurbo(agent: Agent, enabled: boolean) {
+  /** Local-only per-agent Turbo overlay; invalidate all in-flight work on change. */
+  private async enableTurbo(agent: Agent) {
     const revision = this.accessModel().revision;
     if (
       this.busy ||
@@ -1959,10 +1944,9 @@ class Controller {
     )
       throw Error('Turbo Mode unavailable during connection changes');
     if (
-      enabled &&
       !(await this.sidebar.confirm(
         'Enable Turbo Mode for ' + agent.name + '?',
-        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Saved permissions are restored when disabled. Shell execution is included automatically unless explicitly denied locally. Global shell Deny and workspace authorization still apply. Previously authorized device tools set to Inherit also follow Turbo; explicit device permissions remain unchanged. Commands run with your OS privileges.',
+        'This agent can run commands, edit and delete files, and perform Git operations without individual approval in every authorized workspace, including future operations. Switch the agent preset back to Safe, Auto, or Developer to leave Turbo Mode. Shell execution is included automatically unless explicitly denied locally. Global shell Deny and workspace authorization still apply. Previously authorized device tools set to Inherit also follow Turbo; explicit device permissions remain unchanged. Commands run with your OS privileges.',
         'Enable Turbo Mode',
         true,
       ))
@@ -1982,11 +1966,11 @@ class Controller {
     const previous = agent.turbo;
     const previousShell = agent.turboShell;
     const previousPolicy = agent.shellPermission;
-    agent.turbo = enabled;
+    agent.turbo = true;
     for (const engine of ['browser', 'computer'] as const)
       this.automation?.clearRemembered(engine, agent.id);
-    agent.turboShell = enabled;
-    if (enabled && agent.shellPermission === 'ask') agent.shellPermission = undefined;
+    agent.turboShell = true;
+    if (agent.shellPermission === 'ask') agent.shellPermission = undefined;
     agent.workspaces = structuredClone(agent.workspaces || {});
     this.approvals.cancelAgent(agent.id);
     this.gateway?.cancelOwner(agent.id, false);
@@ -2003,9 +1987,7 @@ class Controller {
       this.router?.clearOwner(agent);
       throw error;
     }
-    this.notice = enabled
-      ? 'Turbo Mode enabled.'
-      : 'Turbo Mode disabled; saved permissions restored.';
+    this.notice = 'Turbo Mode enabled.';
     this.render();
   }
   /** Invalidate current work and grant references when changing pause state. */
@@ -3938,7 +3920,7 @@ class Controller {
   private stopHealthMonitor() {
     this.healthAbort?.abort();
     this.healthAbort = undefined;
-    if (this.healthTimer) clearInterval(this.healthTimer);
+    if (this.healthTimer) clearTimeout(this.healthTimer);
     this.healthTimer = undefined;
   }
   private registerRoot(
@@ -4999,7 +4981,7 @@ class Controller {
     try {
       await vscode.env.clipboard.writeText(credentialText(this.endpoint, token, format));
     } catch (e) {
-      this.revoke(agent);
+      void this.revoke(agent).catch(() => {});
       throw e;
     }
     void this.context.workspaceState.update('lastAgentClient', result.client);
@@ -5202,7 +5184,7 @@ class Controller {
     // Pending approvals and unused authorization codes must not survive shutdown.
     const completed = new Set(this.oauthState?.sessions.map((s) => s.agent.id) || []);
     for (const a of this.agents.filter((a) => a.authSource === 'oauth' && !completed.has(a.id)))
-      this.revoke(a);
+      void this.revoke(a).catch(() => {});
     const persisted = this.saveAgents().catch(() => {
       this.log.appendLine('Credential state could not be saved during shutdown.');
     });
@@ -5212,7 +5194,7 @@ class Controller {
     const gateway = this.gateway;
     this.gateway = undefined;
     this.automation = undefined;
-    await Promise.all([
+    const settled = await Promise.allSettled([
       this.tunnel.stop(),
       gateway?.stop(),
       coordinator?.close(),
@@ -5224,10 +5206,12 @@ class Controller {
     await this.savedAudit
       .flush()
       .catch(() => this.log.appendLine('Persistent audit flush failed.'));
-    if (this.jobs.running)
-      throw Error('Previous jobs are still stopping; reconnect only after they exit.');
     await this.refreshOfflineProjects();
     this.render();
+    const failed = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    if (this.jobs.running)
+      throw Error('Previous jobs are still stopping; reconnect only after they exit.');
   }
   private async restoreDeviceGrants(agent: Agent) {
     const manager = this.automation;
@@ -5290,7 +5274,7 @@ class Controller {
   private deviceFeature(engine: 'browser' | 'computer') {
     return (
       !vscode.env.remoteName &&
-      (engine !== 'computer' || !cuaEnabled || cuaSupportedPlatform()) &&
+      (engine !== 'computer' || cuaEnabled) &&
       this.context.workspaceState.get<boolean>('deviceFeature.' + engine, false) === true
     );
   }
@@ -5305,6 +5289,8 @@ class Controller {
       this.automationSetup
     )
       throw Error('Device settings unavailable');
+    if (engine === 'computer' && enabled && !cuaEnabled)
+      throw Error('ComputerUse is unavailable on this build or platform');
     if (this.deviceFeature(engine) === enabled) return;
     const manager = this.automation;
     if (!enabled && manager) {
@@ -5343,9 +5329,7 @@ class Controller {
         ? 'BrowserUse'
         : cuaMacPreview
           ? 'ComputerUse (Cua Mac preview)'
-          : cuaEnabled
-            ? 'ComputerUse (Cua Driver)'
-            : 'ComputerUse';
+          : 'ComputerUse (Cua Driver)';
     const active = () =>
       !!automation &&
       !!gateway &&
@@ -5370,9 +5354,9 @@ class Controller {
             title: label + ' · ' + agent.name,
             description:
               'Device access is outside workspace permissions. Inherit follows Turbo (Allow), otherwise Ask. Explicit rules override Inherit. Deny disables the engine. ' +
-              (engine === 'computer' && cuaEnabled
+              (engine === 'computer'
                 ? cuaMacPreview
-                  ? 'Native development preview: foreground input is disabled, each background input requires local review, and safety stops require reauthorization.'
+                  ? 'Native development preview: foreground input is disabled, and safety stops require reauthorization.'
                   : 'Grants persist for this provider; foreground operations always require approval. A safety stop or unclean shutdown requires reauthorization.'
                 : 'Grants are saved for this credential; active sessions end when the gateway stops.'),
             fields: [
@@ -5422,18 +5406,16 @@ class Controller {
         !(await this.sidebar.confirm(
           'Authorize ' + label + ' for ' + agent.name + '?',
           'DevBridge will reuse or install the pinned engine and its dependencies. Device access extends outside your workspace. ' +
-            (engine === 'computer' && cuaEnabled
+            (engine === 'computer'
               ? cuaMacPreview
                 ? 'Native Cua development preview. Foreground input is disabled. Pause ends the runtime; Resume starts a fresh one. Safety stops require reauthorization. '
                 : 'Cua Driver: authorization persists across a clean reload; every foreground takeover requires local approval. Safety stops require reauthorization. Pause ends the runtime; Resume starts a fresh one. '
               : '') +
-            (engine === 'computer' && cuaMacPreview
-              ? 'Each input action requires fresh local approval, even in Turbo. Observation uses your selected rule.'
-              : policy === 'inherit'
-                ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.'
-                : policy === 'allow'
-                  ? 'Actions can run without individual approval.'
-                  : 'Actions require local review.'),
+            (policy === 'inherit'
+              ? 'Inherit allows unattended actions in Turbo; otherwise actions require local review.'
+              : policy === 'allow'
+                ? 'Actions can run without individual approval.'
+                : 'Actions require local review.'),
           'Authorize',
           true,
         ))

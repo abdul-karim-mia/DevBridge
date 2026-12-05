@@ -69,8 +69,8 @@ test('Cua provider requires an embedded guard and supported platform; native pol
   assert.equal(cuaSupportedPlatform('win32', 'x64'), true);
   assert.equal(cuaSupportedPlatform('linux', 'x64'), false);
   assert.equal(cuaSupportedPlatform('darwin', 'arm64'), false);
-  assert.ok(automationOperations('computer', false).includes('screenshot'));
-  assert.deepEqual(automationOperations('computer', true), cuaOperations);
+  assert.deepEqual(automationOperations('computer'), cuaOperations);
+  assert.equal(permittedUpstreamTool('computer', 'screenshot'), false);
   for (const tool of [
     'run_script',
     'run_steps',
@@ -83,7 +83,7 @@ test('Cua provider requires an embedded guard and supported platform; native pol
     'clipboard_read',
     'drag',
   ]) {
-    assert.equal(permittedUpstreamTool('computer', tool, true), false);
+    assert.equal(permittedUpstreamTool('computer', tool), false);
     assert.ok(!cuaPolicy().includes('    - ' + tool + '\n'));
   }
   assert.ok(cuaPolicy().includes('    - get_window_state\n'));
@@ -270,7 +270,7 @@ test('Cua grants persist only for the same provider after clean shutdown', async
   const grant = {
     rule: 'allow' as const,
     overrides: { click: 'block' as const },
-    provider: computerGrantProvider(true),
+    provider: computerGrantProvider(false),
   };
   try {
     assert.deepEqual(
@@ -279,7 +279,7 @@ test('Cua grants persist only for the same provider after clean shutdown', async
     );
     assert.throws(
       () => legacy.restoreGrant('computer', 'agent', grant),
-      /fresh local authorization/,
+      /no validated native operator guard/,
     );
     assert.equal(
       parseDeviceGrants({ computer: { ...grant, provider: 'unknown' } }).computer,
@@ -296,6 +296,14 @@ test('Cua grants persist only for the same provider after clean shutdown', async
       grant,
     );
     assert.equal(parseDeviceGrants({ computer: grant, cuaComputer: grant }).computer, undefined);
+    assert.equal(
+      parseDeviceGrants({ computer: { ...grant, provider: 'zavora' } }).computer,
+      undefined,
+    );
+    assert.equal(
+      parseDeviceGrants({ computer: { rule: 'allow', overrides: {} } }).computer,
+      undefined,
+    );
     if (!cuaSupportedPlatform()) return;
     const fake = m as unknown as { session: () => Promise<unknown> };
     fake.session = async () => {

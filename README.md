@@ -18,7 +18,7 @@ DevBridge is a free, open-source local AI agent gateway and VS Code extension th
 
 ## Browser and computer automation
 
-Optional BrowserUse (Playwright MCP) and ComputerUse (Cua Driver on Windows x64, Zavora elsewhere) extend the gateway beyond project files. Both are disabled by default. Enable each engine in Settings > Device tools, then explicitly authorize the agent in Access > Permissions. DevBridge detects compatible local installations or installs pinned dependencies automatically. BrowserUse and Zavora require local Node.js 20+ and npm. Browser sessions are isolated per agent; desktop control is exclusive. Device access is not limited to workspace folders.
+Optional BrowserUse (Playwright MCP) and ComputerUse (Cua Driver on supported native builds) extend the gateway beyond project files. Both are disabled by default. Enable each engine in Settings > Device tools, then explicitly authorize the agent in Access > Permissions. DevBridge detects compatible local installations or installs pinned dependencies automatically. BrowserUse requires local Node.js 20+ and npm; Cua uses a verified native binary. ComputerUse is unavailable on builds without a supported guard. Browser sessions are isolated per agent; desktop control is exclusive. Device access is not limited to workspace folders.
 
 Read the [BrowserUse guide](docs/BROWSER_USE.md), [ComputerUse guide](docs/COMPUTER_USE.md) and [automation internals](docs/automation-integration.md).
 
@@ -104,7 +104,7 @@ Client support depends on the application, plan and version. The OAuth protocol 
 
 **Agent identity:** Custom labels are independent of the selected OAuth profile or authenticated MCP client information. Known clients use bundled logos; other clients can supply a public HTTPS icon or website, with a bounded local raster cache and initials fallback. In Agents, open More actions → Edit identity to rename, override the visual brand, choose initials or an icon, or import a small local PNG. Brand and client-reported metadata are not proof of identity or permission. Set the machine-level `devbridge.automaticAgentAvatars` setting to `false` to disable automatic remote image retrieval and display.
 
-Open **Access → Agents** to manage an agent's workspace profiles, Turbo switch and agent-wide permissions. Each workspace has its own Safe, Auto, Developer or Custom profile. Turbo is a separate per-agent overlay. **Workspaces** shows grants grouped by folder, and **Defaults** configures future grants.
+Open **Access → Agents** to manage an agent's Permission preset (Safe, Auto, Developer, or Turbo), per-workspace profiles, and agent-wide permissions. Each workspace can also use its own Safe, Auto, Developer, or Custom profile. **Workspaces** shows grants grouped by folder, and **Defaults** configures future grants.
 
 | Preset | Behavior |
 | --- | --- |
@@ -115,7 +115,7 @@ Open **Access → Agents** to manage an agent's workspace profiles, Turbo switch
 
 Selecting a workspace profile replaces that grant's tool/operation overrides and remembered calls; it does not change other workspaces or agent-wide device permissions. Turbo is a locally confirmed overlay; it includes shell execution automatically unless explicitly denied. Global shell Deny and native path protections still apply. Editor and standalone workspaces use the same permission rules. The agent shell settings can impose stricter rules after enabling Turbo. Only enable it for trusted agents.
 
-1. Select an agent under **Access → Agents**, or open **Workspaces** to manage grants grouped by folder. Use **Defaults** for future grants and **Bulk edit existing grants** for changes across existing grants only.
+1. Select an agent (or **All agents (Bulk edit)**) under **Access → Agents**, or open **Workspaces** to manage grants grouped by folder. Use **Defaults** for future grants.
 2. Open a workspace's **Details → Advanced permissions** to review security limits and use **All workspace tools** to set Allow, Ask or Deny across the selected scope. Presets reset individual overrides and apply their own operation defaults.
 3. Set Allow, Ask, Deny or Inherit on each expandable tool group. Expand a group to set individual operation rules, or search by operation name. Setting a whole tool resets its current operation overrides to Inherit. New operations inherit the saved tool rule. Mixed indicates differing effective decisions. Discovery and authorized workspace listing remain system functions.
 4. Select a profile to authorize a connected workspace, or **No access** to revoke its grant. To remove the last grant, revoke the credential under Agents.

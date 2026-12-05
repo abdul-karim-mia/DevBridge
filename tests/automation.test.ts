@@ -51,14 +51,14 @@ test('compatible global package is reused without installing', async () => {
   const storage = await mkdtemp(join(tmpdir(), 'devbridge-automation-test-'));
   try {
     const global = join(storage, 'global');
-    const dir = join(global, '@zavora-ai', 'computer-use-mcp');
+    const dir = join(global, '@playwright', 'mcp');
     await mkdir(dir, { recursive: true });
     await writeFile(
       join(dir, 'package.json'),
       JSON.stringify({
-        name: enginePackages.computer.name,
-        version: enginePackages.computer.version,
-        bin: { 'computer-use-mcp': 'launch.js' },
+        name: enginePackages.browser.name,
+        version: enginePackages.browser.version,
+        bin: { 'playwright-mcp': 'launch.js' },
       }),
     );
     await writeFile(join(dir, 'launch.js'), '');
@@ -70,7 +70,28 @@ test('compatible global package is reused without installing', async () => {
       node: 'node',
       npm: 'npm-cli.js',
     }));
-    assert.equal((await installer.ensure('computer')).source, 'global');
+    assert.equal((await installer.ensure('browser')).source, 'global');
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+test('unsupported source build never installs a computer npm engine or enables desktop access', async () => {
+  const storage = await mkdtemp(join(tmpdir(), 'devbridge-no-computer-'));
+  try {
+    const installer = new EngineInstaller(
+      storage,
+      async () => {
+        assert.fail('ComputerUse must never invoke npm');
+      },
+      async () => {
+        assert.fail('ComputerUse must never resolve Node/npm');
+      },
+    );
+    await assert.rejects(installer.ensure('computer'), /no validated native Cua guard/);
+    const manager = new AutomationManager(storage);
+    await assert.rejects(manager.enable('computer', 'agent'), /no validated native operator guard/);
+    assert.equal(manager.isEnabled('computer', 'agent'), false);
+    await manager.dispose();
   } finally {
     await rm(storage, { recursive: true, force: true });
   }
@@ -141,7 +162,7 @@ test('explicitly authorized device tools can inherit Turbo without bypassing den
   );
   const fake = manager as unknown as { session: (...args: unknown[]) => Promise<unknown> };
   fake.session = async () => ({});
-  for (const engine of ['browser', 'computer'] as const) {
+  for (const engine of ['browser'] as const) {
     assert.equal(manager.permission(engine, 'agent-a'), 'block');
     await manager.enable(engine, 'agent-a');
     assert.equal(manager.permission(engine, 'agent-a'), 'ask');
@@ -165,7 +186,6 @@ test('saved device grants survive credential serialization and lazy manager rest
   });
   agent.deviceGrants = {
     browser: { rule: 'inherit', overrides: { browser_click: 'block' } },
-    computer: { rule: 'ask', overrides: {} },
   };
   const [restored] = parsePersistedAgents(JSON.parse(JSON.stringify([agent])));
   assert.deepEqual(restored.deviceGrants, agent.deviceGrants);
@@ -178,14 +198,14 @@ test('saved device grants survive credential serialization and lazy manager rest
   fake.session = async () => {
     assert.fail('Restoration must not launch a sidecar');
   };
-  for (const engine of ['browser', 'computer'] as const)
+  for (const engine of ['browser'] as const)
     manager.restoreGrant(engine, restored.id, restored.deviceGrants![engine]!);
   assert.equal(manager.permission('browser', restored.id), 'allow');
   assert.equal(manager.operationPermission('browser', restored.id, 'browser_click'), 'block');
-  assert.equal(manager.permission('computer', restored.id), 'ask');
+  assert.equal(manager.permission('computer', restored.id), 'block');
   assert.throws(
     () => manager.restoreGrant('computer', 'other-agent', { rule: 'allow', overrides: {} }),
-    /exclusive/,
+    /fresh local authorization/,
   );
   assert.throws(
     () =>

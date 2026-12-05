@@ -149,8 +149,8 @@ export class Gateway {
   /** Cancel scheduled and active requests associated with a credential. */
   cancelOwner(owner: string, revokeAutomation = true) {
     if (revokeAutomation) {
-      void this.automation?.revoke('browser', owner);
-      void this.automation?.revoke('computer', owner);
+      void this.automation?.revoke('browser', owner).catch(() => {});
+      void this.automation?.revoke('computer', owner).catch(() => {});
     }
     for (const [controller, id] of this.requests) if (id === owner) controller.abort();
     this.scheduler.cancel(owner);

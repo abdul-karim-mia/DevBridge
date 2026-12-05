@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, readdir, rm, copyFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawn, ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,6 +32,25 @@ async function fixture(fn: (dir: string) => Promise<void>) {
     await fn(dir);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+}
+// The Homebrew macOS Node executable uses an adjacent @rpath libnode.
+// A relocated synthetic ngrok executable needs the same library; otherwise
+// dyld aborts the unrelated fixture before the ownership test can run.
+async function copyNodeFixture(exe: string) {
+  await copyFile(process.execPath, exe);
+  await chmod(exe, 0o700);
+  if (process.platform !== 'darwin') return;
+  const bin = dirname(process.execPath);
+  for (const source of [bin, join(bin, '..', 'lib')]) {
+    const files = await readdir(source).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    for (const file of files) {
+      if (/^libnode(?:\.\d+)*\.dylib$/.test(file))
+        await copyFile(join(source, file), join(dirname(exe), file));
+    }
   }
 }
 test('orphan cleanup is restricted to recorded marker and dead owner identity', async () =>
@@ -344,8 +363,7 @@ test(
   async () =>
     fixture(async (dir) => {
       const exe = join(dir, process.platform === 'win32' ? 'ngrok.exe' : 'ngrok');
-      await copyFile(process.execPath, exe);
-      await chmod(exe, 0o700);
+      await copyNodeFixture(exe);
       await writeFile(join(dir, 'http'), 'setInterval(()=>{},1000);');
       const domain = 'db-fixture-' + Date.now() + '.example.test';
       const old = spawn(exe, ['http', 'http://127.0.0.1:54321', '--url', 'https://' + domain], {
@@ -392,8 +410,7 @@ test(
   async () =>
     fixture(async (dir) => {
       const exe = join(dir, 'ngrok');
-      await copyFile(process.execPath, exe);
-      await chmod(exe, 0o700);
+      await copyNodeFixture(exe);
       await writeFile(join(dir, 'http'), 'setInterval(()=>{},1000);');
       const leases = new NgrokLeases(join(dir, 'leases'));
       const lease = await leases.create();

@@ -29,7 +29,11 @@ export function macCuaSocket(root: string, epoch: number) {
   return socket;
 }
 
-export async function createMacCuaSocketRoot(base = tmpdir()) {
+// Darwin's per-user TMPDIR may exceed sockaddr_un's short path limit.
+// mkdtemp creates an owned 0700 child under the OS sticky temporary directory.
+export async function createMacCuaSocketRoot(
+  base = process.platform === 'darwin' ? '/tmp' : tmpdir(),
+) {
   const root = await mkdtemp(join(await realpath(base), 'dbc-'));
   try {
     macCuaSocket(root, Number.MAX_SAFE_INTEGER);

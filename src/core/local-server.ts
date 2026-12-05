@@ -187,7 +187,11 @@ export async function localHttp(
   if (host !== '127.0.0.1' && host !== '::1') throw Error('Invalid local request host');
   if (!input.path.startsWith('/') || input.path.startsWith('//') || /[\r\n\x00]/.test(input.path))
     throw Error('Invalid local request path');
-  const customHeaders = safeHttpHeaders.parse(input.headers ?? {});
+  const customHeaders = Object.fromEntries(
+    Object.entries(safeHttpHeaders.parse(input.headers ?? {})).filter(
+      ([, value]) => value !== undefined,
+    ),
+  ) as Record<string, string>;
   const started = Date.now();
   return new Promise<{
     status: number;
@@ -218,8 +222,8 @@ export async function localHttp(
         headers: {
           accept: 'application/json, text/plain, */*',
           ...customHeaders,
-          ...(input.contentType ? { 'Content-Type': input.contentType } : {}),
-          ...(input.body ? { 'Content-Length': Buffer.byteLength(input.body) } : {}),
+          ...(input.contentType ? { 'content-type': input.contentType } : {}),
+          ...(input.body ? { 'content-length': Buffer.byteLength(input.body) } : {}),
         },
       },
       (res) => {

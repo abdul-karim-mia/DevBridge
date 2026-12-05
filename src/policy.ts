@@ -81,14 +81,11 @@ export function parseDeviceGrants(raw: unknown): DeviceGrants {
     const entry = separateCua ? entries.cuaComputer : entries[engine];
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
     const { rule, overrides, provider } = entry as Record<string, unknown>;
-    if (separateCua && (typeof provider !== 'string' || !provider.startsWith('cua-'))) continue;
-    if (
-      provider !== undefined &&
-      (engine !== 'computer' ||
-        typeof provider !== 'string' ||
-        !/^(zavora|cua-\d+\.\d+\.\d+(?:-mac-preview)?)$/.test(provider))
-    )
-      continue;
+    // Older provider or unbound grants must never authorize the native engine.
+    if (engine === 'computer') {
+      if (typeof provider !== 'string' || !/^cua-\d+\.\d+\.\d+(?:-mac-preview)?$/.test(provider))
+        continue;
+    } else if (provider !== undefined) continue;
     if (rule !== 'inherit' && rule !== 'allow' && rule !== 'ask') continue;
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides)) continue;
     const pairs = Object.entries(overrides);

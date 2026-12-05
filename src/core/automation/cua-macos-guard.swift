@@ -294,7 +294,10 @@ private final class CardButton: NSButton {
         let url = directory.appendingPathComponent("request.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-        guard fd >= 0 else { throw GuardError.invalidConfiguration }
+        if fd < 0 {
+            if errno == ENOENT { return nil }
+            throw GuardError.invalidConfiguration
+        }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
@@ -341,7 +344,7 @@ private final class CardButton: NSButton {
             if !visible && panel.isVisible { panel.orderOut(nil); try publish() }
             if time - heartbeat >= 1 { try publish() }
         } catch {
-            error = "Native operator safety stop"
+            self.error = "Native operator safety stop"
             stopPressed()
         }
     }

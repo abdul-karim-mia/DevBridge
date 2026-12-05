@@ -3,14 +3,12 @@ import { constants } from 'node:fs';
 import { access, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, delimiter, isAbsolute, join, relative } from 'node:path';
 import { promisify } from 'node:util';
-import { prepareWindowsCard } from './windows-card';
 import { cuaEnabled, prepareCua } from './cua-provider';
 
 const exec = promisify(execFile);
 export type Engine = 'browser' | 'computer';
 export const enginePackages = {
   browser: { name: '@playwright/mcp', version: '0.0.86', bin: 'playwright-mcp' },
-  computer: { name: '@zavora-ai/computer-use-mcp', version: '7.8.0', bin: 'computer-use-mcp' },
 } as const;
 export interface InstalledEngine {
   engine: Engine;
@@ -62,7 +60,8 @@ async function findOnPath(name: string): Promise<string[]> {
 }
 export async function resolveRuntime(cwd: string, run: Command = command): Promise<Runtime> {
   for (const path of await findOnPath(process.platform === 'win32' ? 'node.exe' : 'node')) {
-    const node = await realpath(path);
+    const node = await realpath(path).catch(() => '');
+    if (!node) continue;
     const version = await run(node, ['--version'], cwd).catch(() => '');
     if (Number(/^v(\d+)\./.exec(version.trim())?.[1]) >= 20) {
       const candidates = [
@@ -110,7 +109,6 @@ export class EngineInstaller {
     private readonly storage: string,
     private readonly run: Command = command,
     private readonly runtime: (cwd: string, run: Command) => Promise<Runtime> = resolveRuntime,
-    private readonly useCua = cuaEnabled,
   ) {
     if (!isAbsolute(storage)) throw Error('Automation storage must be an absolute local path');
   }
@@ -123,8 +121,12 @@ export class EngineInstaller {
     return next;
   }
   private async prepare(engine: Engine): Promise<InstalledEngine> {
-    if (engine === 'computer' && this.useCua) return prepareCua(this.storage);
-    const spec = enginePackages[engine];
+    if (engine === 'computer') {
+      if (!cuaEnabled)
+        throw Error('ComputerUse is unavailable: no validated native Cua guard in this build');
+      return prepareCua(this.storage);
+    }
+    const spec = enginePackages.browser;
     if (!spec) throw Error('Unknown automation engine');
     const root = join(this.storage, engine, spec.version);
     await mkdir(root, { recursive: true });
@@ -167,7 +169,6 @@ export class EngineInstaller {
       if (!found) throw Error('Automation package installation could not be verified');
     }
     const installation: InstalledEngine = { engine, node, source, ...found };
-    await prepareWindowsCard(installation, managed);
     return installation;
   }
 }

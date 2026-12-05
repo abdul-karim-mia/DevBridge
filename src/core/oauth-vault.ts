@@ -29,16 +29,16 @@ export class OAuthVault {
     const snapshot = structuredClone(state);
     const operation = this.tail.then(async () => {
       if (this.failed) throw Error('OAuth storage unavailable');
+      const validated = parseOAuthState(snapshot);
+      const data = JSON.stringify({
+        ...validated,
+        sessions: validated.sessions.map((s) => ({
+          ...s,
+          agent: serializePersistedAgent(s.agent),
+        })),
+      });
+      if (data.length > 2_000_000) throw Error('OAuth storage limit exceeded');
       try {
-        const validated = parseOAuthState(snapshot);
-        const data = JSON.stringify({
-          ...validated,
-          sessions: validated.sessions.map((s) => ({
-            ...s,
-            agent: serializePersistedAgent(s.agent),
-          })),
-        });
-        if (data.length > 2_000_000) throw Error('OAuth storage limit exceeded');
         await this.secrets.store(this.key, data);
       } catch {
         this.failed = true;

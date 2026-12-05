@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { cardAgentLabel } from './windows-card';
+import { cardAgentLabel } from './operator-label';
 import { createMacCuaSocketRoot, macCuaProxyArgs } from './cua-macos';
 
 declare const __DEVBRIDGE_CUA_GUARD__: string;
@@ -43,7 +43,11 @@ export interface CuaOperatorControl {
   dispose(orderly?: boolean): Promise<boolean>;
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
 /** A guard stays alive across a locally initiated Pause/Resume; driver sessions do not. */
 export class CuaOperator implements CuaOperatorControl {
   private child?: ChildProcess;
