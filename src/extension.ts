@@ -11,7 +11,9 @@ import type { AutomationManager } from './core/automation/manager';
 import { cuaEnabled, cuaMacPreview } from './core/automation/cua-contract';
 import * as p from 'node:path';
 import * as fs from 'node:fs/promises';
-import { randomUUID, createHash } from 'node:crypto';
+import * as net from 'node:net';
+import { tmpdir } from 'node:os';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import {
   applyPatch,
   presetPatch,
@@ -41,7 +43,7 @@ import {
   redact,
 } from './policy';
 import { Workspace } from './workspace';
-import { WorkspaceAdditions } from './core/workspace-additions';
+import { shouldDisconnectWhenNoWorkspaces, WorkspaceAdditions } from './core/workspace-additions';
 import {
   describeWorkspaceRoot,
   parseWorkspaceRoots,
@@ -70,6 +72,8 @@ import {
   joinWindow,
   EditorMethod,
   RootOffer,
+  windowPairingCode,
+  type WindowPairing,
 } from './ipc';
 import { z } from 'zod';
 import { Sidebar } from './ui/sidebar';
@@ -105,18 +109,19 @@ import {
 import {
   OAuthServer,
   webClients,
+  parseOAuthState,
   type ClientProfile,
   type Registration,
   type OAuthState,
 } from './core/oauth';
-import { OAuthVault } from './core/oauth-vault';
+import { OAuthVault, mergeOAuthStates } from './core/oauth-vault';
 import {
   RecoveryBudget,
   RecoveryPlan,
   sameSet,
   remoteConsentKey,
   hasRemoteConsent,
-  approvedStartupFolders,
+  startupFolderScope,
 } from './core/recovery';
 import { Provider, Tunnel } from './tunnel';
 import {
@@ -142,6 +147,7 @@ const labels: Record<Group, string> = {
   gitWrite: 'Git commits',
   external: 'External actions',
 };
+const WINDOW_PAIRING_SECRET = 'devbridge.windowPairing.v1';
 
 class Controller {
   readonly sidebar: Sidebar;
@@ -155,7 +161,7 @@ class Controller {
   private error = '';
   private recovery: Summary['recovery'];
   private customAvatar(id: string) {
-    const raw = this.context.workspaceState.get<Record<string, string>>('customAgentAvatars', {});
+    const raw = this.context.globalState.get<Record<string, string>>('customAgentAvatars', {});
     const data = raw?.[id];
     return typeof data === 'string' &&
       data.length <= 44022 &&
@@ -193,14 +199,14 @@ class Controller {
     if (!data) throw Error('Unsupported PNG image. Choose a small PNG without embedded metadata.');
     if (!this.agents.includes(agent) || agent.expires <= Date.now() || !vscode.workspace.isTrusted)
       return false;
-    const raw = this.context.workspaceState.get<Record<string, string>>('customAgentAvatars', {});
+    const raw = this.context.globalState.get<Record<string, string>>('customAgentAvatars', {});
     const avatars = Object.fromEntries(
       this.agents
         .filter((a) => a.id !== agent.id)
         .map((a) => [a.id, raw?.[a.id]])
         .filter(([, v]) => typeof v === 'string'),
     );
-    await this.context.workspaceState.update('customAgentAvatars', {
+    await this.context.globalState.update('customAgentAvatars', {
       ...avatars,
       [agent.id]: data,
     });
@@ -246,6 +252,8 @@ class Controller {
   private oauth?: OAuthServer;
   private oauthState?: OAuthState;
   private oauthVault?: OAuthVault;
+  private legacyOAuthVault?: OAuthVault;
+  private oauthProfiles = new Map<string, { vault: OAuthVault; state: OAuthState }>();
   private oauthStorageFailed = false;
   private router?: WorkspaceRouter;
   private editorFolderRoots = new Map<string, string>();
@@ -380,10 +388,10 @@ class Controller {
       () => this.log.appendLine('Persistent audit could not be saved.'),
     );
     this.statusBar.name = 'DevBridge Gateway';
-    this.preset = context.workspaceState.get<string>('preset', 'Developer');
+    this.preset = context.globalState.get<string>('preset', 'Developer');
     if (this.preset === 'Observer') this.preset = 'Safe';
     if (this.preset === 'Autonomous') this.preset = 'Custom';
-    const savedRules = context.workspaceState.get<Partial<Rules>>('rules', {});
+    const savedRules = context.globalState.get<Partial<Rules>>('rules', {});
     this.rules = Object.fromEntries(
       groups.map((g) => [
         g,
@@ -392,7 +400,7 @@ class Controller {
           : presets.Developer[g],
       ]),
     ) as Rules;
-    const saved = context.workspaceState.get<Record<string, Decision>>(
+    const saved = context.globalState.get<Record<string, Decision>>(
       'defaultOperationOverrides',
       {},
     );
@@ -401,7 +409,7 @@ class Controller {
         .filter((o) => ['allow', 'ask', 'block'].includes(saved?.[o.id]))
         .map((o) => [o.id, saved[o.id]]),
     );
-    const storedProvider = context.workspaceState.get<Provider>('provider', 'Localhost');
+    const storedProvider = context.globalState.get<Provider>('provider', 'Localhost');
     this.provider = [
       'Localhost',
       'ngrok',
@@ -410,22 +418,22 @@ class Controller {
     ].includes(storedProvider)
       ? storedProvider
       : 'Localhost';
-    const savedTools = context.workspaceState.get<Record<string, Decision>>('defaultToolRules', {});
+    const savedTools = context.globalState.get<Record<string, Decision>>('defaultToolRules', {});
     this.defaultToolRules = Object.fromEntries(
       [...new Set(this.permissionCatalog.map((o) => o.tool))]
         .filter((tool) => ['allow', 'ask', 'block'].includes(savedTools?.[tool]))
         .map((tool) => [tool, savedTools[tool]]),
     );
-    const savedReviews = context.workspaceState.get<unknown>('defaultReviewAllows', []);
+    const savedReviews = context.globalState.get<unknown>('defaultReviewAllows', []);
     const reviewIds = new Set(Array.isArray(savedReviews) ? savedReviews : []);
     this.defaultReviewAllows = this.permissionCatalog
       .filter((o) => reviewIds.has(o.id))
       .map((o) => o.id);
     this.loadPersistedAgents();
-    const shell = context.workspaceState.get<string>('shellPermission', 'ask');
+    const shell = context.globalState.get<string>('shellPermission', 'ask');
     this.shellPermission = shell === 'allow' || shell === 'block' ? shell : 'ask';
     this.activityManager.setCapture(
-      context.workspaceState.get<boolean>('captureToolDetails', false) === true,
+      context.globalState.get<boolean>('captureToolDetails', false) === true,
     );
     this.sidebar = new Sidebar(
       context,
@@ -461,43 +469,166 @@ class Controller {
   }
   /** Restore validated credential digests and grants, discarding invalid or expired entries. */
   private loadPersistedAgents() {
-    const saved = this.context.workspaceState.get<unknown>('persistedAgents', []);
+    const saved = this.context.globalState.get<unknown>('persistedAgents', []);
     this.agents = parsePersistedAgents(saved);
     for (const agent of this.agents) this.scheduleExpiry(agent);
     if (Array.isArray(saved) && this.agents.length !== saved.length) void this.saveAgents();
   }
-  /** Restore encrypted grants before local agent management and gateway controls become available. */
-  async initializeOAuth() {
-    if (!this.context.storageUri) return;
-    const vault = new OAuthVault(
+  private oauthProfileBlockedKey(resource: string) {
+    return 'oauthStorageBlocked:' + createHash('sha256').update(resource).digest('hex');
+  }
+  private oauthProfileVault(resource: string) {
+    return new OAuthVault(
       this.context.secrets,
-      this.context.storageUri.toString(),
+      this.context.globalStorageUri.toString() + '\0' + resource,
       async () => {
-        await this.context.workspaceState.update('oauthStorageBlocked', true);
+        await this.context.globalState.update(this.oauthProfileBlockedKey(resource), true);
       },
     );
-    this.oauthVault = vault;
+  }
+  private async saveOAuthResources() {
+    await this.context.globalState.update(
+      'oauthResources',
+      [...this.oauthProfiles.keys()].slice(-32),
+    );
+  }
+  private async migrateOAuthProfile(sourceVault: OAuthVault, sourceState: OAuthState) {
+    const vault = this.oauthProfileVault(sourceState.resource);
+    const existing = this.oauthProfiles.get(sourceState.resource)?.state || (await vault.load());
+    const state = mergeOAuthStates(existing, sourceState) || sourceState;
+    await vault.write(state);
+    this.oauthProfiles.set(sourceState.resource, { vault, state });
+    await this.saveOAuthResources();
+    await sourceVault.flush();
+    if (sourceVault.key !== vault.key) await this.context.secrets.delete(sourceVault.key);
+    this.log.appendLine('Migrated an OAuth profile into its extension-wide resource vault.');
+  }
+  /** Load all saved public-resource profiles; activate only the matching one per gateway. */
+  async initializeOAuth() {
+    for (const agent of this.agents.filter((item) => item.authSource === 'oauth')) {
+      clearTimeout(this.expiryTimers.get(agent.id));
+      this.expiryTimers.delete(agent.id);
+    }
+    this.agents = this.agents.filter((agent) => agent.authSource !== 'oauth');
+    this.oauthState = undefined;
+    this.oauthVault = undefined;
+    this.oauthProfiles.clear();
+    const previousSharedVault = new OAuthVault(
+      this.context.secrets,
+      this.context.globalStorageUri.toString(),
+      async () => {
+        await this.context.globalState.update('oauthStorageBlocked', true);
+      },
+    );
+    const legacyVault = this.context.storageUri
+      ? new OAuthVault(this.context.secrets, this.context.storageUri.toString(), async () => {
+          await this.context.workspaceState.update('oauthStorageBlocked', true);
+        })
+      : undefined;
+    this.legacyOAuthVault = legacyVault;
     try {
+      const rawResources = this.context.globalState.get<unknown>('oauthResources', []);
+      let resources = Array.isArray(rawResources)
+        ? [
+            ...new Set(
+              rawResources.filter((value): value is string => {
+                try {
+                  parseOAuthState({ version: 1, resource: value, sessions: [] });
+                  return true;
+                } catch {
+                  return false;
+                }
+              }),
+            ),
+          ].slice(0, 32)
+        : [];
+      const blockedResources = new Set<string>();
+      if (this.context.globalState.get('oauthStorageBlocked', false)) {
+        await this.context.secrets.delete(previousSharedVault.key);
+        for (const resource of resources) {
+          await this.context.secrets.delete(this.oauthProfileVault(resource).key);
+          await this.context.globalState.update(this.oauthProfileBlockedKey(resource), false);
+          blockedResources.add(resource);
+        }
+        resources = [];
+        if (legacyVault) await this.context.secrets.delete(legacyVault.key);
+        await this.context.workspaceState.update('oauthStorageBlocked', false);
+        await this.context.globalState.update('oauthResources', []);
+        await this.context.globalState.update('oauthStorageBlocked', false);
+      }
       if (this.context.workspaceState.get('oauthStorageBlocked', false)) {
-        await this.context.secrets.delete(vault.key);
+        if (legacyVault) await this.context.secrets.delete(legacyVault.key);
         await this.context.workspaceState.update('oauthStorageBlocked', false);
       }
-      const state = await vault.load();
-      if (!state) return;
-      const existing = new Set(this.agents.map((a) => a.id));
-      state.sessions = state.sessions
-        .filter((s) => !existing.has(s.agent.id))
-        .slice(0, 32 - this.agents.length);
-      this.oauthState = state;
-      for (const s of state.sessions) {
-        this.agents.push(s.agent);
-        this.scheduleExpiry(s.agent);
+      for (const resource of resources) {
+        const vault = this.oauthProfileVault(resource);
+        if (this.context.globalState.get(this.oauthProfileBlockedKey(resource), false)) {
+          await this.context.secrets.delete(vault.key);
+          await this.context.globalState.update(this.oauthProfileBlockedKey(resource), false);
+          blockedResources.add(resource);
+          continue;
+        }
+        const state = await vault.load();
+        if (state) this.oauthProfiles.set(resource, { vault, state });
       }
+      const previousSharedState = await previousSharedVault.load();
+      if (previousSharedState) {
+        if (blockedResources.has(previousSharedState.resource))
+          await this.context.secrets.delete(previousSharedVault.key);
+        else await this.migrateOAuthProfile(previousSharedVault, previousSharedState);
+      }
+      const legacyState = await legacyVault?.load();
+      if (legacyState) {
+        if (blockedResources.has(legacyState.resource))
+          await this.context.secrets.delete(legacyVault!.key);
+        else await this.migrateOAuthProfile(legacyVault!, legacyState);
+      }
+      await this.saveOAuthResources();
     } catch {
       this.oauthStorageFailed = true;
+      this.oauthProfiles.clear();
       this.error = 'Saved OAuth state is unavailable. Static tokens remain available.';
       this.log.appendLine(this.error);
     }
+  }
+  private async activateOAuthProfile(resource: string) {
+    for (const agent of this.agents.filter((item) => item.authSource === 'oauth')) {
+      clearTimeout(this.expiryTimers.get(agent.id));
+      this.expiryTimers.delete(agent.id);
+      this.approvals.cancelAgent(agent.id);
+      this.gateway?.cancelOwner(agent.id);
+    }
+    this.agents = this.agents.filter((agent) => agent.authSource !== 'oauth');
+    const existing = this.oauthProfiles.get(resource);
+    const vault = existing?.vault || this.oauthProfileVault(resource);
+    if (this.context.globalState.get(this.oauthProfileBlockedKey(resource), false)) {
+      await this.context.secrets.delete(vault.key);
+      await this.context.globalState.update(this.oauthProfileBlockedKey(resource), false);
+      this.oauthProfiles.delete(resource);
+    }
+    const state = this.oauthProfiles.get(resource)?.state ||
+      (await vault.load()) || { version: 1 as const, resource, sessions: [] };
+    if (state.resource !== resource) throw Error('Saved OAuth resource does not match the gateway');
+    this.oauthVault = vault;
+    this.oauthState = state;
+    this.oauthProfiles.set(resource, { vault, state });
+    await this.saveOAuthResources();
+    for (const session of state.sessions) {
+      if (this.agents.some((agent) => agent.id === session.agent.id)) continue;
+      this.agents.push(session.agent);
+      this.scheduleExpiry(session.agent);
+    }
+  }
+  private deactivateOAuthProfile() {
+    for (const agent of this.agents.filter((item) => item.authSource === 'oauth')) {
+      clearTimeout(this.expiryTimers.get(agent.id));
+      this.expiryTimers.delete(agent.id);
+      this.approvals.cancelAgent(agent.id);
+      this.gateway?.cancelOwner(agent.id);
+    }
+    this.agents = this.agents.filter((agent) => agent.authSource !== 'oauth');
+    this.oauthState = undefined;
+    this.oauthVault = undefined;
   }
   private async storeOAuth(state: OAuthState) {
     if (!this.oauthVault || this.oauthStorageFailed)
@@ -505,7 +636,13 @@ class Controller {
     this.oauthState = state;
     try {
       await this.oauthVault.write(state);
+      this.oauthProfiles.set(state.resource, {
+        vault: this.oauthVault,
+        state: structuredClone(state),
+      });
+      await this.saveOAuthResources();
     } catch {
+      this.oauthProfiles.delete(state.resource);
       this.oauthStorageFailed = true;
       this.oauth?.close();
       this.oauth = undefined;
@@ -534,7 +671,7 @@ class Controller {
     return work;
   }
   private async persistAgents() {
-    const staticSave = this.context.workspaceState.update(
+    const staticSave = this.context.globalState.update(
       'persistedAgents',
       structuredClone(
         this.agents
@@ -722,7 +859,7 @@ class Controller {
       version: String(this.context.extension.packageJSON.version || ''),
       automaticAvatars: config.inspect<boolean>('automaticAgentAvatars')?.globalValue !== false,
       presets: permissionPresets,
-      setupComplete: this.context.workspaceState.get('setupComplete', false),
+      setupComplete: this.context.globalState.get('setupComplete', false),
       savedAuditCount: this.savedAudit.count,
       persistAudit: config.inspect<boolean>('persistAudit')?.globalValue === true,
       projectLoading:
@@ -1204,7 +1341,7 @@ class Controller {
         )
           return;
         this.activityManager.setCapture(enable);
-        await this.context.workspaceState.update('captureToolDetails', enable);
+        await this.context.globalState.update('captureToolDetails', enable);
         this.notice = enable
           ? 'Session detail capture enabled.'
           : 'Detail capture disabled; retained payloads cleared.';
@@ -1376,13 +1513,13 @@ class Controller {
       const shell = patch.shell || this.shellPermission;
       const preset = presetName(next.rules);
       // Changing a template does not mutate existing grants.
-      await this.context.workspaceState.update('rules', next.rules);
-      await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
-      await this.context.workspaceState.update('defaultToolRules', next.toolRules);
-      await this.context.workspaceState.update('defaultReviewAllows', next.reviewAllows);
-      await this.context.workspaceState.update('preset', preset);
+      await this.context.globalState.update('rules', next.rules);
+      await this.context.globalState.update('defaultOperationOverrides', next.overrides);
+      await this.context.globalState.update('defaultToolRules', next.toolRules);
+      await this.context.globalState.update('defaultReviewAllows', next.reviewAllows);
+      await this.context.globalState.update('preset', preset);
       if (shell !== this.shellPermission) {
-        await this.context.workspaceState.update('shellPermission', shell);
+        await this.context.globalState.update('shellPermission', shell);
         this.shellPermission = shell;
         for (const a of this.agents) {
           this.approvals.cancelAgent(a.id);
@@ -2205,10 +2342,10 @@ class Controller {
         },
         {
           key: 'autoStartApproved',
-          label: 'Start previously approved gateway when the editor opens',
+          label: 'Start DevBridge automatically when the editor opens',
           kind: 'checkbox',
           description:
-            'Off by default. Starts only an unchanged, previously successful localhost or stable remote configuration. Never installs a provider, takes over a tunnel or starts a temporary remote URL automatically.',
+            'Off by default. This profile-wide setting starts localhost in trusted projects; each agent can still access only roots explicitly granted to it. Remote providers still require unchanged project-specific approval. Never installs a provider, takes over a tunnel or starts a temporary remote URL automatically.',
         },
         {
           key: 'forgetRemoteConsent',
@@ -2261,7 +2398,7 @@ class Controller {
       ],
       initial: {
         autoStartApproved:
-          this.context.workspaceState.get<boolean>('autoStartApproved', false) === true,
+          this.context.globalState.get<boolean>('autoStartApproved', false) === true,
         forgetRemoteConsent: false,
         autoReconnect: config.get('autoReconnect', false),
         sessionHours: config.get('sessionHours', 8),
@@ -2312,10 +2449,7 @@ class Controller {
     );
     for (const key of ['cloudflaredPath', 'ngrokPath', 'ngrokSdkPath'] as const)
       await config.update(key, result[key], vscode.ConfigurationTarget.Global);
-    await this.context.workspaceState.update(
-      'autoStartApproved',
-      result.autoStartApproved === true,
-    );
+    await this.context.globalState.update('autoStartApproved', result.autoStartApproved === true);
     if (result.forgetRemoteConsent === true) {
       await this.context.workspaceState.update('startupConsent', undefined);
       await this.context.workspaceState.update('startupFolders', undefined);
@@ -2374,11 +2508,11 @@ class Controller {
       ))
     )
       return;
-    await this.context.workspaceState.update('rules', next.rules);
-    await this.context.workspaceState.update('preset', name);
-    await this.context.workspaceState.update('defaultOperationOverrides', next.overrides);
-    await this.context.workspaceState.update('defaultToolRules', next.toolRules);
-    await this.context.workspaceState.update('defaultReviewAllows', next.reviewAllows);
+    await this.context.globalState.update('rules', next.rules);
+    await this.context.globalState.update('preset', name);
+    await this.context.globalState.update('defaultOperationOverrides', next.overrides);
+    await this.context.globalState.update('defaultToolRules', next.toolRules);
+    await this.context.globalState.update('defaultReviewAllows', next.reviewAllows);
     this.rules = next.rules;
     this.preset = name;
     this.defaultOverrides = next.overrides;
@@ -2446,7 +2580,7 @@ class Controller {
     if (
       !(await this.sidebar.confirm(
         'Reset DevBridge for this workspace?',
-        'Revoke all saved credentials, remove project memory, settings, permissions and saved activity for this workspace. Project files, global VS Code settings and shared ngrok credentials are not changed.',
+        "Revoke this workspace's agent grants, remove its project memory, local registrations and saved activity. Shared agent credentials and DevBridge profile preferences for other projects are preserved.",
         'Reset workspace',
         true,
       ))
@@ -2457,30 +2591,63 @@ class Controller {
     await this.disconnect();
     for (const timer of this.expiryTimers.values()) clearTimeout(timer);
     this.expiryTimers.clear();
-    this.agents = [];
-    this.oauthState = undefined;
+    const localRootIds = new Set([
+      ...this.localRoots.keys(),
+      ...(parseWorkspaceRoots(this.context.workspaceState.get('savedWorkspaceRoots')) || []).map(
+        (root) => root.id,
+      ),
+    ]);
+    const previousOAuthState = this.oauthState;
+    this.agents = this.agents.filter((agent) => {
+      for (const id of localRootIds) delete agent.workspaces?.[id];
+      return Object.keys(agent.workspaces || {}).length > 0;
+    });
+    for (const agent of this.agents) this.scheduleExpiry(agent);
+    const remainingOAuth = new Map(
+      this.agents.filter((agent) => agent.authSource === 'oauth').map((agent) => [agent.id, agent]),
+    );
+    this.oauthState = previousOAuthState
+      ? {
+          ...previousOAuthState,
+          sessions: previousOAuthState.sessions.flatMap((session) => {
+            const agent = remainingOAuth.get(session.agent.id);
+            return agent ? [{ ...session, agent: structuredClone(agent) }] : [];
+          }),
+        }
+      : undefined;
+    for (const [resource, profile] of this.oauthProfiles) {
+      if (resource === this.oauthState?.resource) continue;
+      const state: OAuthState = {
+        ...profile.state,
+        sessions: profile.state.sessions.flatMap((session) => {
+          const agent = structuredClone(session.agent);
+          for (const id of localRootIds) delete agent.workspaces?.[id];
+          return Object.keys(agent.workspaces || {}).length ? [{ ...session, agent }] : [];
+        }),
+      };
+      await profile.vault.write(state);
+      this.oauthProfiles.set(resource, { vault: profile.vault, state });
+    }
     await this.agentSaveTail;
-    await this.context.workspaceState.update('persistedAgents', []);
-    await this.context.workspaceState.update('oauthStorageBlocked', true);
+    await this.saveAgents();
     await this.oauthVault?.flush();
-    if (this.oauthVault) await this.context.secrets.delete(this.oauthVault.key);
+    if (this.legacyOAuthVault && this.legacyOAuthVault.key !== this.oauthVault?.key) {
+      await this.context.workspaceState.update('oauthStorageBlocked', true);
+      await this.legacyOAuthVault.flush();
+      await this.context.secrets.delete(this.legacyOAuthVault.key);
+    }
     await this.savedAudit.clear();
     for (const key of this.context.workspaceState.keys())
       if (key !== 'oauthStorageBlocked') await this.context.workspaceState.update(key, undefined);
     await this.context.workspaceState.update('oauthStorageBlocked', false);
     this.oauthStorageFailed = false;
     this.projectStores.clear();
-    this.rules = { ...presets.Developer };
-    this.preset = 'Developer';
-    this.defaultToolRules = {};
-    this.defaultReviewAllows = [];
-    this.defaultOverrides = {};
-    this.shellPermission = 'ask';
-    this.provider = 'Localhost';
     this.activity = [];
     this.activityManager.clear();
     this.log.clear();
-    this.activityManager.setCapture(false);
+    this.activityManager.setCapture(
+      this.context.globalState.get<boolean>('captureToolDetails', false) === true,
+    );
     await this.initializeOAuth();
     this.notice = 'DevBridge workspace data reset.';
     this.render();
@@ -2850,7 +3017,7 @@ class Controller {
     await this.editProject('memory');
   }
   private connectionPreference<T>(key: string, fallback: T): T {
-    return this.context.workspaceState.get<T>(
+    return this.context.globalState.get<T>(
       'connection:' + key,
       vscode.workspace.getConfiguration('devbridge').get<T>(key, fallback),
     );
@@ -2991,9 +3158,9 @@ class Controller {
           provider: this.provider,
           ngrokCredential: saved ? 'keep' : 'replace',
           ngrokToken: '',
-          ngrokUrl: this.context.workspaceState.get('ngrokUrl', ''),
-          tunnelName: this.context.workspaceState.get('tunnelName', ''),
-          tunnelUrl: this.context.workspaceState.get('tunnelUrl', ''),
+          ngrokUrl: this.context.globalState.get('ngrokUrl', ''),
+          tunnelName: this.context.globalState.get('tunnelName', ''),
+          tunnelUrl: this.context.globalState.get('tunnelUrl', ''),
           transport: this.connectionPreference('transport', 'Automatic'),
           legacySse: this.connectionPreference('legacySse', false),
           cloudflareProtocol: this.connectionPreference('cloudflareProtocol', 'auto'),
@@ -3024,12 +3191,12 @@ class Controller {
         String(result.ngrokToken),
       );
     for (const key of ['ngrokUrl', 'tunnelName', 'tunnelUrl'] as const)
-      await this.context.workspaceState.update(key, result[key]);
+      await this.context.globalState.update(key, result[key]);
     for (const key of ['transport', 'legacySse', 'cloudflareProtocol', 'localPort'] as const)
-      await this.context.workspaceState.update('connection:' + key, result[key]);
+      await this.context.globalState.update('connection:' + key, result[key]);
     this.provider = provider;
-    await this.context.workspaceState.update('provider', provider);
-    await this.context.workspaceState.update('setupComplete', true);
+    await this.context.globalState.update('provider', provider);
+    await this.context.globalState.update('setupComplete', true);
     this.notice = 'Connection settings saved.';
     this.render();
     if (result.connectNow) await this.connect();
@@ -3056,6 +3223,7 @@ class Controller {
   async connect(recovery?: RecoveryPlan, startup = false) {
     if (this.shutdown) await this.shutdown;
     if (this.endpoint || this.busy || this.joined || (this.reconnectAbort && !recovery)) return;
+    if (!recovery && !startup && (await this.tryAutoJoinExistingGateway())) return;
     if (this.jobs.running) throw Error('Previous command jobs have not stopped yet');
     if (recovery && !this.matchesRecovery(recovery)) return;
     if (!recovery) {
@@ -3081,15 +3249,17 @@ class Controller {
       const saved = parseWorkspaceRoots(this.context.workspaceState.get('savedWorkspaceRoots'));
       if (!folders.length && !saved?.length) throw Error('Open a local folder first');
       const open = folders.map((f) => f.uri.fsPath);
-      const approvedFolders = startup
-        ? approvedStartupFolders(
-            open,
-            this.context.workspaceState.get('startupOpenFolders'),
-            this.context.workspaceState.get('startupFolders'),
-          )
-        : [];
       const savedOpen = this.context.workspaceState.get<unknown>('startupOpenFolders');
-      if (startup && (!Array.isArray(savedOpen) || !sameSet(open, savedOpen))) return;
+      const startupScope = startupFolderScope(
+        this.provider,
+        startup && this.context.globalState.get<boolean>('autoStartApproved', false) === true,
+        open,
+        savedOpen,
+        this.context.workspaceState.get('startupFolders'),
+      );
+      const localStartup = startupScope.local;
+      const approvedFolders = startup ? startupScope.folders : [];
+      if (startup && !startupScope.unchanged) return;
       const prepared: {
         workspace: Workspace;
         saved: SavedWorkspaceRoot;
@@ -3133,7 +3303,7 @@ class Controller {
             'Workspace access revoked',
             'Unavailable or changed registrations were removed. Authorize them again if needed.',
           );
-          if (startup || recovery) return;
+          if ((startup && !localStartup) || recovery) return;
         }
       }
       if (!prepared.length && !startup && !recovery) {
@@ -3186,7 +3356,24 @@ class Controller {
           });
         }
       }
-      const selected = prepared.flatMap((item) => (item.folder ? [item.folder] : []));
+      if (localStartup) {
+        for (const folder of folders) {
+          const workspace = await Workspace.open(folder.uri.fsPath);
+          check();
+          if (prepared.some((item) => overlaps(item.workspace.root, workspace.root))) continue;
+          const entry = await describeWorkspaceRoot(
+            workspace,
+            folder.uri.fsPath,
+            folder.name,
+            'editor',
+            this.getRootGeneration(rootId(workspace.root)),
+          );
+          prepared.push({ workspace, saved: entry, folder });
+        }
+      }
+      const selected = localStartup
+        ? folders
+        : prepared.flatMap((item) => (item.folder ? [item.folder] : []));
       if (
         !prepared.length ||
         (startup &&
@@ -3212,12 +3399,12 @@ class Controller {
       if (ngrokSdkPath && (startup || recovery)) return;
       let domain: string | undefined, named: string | undefined;
       if (this.provider === 'ngrok') {
-        domain = this.context.workspaceState.get('ngrokUrl', '');
+        domain = this.context.globalState.get('ngrokUrl', '');
         if (domain) validateHttps(domain);
       }
       if (this.provider === 'Cloudflare Named Tunnel') {
-        named = this.context.workspaceState.get('tunnelName', '');
-        domain = this.context.workspaceState.get('tunnelUrl', '');
+        named = this.context.globalState.get('tunnelName', '');
+        domain = this.context.globalState.get('tunnelUrl', '');
         if (!named || !domain) throw Error('Configure the named tunnel in Connection first.');
         if (!/^[\w.-]+$/.test(named)) throw Error('Invalid tunnel name');
         validateHttps(domain);
@@ -3236,24 +3423,27 @@ class Controller {
         check();
         if (
           startup &&
-          (this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
-            !sameSet(
-              this.openEditorPaths(),
-              this.context.workspaceState.get<string[]>('startupOpenFolders', []),
-            ) ||
-            !sameSet(
-              approvedStartupFolders(
-                (vscode.workspace.workspaceFolders || [])
-                  .filter((f) => f.uri.scheme === 'file')
-                  .map((f) => f.uri.fsPath),
-                this.context.workspaceState.get('startupOpenFolders'),
-                this.context.workspaceState.get('startupFolders'),
-              ),
-              selected.map((f) => f.uri.fsPath),
-            ) ||
-            !hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
-            (this.provider !== 'Localhost' &&
-              !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key)))
+          (this.context.globalState.get<boolean>('autoStartApproved', false) !== true ||
+            (!localStartup &&
+              (!sameSet(
+                this.openEditorPaths(),
+                this.context.workspaceState.get<string[]>('startupOpenFolders', []),
+              ) ||
+                !sameSet(
+                  startupFolderScope(
+                    this.provider,
+                    false,
+                    (vscode.workspace.workspaceFolders || [])
+                      .filter((f) => f.uri.scheme === 'file')
+                      .map((f) => f.uri.fsPath),
+                    this.context.workspaceState.get('startupOpenFolders'),
+                    this.context.workspaceState.get('startupFolders'),
+                  ).folders,
+                  selected.map((f) => f.uri.fsPath),
+                ) ||
+                !hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
+                (this.provider !== 'Localhost' &&
+                  !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key)))))
         )
           throw Error('Automatic startup authorization changed');
         if (
@@ -3268,11 +3458,15 @@ class Controller {
       };
       if (
         startup &&
-        (this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
-          !hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
-          (this.provider !== 'Localhost' &&
-            (!domain ||
-              !hasRemoteConsent(this.context.workspaceState.get('remoteAccessConsent'), key))))
+        (this.context.globalState.get<boolean>('autoStartApproved', false) !== true ||
+          (!localStartup &&
+            (!hasRemoteConsent(this.context.workspaceState.get('startupConsent'), key) ||
+              (this.provider !== 'Localhost' &&
+                (!domain ||
+                  !hasRemoteConsent(
+                    this.context.workspaceState.get('remoteAccessConsent'),
+                    key,
+                  ))))))
       )
         return;
       if (
@@ -3649,16 +3843,8 @@ class Controller {
         gateway.cancelOwner(probe.agent.id);
       }
       check();
-      if (endpoint.startsWith('https://') && this.oauthVault && !this.oauthStorageFailed) {
-        // A changed resource cannot inherit existing OAuth clients or grants.
-        if (this.oauthState && this.oauthState.resource !== endpoint) {
-          const old = this.agents.filter((a) => a.authSource === 'oauth');
-          this.oauthState = { version: 1, resource: endpoint, sessions: [] };
-          for (const a of old) this.revoke(a);
-          await this.storeOAuth(this.oauthState);
-          fallbackNotice =
-            'Gateway URL changed. Previous OAuth grants were revoked; reconnect web clients.';
-        }
+      if (endpoint.startsWith('https://') && !this.oauthStorageFailed) {
+        await this.activateOAuthProfile(endpoint);
         const oauth: OAuthServer = new OAuthServer(
           endpoint,
           (a) =>
@@ -3677,6 +3863,8 @@ class Controller {
         this.oauth = oauth;
         if (this.oauthState) oauth.restore(this.oauthState, this.agents);
         gateway.setOAuth(oauth);
+      } else {
+        this.deactivateOAuthProfile();
       }
       check();
       if (
@@ -3699,6 +3887,15 @@ class Controller {
       await this.saveWorkspaceRoots(false);
       await verifyScope();
       this.endpoint = endpoint;
+      if (!vscode.env.remoteName)
+        try {
+          await this.ensureCoordinator(router);
+        } catch (error) {
+          this.log.appendLine(
+            'Automatic window discovery unavailable: ' +
+              redact(error instanceof Error ? error.message : String(error)),
+          );
+        }
       for (const agent of this.agents) await this.restoreDeviceGrants(agent);
       if (!recovery) {
         const stable = domain && new URL(domain).origin + '/mcp';
@@ -3764,11 +3961,9 @@ class Controller {
     return this.endpoint;
   }
   async startApprovedOnActivation() {
-    if (
-      this.context.workspaceState.get<boolean>('autoStartApproved', false) !== true ||
-      !vscode.workspace.isTrusted
-    )
-      return;
+    if (!vscode.workspace.isTrusted) return;
+    if (await this.tryAutoJoinExistingGateway()) return;
+    if (this.context.globalState.get<boolean>('autoStartApproved', false) !== true) return;
     try {
       await this.connect(undefined, true);
     } catch (error) {
@@ -3781,12 +3976,12 @@ class Controller {
     const config = vscode.workspace.getConfiguration('devbridge');
     return [
       this.provider,
-      this.provider === 'ngrok' ? this.context.workspaceState.get('ngrokUrl', '') : '',
+      this.provider === 'ngrok' ? this.context.globalState.get('ngrokUrl', '') : '',
       this.provider === 'Cloudflare Named Tunnel'
-        ? this.context.workspaceState.get('tunnelName', '')
+        ? this.context.globalState.get('tunnelName', '')
         : '',
       this.provider === 'Cloudflare Named Tunnel'
-        ? this.context.workspaceState.get('tunnelUrl', '')
+        ? this.context.globalState.get('tunnelUrl', '')
         : '',
       this.connectionPreference('transport', 'Automatic'),
       this.connectionPreference('legacySse', false),
@@ -3804,9 +3999,9 @@ class Controller {
     const c = vscode.workspace.getConfiguration('devbridge');
     return JSON.stringify([
       this.provider,
-      this.context.workspaceState.get('ngrokUrl', ''),
-      this.context.workspaceState.get('tunnelName', ''),
-      this.context.workspaceState.get('tunnelUrl', ''),
+      this.context.globalState.get('ngrokUrl', ''),
+      this.context.globalState.get('tunnelName', ''),
+      this.context.globalState.get('tunnelUrl', ''),
       ...['transport', 'legacySse', 'cloudflareProtocol', 'localPort'].map((k) =>
         this.connectionPreference(k, c.get(k)),
       ),
@@ -4421,36 +4616,106 @@ class Controller {
     }
     this.render();
   }
+  private async windowPairing(create: boolean): Promise<WindowPairing | undefined> {
+    const read = async () => {
+      const raw = await this.context.secrets.get(WINDOW_PAIRING_SECRET);
+      if (!raw) return undefined;
+      try {
+        return z
+          .object({
+            socket: z.string().min(1).max(512),
+            key: z.string().regex(/^[A-Za-z0-9_-]{32,64}$/),
+          })
+          .strict()
+          .parse(JSON.parse(raw));
+      } catch {
+        await this.context.secrets.delete(WINDOW_PAIRING_SECRET);
+        return undefined;
+      }
+    };
+    const existing = await read();
+    if (existing || !create || vscode.env.remoteName) return existing;
+    const hex = createHash('sha256')
+      .update(this.context.globalStorageUri.toString())
+      .digest('hex')
+      .slice(0, 32);
+    const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    const pairing: WindowPairing = {
+      socket:
+        process.platform === 'win32'
+          ? String.raw`\\.\pipe\devbridge-${id}`
+          : p.join(tmpdir(), `devbridge-ipc-${id}`, 'socket'),
+      key: randomBytes(32).toString('base64url'),
+    };
+    await this.context.secrets.store(WINDOW_PAIRING_SECRET, JSON.stringify(pairing));
+    return pairing;
+  }
+  private async windowCoordinatorAvailable(pairing: WindowPairing) {
+    return new Promise<boolean>((resolve) => {
+      const socket = net.createConnection(pairing.socket);
+      let settled = false;
+      const finish = (available: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        resolve(available);
+      };
+      const timer = setTimeout(() => finish(false), 750);
+      socket.once('connect', () => finish(true));
+      socket.once('error', () => finish(false));
+    });
+  }
+  private async ensureCoordinator(router: WorkspaceRouter) {
+    if (this.coordinator) return this.coordinator;
+    const pairing = await this.windowPairing(true);
+    if (!pairing) throw Error('Persistent local window pairing is unavailable');
+    const coordinator = new WindowCoordinator(
+      (peer) => this.authorizePeer(router, peer),
+      (id) => {
+        if (this.router === router)
+          for (const root of router.all().filter((r) => r.peerId === id)) this.removeRoot(root.id);
+      },
+      pairing,
+    );
+    this.coordinator = coordinator;
+    try {
+      await coordinator.start();
+    } catch (error) {
+      if (this.coordinator === coordinator) this.coordinator = undefined;
+      await coordinator.close();
+      throw error;
+    }
+    if (this.router !== router || this.coordinator !== coordinator) {
+      await coordinator.close();
+      throw Error('Gateway changed while starting window discovery');
+    }
+    return coordinator;
+  }
+  private async tryAutoJoinExistingGateway() {
+    if (this.busy || this.endpoint || this.joined || !vscode.workspace.isTrusted) return false;
+    try {
+      const pairing = await this.windowPairing(false);
+      if (!pairing || !(await this.windowCoordinatorAvailable(pairing))) return false;
+      await this.joinGateway(windowPairingCode(pairing));
+      return true;
+    } catch (error) {
+      this.log.appendLine(
+        'Automatic window join failed: ' +
+          redact(error instanceof Error ? error.message : String(error)),
+      );
+      return false;
+    }
+  }
   async shareGateway() {
     const router = this.router;
     if (!router || !this.endpoint || this.busy) return;
-    if (!this.coordinator) {
-      const coordinator = new WindowCoordinator(
-        (peer) => this.authorizePeer(router, peer),
-        (id) => {
-          if (this.router === router)
-            for (const root of router.all().filter((r) => r.peerId === id))
-              this.removeRoot(root.id);
-        },
-      );
-      this.coordinator = coordinator;
-      try {
-        await coordinator.start();
-      } catch (e) {
-        if (this.coordinator === coordinator) this.coordinator = undefined;
-        await coordinator.close();
-        throw e;
-      }
-      if (this.router !== router || this.coordinator !== coordinator) {
-        await coordinator.close();
-        return;
-      }
-    }
-    await vscode.env.clipboard.writeText(this.coordinator.issuePairing());
+    const coordinator = await this.ensureCoordinator(router);
+    await vscode.env.clipboard.writeText(coordinator.issuePairing());
     this.notify(
       'info',
       'Window pairing code copied',
-      'In another VS Code window, choose Join existing gateway and paste within 3 minutes.',
+      'Another VS Code window in this profile can join automatically, or paste this code into Join existing gateway.',
       180000,
     );
     this.render();
@@ -4515,7 +4780,7 @@ class Controller {
       return true;
     });
   }
-  async joinGateway() {
+  async joinGateway(pairingCode?: string) {
     if (this.busy || this.endpoint || this.joined) return;
     if (!vscode.workspace.isTrusted) throw Error('Workspace is not trusted');
     const attempt = new AbortController();
@@ -4523,11 +4788,13 @@ class Controller {
     this.busy = true;
     this.render();
     try {
-      const code = await this.sidebar.input({
-        title: 'Join existing DevBridge gateway',
-        password: true,
-        prompt: 'Paste the one-time pairing code from your other VS Code window',
-      });
+      const code =
+        pairingCode ||
+        (await this.sidebar.input({
+          title: 'Join existing DevBridge gateway',
+          password: true,
+          prompt: 'Paste the pairing code from your other VS Code window',
+        }));
       if (!code) return;
       const folders =
         vscode.workspace.workspaceFolders?.filter((f) => f.uri.scheme === 'file') || [];
@@ -4630,6 +4897,7 @@ class Controller {
       this.joined = joined;
       this.connection.phase = 'joined';
       this.joinedNames = workspaces.map((w) => w.name);
+      return true;
     } catch (e) {
       if (!attempt.signal.aborted) throw e;
     } finally {
@@ -4769,9 +5037,9 @@ class Controller {
         fields,
         initial: {
           client: profileOptions.some(
-            (p) => p.value === this.context.workspaceState.get('lastAgentClient', 'claude'),
+            (p) => p.value === this.context.globalState.get('lastAgentClient', 'claude'),
           )
-            ? this.context.workspaceState.get('lastAgentClient', 'claude')
+            ? this.context.globalState.get('lastAgentClient', 'claude')
             : profileOptions[0].value,
           ...Object.fromEntries(
             profileOptions.flatMap(({ value }) => [
@@ -4921,7 +5189,7 @@ class Controller {
         result['secret_' + profile] === true,
       );
       await vscode.env.clipboard.writeText(endpoint);
-      void this.context.workspaceState.update('lastAgentClient', profile);
+      void this.context.globalState.update('lastAgentClient', profile);
       this.notice = 'MCP URL copied.';
       this.render();
       await this.sidebar.ask(
@@ -5018,7 +5286,7 @@ class Controller {
       void this.revoke(agent).catch(() => {});
       throw e;
     }
-    void this.context.workspaceState.update('lastAgentClient', result.client);
+    void this.context.globalState.update('lastAgentClient', result.client);
     this.notice = direct
       ? 'Private connection URL copied. Paste into your compatible MCP client with No authentication.'
       : format === 'bearer'
@@ -5149,7 +5417,20 @@ class Controller {
       event.added.filter((folder) => folder.uri.scheme === 'file'),
       event.removed.filter((folder) => folder.uri.scheme === 'file'),
     );
-    if (this.busy || this.joined) {
+    if (this.joined) {
+      // A joined editor window must re-offer its current roots after a project switch.
+      // Closing the peer first makes the owner revoke the previous roots before approval.
+      if (event.added.length || event.removed.length) {
+        await this.disconnect();
+        if (
+          event.added.some((folder) => folder.uri.scheme === 'file') &&
+          vscode.workspace.isTrusted
+        )
+          await this.tryAutoJoinExistingGateway();
+      }
+      return;
+    }
+    if (this.busy) {
       if (event.removed.length) await this.disconnect();
       return;
     }
@@ -5162,8 +5443,12 @@ class Controller {
       if (id) this.removeRoot(id);
     }
     if (this.router !== router) return;
-    if (!router.all().length) await this.disconnect();
+    const pendingFolders = this.workspaceAdditions.snapshot().folders.length;
+    if (shouldDisconnectWhenNoWorkspaces(router.all().length, pendingFolders))
+      await this.disconnect();
     else {
+      // Keep the gateway, MCP endpoint and connected agents alive while a replacement
+      // folder is awaiting explicit authorization. Removed roots are already revoked.
       this.render();
       this.promptPendingWorkspaces(router);
     }
@@ -5520,9 +5805,61 @@ function validateHttps(value: string) {
     throw Error('Enter a plain HTTPS hostname');
 }
 let controller: Controller | undefined;
+/**
+ * Move installation-wide DevBridge settings out of workspace storage.
+ * Workspace registrations, project memory, consent and root generations remain
+ * workspace-scoped; only reusable agent/configuration state is shared.
+ */
+async function migrateSharedState(context: vscode.ExtensionContext) {
+  const legacy = context.workspaceState;
+  const shared = context.globalState;
+  const keys = [
+    'preset',
+    'rules',
+    'defaultOperationOverrides',
+    'defaultToolRules',
+    'defaultReviewAllows',
+    'provider',
+    'shellPermission',
+    'captureToolDetails',
+    'setupComplete',
+    'autoStartApproved',
+    'customAgentAvatars',
+    'ngrokUrl',
+    'tunnelName',
+    'tunnelUrl',
+  ];
+  for (const key of [...keys, ...legacy.keys().filter((key) => key.startsWith('connection:'))]) {
+    if (shared.get(key) === undefined && legacy.get(key) !== undefined)
+      await shared.update(key, legacy.get(key));
+  }
+  if (legacy.get('connection:localPort') === 0 && shared.get('connection:localPort') === 0)
+    await shared.update('connection:localPort', 39231);
+  const oldAgents = parsePersistedAgents(legacy.get('persistedAgents', []));
+  const sharedAgents = parsePersistedAgents(shared.get('persistedAgents', []));
+  if (oldAgents.length) {
+    const merged = new Map<string, Agent>();
+    for (const agent of [...oldAgents, ...sharedAgents]) {
+      const previous = merged.get(agent.id);
+      merged.set(
+        agent.id,
+        previous
+          ? {
+              ...agent,
+              ...previous,
+              workspaces: { ...(agent.workspaces || {}), ...(previous.workspaces || {}) },
+              deviceGrants: { ...(agent.deviceGrants || {}), ...(previous.deviceGrants || {}) },
+            }
+          : agent,
+      );
+    }
+    await shared.update('persistedAgents', [...merged.values()].map(serializePersistedAgent));
+  }
+}
 export async function activate(context: vscode.ExtensionContext) {
   if (process.env.DEVBRIDGE_STARTUP_BENCHMARK === '1')
     performance.mark('devbridge.activation.start');
+  await migrateSharedState(context);
   registerEditPreview(context);
   controller = new Controller(context);
   await controller.initializeOAuth();

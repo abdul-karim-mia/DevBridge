@@ -14,7 +14,7 @@ import {
   type OAuthState,
   parseOAuthState,
 } from '../src/core/oauth';
-import { OAuthVault } from '../src/core/oauth-vault';
+import { OAuthVault, mergeOAuthStates } from '../src/core/oauth-vault';
 import { Gateway } from '../src/server';
 import { Registry } from '../src/registry';
 import { Workspace } from '../src/workspace';
@@ -660,6 +660,73 @@ test('restored expired access can refresh; paused and expired grants cannot', as
   corrupt.sessions[0].client.redirects = ['https://evil.example/callback'];
   assert.throws(() => parseOAuthState(corrupt));
 });
+test('OAuth resource vaults are shared across workspaces and isolated across endpoints', () => {
+  const secrets = {
+    get: async () => undefined,
+    store: async () => {},
+    delete: async () => {},
+  };
+  const first = new OAuthVault(secrets, 'global-profile\\0' + endpoint, async () => {});
+  const same = new OAuthVault(secrets, 'global-profile\\0' + endpoint, async () => {});
+  const other = new OAuthVault(secrets, 'global-profile\\0https://other.test/mcp', async () => {});
+  assert.equal(first.key, same.key);
+  assert.notEqual(first.key, other.key);
+});
+
+test('shared OAuth migration merges workspace grants and keeps the newest rotated token', () => {
+  const base = issueAgent(
+    'OAuth migration fixture',
+    presets.Observer,
+    1,
+    { ['a'.repeat(24)]: { generation: 'legacy-generation', rules: { ...presets.Observer } } },
+    'oauth',
+  ).agent;
+  const sharedAgent = structuredClone(base);
+  sharedAgent.workspaces = {
+    ...sharedAgent.workspaces,
+    ['b'.repeat(24)]: { generation: 'shared-generation', rules: { ...presets.Observer } },
+  };
+  const legacyAgent = structuredClone(base);
+  const client = {
+    id: 'devbridge-' + 'c'.repeat(43),
+    profile: 'gemini' as const,
+    mode: 'manual' as const,
+    redirects: [gemRedirect],
+    method: 'none' as const,
+  };
+  const session = (agent: Agent, sequence: number, access: string) => ({
+    client,
+    agent,
+    scope: 'mcp',
+    access,
+    expires: agent.expires,
+    refreshKey: 'd'.repeat(43),
+    sequence,
+  });
+  const shared: OAuthState = {
+    version: 1,
+    resource: endpoint,
+    sessions: [session(sharedAgent, 2, 'e'.repeat(64))],
+  };
+  const legacy: OAuthState = {
+    version: 1,
+    resource: endpoint,
+    sessions: [session(legacyAgent, 1, 'f'.repeat(64))],
+  };
+  const merged = mergeOAuthStates(shared, legacy)!;
+  assert.equal(merged.sessions.length, 1);
+  assert.equal(merged.sessions[0].sequence, 2);
+  assert.equal(merged.sessions[0].access, 'e'.repeat(64));
+  assert.ok(merged.sessions[0].agent.workspaces?.['a'.repeat(24)]);
+  assert.ok(merged.sessions[0].agent.workspaces?.['b'.repeat(24)]);
+  assert.equal(
+    mergeOAuthStates(shared, { ...legacy, resource: 'https://other.test/mcp' })?.sessions.length,
+    1,
+  );
+  assert.deepEqual(shared.sessions[0].agent.workspaces, sharedAgent.workspaces);
+  assert.deepEqual(legacy.sessions[0].agent.workspaces, legacyAgent.workspaces);
+});
+
 test('failed durable write prevents token issuance and disables stale OAuth state', async () => {
   let erased = false,
     blocked = false;

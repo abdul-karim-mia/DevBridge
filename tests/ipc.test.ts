@@ -1,10 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { WindowCoordinator, WindowPeer, joinWindow, JoinedWindow } from '../src/ipc';
+import {
+  WindowCoordinator,
+  WindowPeer,
+  joinWindow,
+  JoinedWindow,
+  windowPairingCode,
+} from '../src/ipc';
 import { Workspace } from '../src/workspace';
 import { WorkspaceRouter, rootId } from '../src/router';
 import { Registry } from '../src/registry';
@@ -155,5 +161,76 @@ test('local pairing denial does not register a peer', async () => {
     assert.equal(leaves, 0);
   } finally {
     await coordinator.close();
+  }
+});
+
+test('persistent local pairing survives multiple project windows', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'devbridge-ipc-persistent-'));
+  const pairing = {
+    socket:
+      process.platform === 'win32'
+        ? String.raw`\\.\pipe\devbridge-${randomUUID()}`
+        : join(dir, 'socket'),
+    key: randomBytes(32).toString('base64url'),
+  };
+  const roots = [{ id: 'b'.repeat(24), name: 'project', root: dir }];
+  let approvals = 0;
+  const coordinator = new WindowCoordinator(
+    async () => {
+      approvals++;
+      return true;
+    },
+    () => {},
+    pairing,
+  );
+  const handle = async () => undefined;
+  let first: JoinedWindow | undefined;
+  let second: JoinedWindow | undefined;
+  try {
+    await coordinator.start();
+    const code = windowPairingCode(pairing);
+    first = await joinWindow(code, roots, handle, () => {});
+    second = await joinWindow(code, roots, handle, () => {});
+    assert.equal(approvals, 2);
+    assert.ok(first.alive && second.alive);
+  } finally {
+    first?.close();
+    second?.close();
+    await coordinator.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('persistent IPC endpoint recovers after the owning window restarts', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'devbridge-ipc-restart-'));
+  const pairing = {
+    socket:
+      process.platform === 'win32'
+        ? String.raw`\\.\pipe\devbridge-${randomUUID()}`
+        : join(dir, 'socket'),
+    key: randomBytes(32).toString('base64url'),
+  };
+  const roots = [{ id: 'c'.repeat(24), name: 'project', root: dir }];
+  const createCoordinator = () =>
+    new WindowCoordinator(
+      async () => true,
+      () => {},
+      pairing,
+    );
+  const handle = async () => undefined;
+  let first = createCoordinator();
+  let second: JoinedWindow | undefined;
+  let restarted = createCoordinator();
+  try {
+    await first.start();
+    await first.close();
+    await restarted.start();
+    second = await joinWindow(windowPairingCode(pairing), roots, handle, () => {});
+    assert.ok(second.alive);
+  } finally {
+    second?.close();
+    await first.close();
+    await restarted.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

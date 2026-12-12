@@ -116,14 +116,15 @@ export class Workspace {
   }
   /** Validate relative paths and existing entries against root and sensitive-path restrictions. */
   async resolve(path: string, create = false, parents = false): Promise<string> {
-    if (
-      !path ||
-      p.isAbsolute(path) ||
-      /[:\x00]/.test(path) ||
-      path.split(/[\\/]/).includes('..') ||
-      sensitive(path)
-    )
-      throw Error('Path blocked');
+    if (!path)
+      throw Error('Path required: provide a path relative to the selected workspace root.');
+    if (p.isAbsolute(path))
+      throw Error(
+        'Absolute paths are not accepted. Use a workspace-relative path such as src/index.ts; the selected workspace root is applied automatically.',
+      );
+    if (path.split(/[\\/]/).includes('..'))
+      throw Error('Path blocked: parent-directory traversal is not allowed.');
+    if (/[:\x00]/.test(path) || sensitive(path)) throw Error('Path blocked');
     const segments = path.split(/[\\/]/).filter((s) => s !== '.' && s !== '');
     if (
       segments.some(

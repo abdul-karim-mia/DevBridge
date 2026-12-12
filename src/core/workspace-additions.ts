@@ -1,4 +1,9 @@
 /** Serialize local consent without delaying folder-removal authorization checks. */
+/** A live gateway can remain available while its next project root awaits consent. */
+export function shouldDisconnectWhenNoWorkspaces(registeredRoots: number, pendingFolders: number) {
+  return registeredRoots === 0 && pendingFolders === 0;
+}
+
 export class WorkspaceAdditions<T> {
   private revision = 0;
   private pending = new Map<string, T>();

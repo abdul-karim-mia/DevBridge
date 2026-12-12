@@ -21,6 +21,7 @@ import {
   remoteConsentKey,
   hasRemoteConsent,
   approvedStartupFolders,
+  startupFolderScope,
 } from '../src/core/recovery';
 import { credentialText, rotateDigest } from '../src/core/credential-format';
 import { verifyEndpoint } from '../src/endpoint-check';
@@ -69,6 +70,27 @@ test('automatic startup reuses only the approved subset of an unchanged open-fol
   assert.deepEqual(approvedStartupFolders(['a', 'b'], ['a', 'b'], ['c']), []);
   assert.deepEqual(approvedStartupFolders(['a', 'b'], ['a', 'b'], ['b', 'b']), []);
   assert.deepEqual(approvedStartupFolders(['a', 'b'], null, 'b'), []);
+});
+
+test('local auto-start follows newly opened projects without granting agent access', () => {
+  assert.deepEqual(
+    startupFolderScope('Localhost', true, ['new-project'], ['old-project'], ['old-project']),
+    { local: true, unchanged: true, folders: ['new-project'] },
+  );
+  assert.deepEqual(
+    startupFolderScope(
+      'Cloudflare Named Tunnel',
+      true,
+      ['new-project'],
+      ['old-project'],
+      ['old-project'],
+    ),
+    { local: false, unchanged: false, folders: [] },
+  );
+  assert.deepEqual(
+    startupFolderScope('Localhost', false, ['new-project'], ['old-project'], ['old-project']),
+    { local: false, unchanged: false, folders: [] },
+  );
 });
 
 test('status bar actions follow the current gateway lifecycle and prioritize cancellation', () => {

@@ -59,6 +59,10 @@ const result = z
   })
   .strict();
 const pairSchema = z.object({ socket: z.string().min(1).max(512), key: nonceSchema }).strict();
+export type WindowPairing = z.infer<typeof pairSchema>;
+export function windowPairingCode(pairing: WindowPairing) {
+  return Buffer.from(JSON.stringify(pairSchema.parse(pairing))).toString('base64url');
+}
 const nonce = () => randomBytes(24).toString('base64url');
 const proof = (key: string, role: string, a: string, b: string) =>
   createHmac('sha256', key)
@@ -211,10 +215,46 @@ export class WindowCoordinator {
   constructor(
     private authorize: (peer: WindowPeer) => Promise<boolean>,
     private onLeave: (peerId: string) => void,
+    private persistent?: WindowPairing,
   ) {}
   async start() {
     if (this.server || this.closed) throw Error('Coordinator already started or closed');
-    if (process.platform === 'win32') this.socketPath = '\\\\.\\pipe\\devbridge-' + randomUUID();
+    if (this.persistent) {
+      const pairing = pairSchema.parse(this.persistent);
+      if (!socketAllowed(pairing.socket)) throw Error('Invalid persistent IPC endpoint');
+      this.socketPath = pairing.socket;
+      if (process.platform !== 'win32') {
+        this.directory = path.dirname(this.socketPath);
+        await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
+        await fs.chmod(this.directory, 0o700);
+        try {
+          const info = await fs.lstat(this.socketPath);
+          if (!info.isSocket()) throw Error('Persistent IPC path is occupied');
+          const active = await new Promise<boolean>((resolve) => {
+            const client = net.createConnection(this.socketPath);
+            const timer = setTimeout(() => {
+              client.destroy();
+              resolve(false);
+            }, 500);
+            client.once('connect', () => {
+              clearTimeout(timer);
+              client.destroy();
+              resolve(true);
+            });
+            client.once('error', () => {
+              clearTimeout(timer);
+              resolve(false);
+            });
+          });
+          if (active) throw Error('A DevBridge window coordinator is already running');
+          await fs.rm(this.socketPath, { force: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      this.pairing = { key: pairing.key, expires: Number.MAX_SAFE_INTEGER };
+    } else if (process.platform === 'win32')
+      this.socketPath = '\\\\.\\pipe\\devbridge-' + randomUUID();
     else {
       this.directory = await fs.mkdtemp(path.join(tmpdir(), 'devbridge-ipc-'));
       await fs.chmod(this.directory, 0o700);
@@ -242,12 +282,13 @@ export class WindowCoordinator {
       throw e;
     }
   }
-  /** Issue a temporary pairing credential for a joining window. */
+  /** Issue a pairing credential; persistent local profiles can join repeatedly after owner approval. */
   issuePairing() {
     if (!this.server || this.closed) throw Error('Coordinator offline');
+    if (this.persistent) return windowPairingCode(this.persistent);
     const key = randomBytes(32).toString('base64url');
     this.pairing = { key, expires: Date.now() + 180000 };
-    return Buffer.from(JSON.stringify({ socket: this.socketPath, key })).toString('base64url');
+    return windowPairingCode({ socket: this.socketPath, key });
   }
   closePeer(id: string) {
     this.peers.get(id)?.close();
@@ -314,7 +355,7 @@ export class WindowCoordinator {
       }
       clearTimeout(timeout);
       timeout = setTimeout(() => channel.close(), 120000);
-      this.pairing = undefined;
+      if (!this.persistent) this.pairing = undefined;
       stage = 'approval';
       peer = new WindowPeer(channel, parsed.data.roots);
       const candidate = peer;
@@ -346,7 +387,7 @@ export class WindowCoordinator {
     const server = this.server;
     this.server = undefined;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (this.directory)
+    if (this.directory && !this.persistent)
       await fs.rm(this.directory, { recursive: true, force: true }).catch(() => {});
   }
 }

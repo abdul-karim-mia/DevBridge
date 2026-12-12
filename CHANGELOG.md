@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.11.10 - Persistent gateway across project switches
+
+- Keep the connected gateway, MCP endpoint and agent sessions alive when a VS Code folder is replaced by a new folder; revoke the old root immediately and request explicit consent for the replacement.
+- Rejoin the existing gateway from joined editor windows after their project roots change, allowing the owner to review the new roots without recreating agent credentials.
+- Add regression coverage for retaining the gateway while a replacement workspace awaits authorization.
+
+## 0.11.9 - Resource-isolated multi-project OAuth profiles
+
+- Store OAuth grants in extension-wide SecretStorage vaults keyed by their exact public MCP resource, allowing multiple projects and endpoints to retain independent agent profiles.
+- Migrate both the previous shared vault and workspace-scoped legacy vaults into resource-specific vaults; merge only matching resources and preserve rotated tokens and workspace grants.
+- Activate only the OAuth profile matching the connected gateway endpoint so credentials for another public endpoint cannot authenticate against the current gateway.
+- Resetting one workspace removes its grants from every saved OAuth profile without clearing other projects or endpoint credentials.
+- Add regression coverage for endpoint isolation, grant merging and rotated-token precedence.
+
+## 0.11.8 - Shared OAuth profiles across projects
+
+- Migrate encrypted OAuth agent profiles from workspace SecretStorage into extension-wide SecretStorage so existing connected agents follow the user between projects.
+- Merge grants only for the same public OAuth resource, keep the newest rotated token, and preserve each agent's existing workspace-scoped permissions.
+- Retain workspace-local OAuth storage when its public resource differs from the shared profile; never overwrite credentials for another endpoint.
+- Resetting one workspace now removes only that workspace's grants and preserves other projects' OAuth access.
+- Add regression coverage for shared profile migration, workspace grant merging and rotated-token precedence.
+
+## 0.11.7 - Persistent multi-project gateway connections
+
+- Move reusable agent credentials and profile preferences to extension-wide storage with an idempotent migration from existing workspace state; preserve workspace-scoped access grants.
+- Use a stable default localhost MCP port so project changes and extension-host restarts do not require changing the agent's endpoint configuration.
+- Allow explicitly enabled localhost auto-start in new trusted projects while keeping agent workspace grants separate; newly registered roots are not automatically granted to agents.
+- Add a profile-scoped authenticated local IPC endpoint so VS Code windows can discover and join an existing gateway without exchanging a pairing code; both the joining window and gateway owner must approve folder sharing.
+- Keep remote-provider startup and exposure approval bound to the exact project and configuration; improve workspace-relative path guidance.
+- Add regression coverage for local auto-start scope, reusable multi-window pairing, owner restart recovery and cross-project permission isolation.
+
 ## 0.11.6 - Native Cua ComputerUse and verified platform binaries
 
 - Use managed Cua Driver 0.73.0 on Windows x64 with a native agent-branded operator card, local pause/resume/stop, emergency hotkey, parent-liveness protection and capture exclusion.

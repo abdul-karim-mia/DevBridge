@@ -7,7 +7,7 @@
     "url": "https://github.com/abdul-karim-mia"
   },
   "icon": "media/logo.png",
-  "version": "0.11.6",
+  "version": "0.11.10",
   "publisher": "akmia51",
   "license": "MIT",
   "repository": {
@@ -237,11 +237,11 @@
           },
           "devbridge.localPort": {
             "type": "number",
-            "default": 0,
+            "default": 39231,
             "minimum": 0,
             "maximum": 65535,
-            "description": "Local MCP port. Use a fixed port for a preconfigured named tunnel; zero picks a free port.",
-            "scope": "window",
+            "description": "Stable local MCP port shared across projects. Change it only if the port is already in use; zero selects a temporary port and requires updating client configuration after restart.",
+            "scope": "machine",
             "order": 4
           },
           "devbridge.transport": {

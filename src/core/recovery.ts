@@ -57,6 +57,22 @@ export function approvedStartupFolders(
     return [];
   return open.filter((v) => savedSelected.includes(v));
 }
+/** Localhost auto-start may register newly opened roots; agent grants remain root-scoped and are never created here. Remote startup stays bound to its exact approved folder set. */
+export function startupFolderScope(
+  provider: string,
+  autoStartApproved: boolean,
+  open: string[],
+  savedOpen: unknown,
+  savedSelected: unknown,
+) {
+  const local = provider === 'Localhost' && autoStartApproved;
+  const savedOpenValid = Array.isArray(savedOpen) && savedOpen.every((v) => typeof v === 'string');
+  return {
+    local,
+    unchanged: local || (savedOpenValid && sameSet(open, savedOpen as string[])),
+    folders: local ? [...open] : approvedStartupFolders(open, savedOpen, savedSelected),
+  };
+}
 export function hasRemoteConsent(saved: unknown, key: string) {
   return typeof saved === 'string' && /^[a-f0-9]{64}$/.test(saved) && saved === key;
 }

@@ -1,6 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WorkspaceAdditions } from '../src/core/workspace-additions';
+import {
+  shouldDisconnectWhenNoWorkspaces,
+  WorkspaceAdditions,
+} from '../src/core/workspace-additions';
+
+test('gateway stays alive while a replacement workspace awaits consent', () => {
+  assert.equal(shouldDisconnectWhenNoWorkspaces(0, 1), false);
+  assert.equal(shouldDisconnectWhenNoWorkspaces(1, 0), false);
+  assert.equal(shouldDisconnectWhenNoWorkspaces(0, 0), true);
+});
 
 test('rapid additions accumulate without reviving removed folders or accepting stale consent', () => {
   const queue = new WorkspaceAdditions<string>((folder) => folder);
